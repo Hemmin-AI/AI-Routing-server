@@ -1,0 +1,60 @@
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { Layout } from '@/components/Layout';
+import { AuthPage } from '@/pages/AuthPage';
+import { DashboardPage } from '@/pages/DashboardPage';
+import { ApiKeysPage } from '@/pages/ApiKeysPage';
+import { UsageLogsPage } from '@/pages/UsageLogsPage';
+import { AdminOverviewPage } from '@/pages/AdminOverviewPage';
+import { ProvidersPage } from '@/pages/ProvidersPage';
+import { VirtualModelsPage } from '@/pages/VirtualModelsPage';
+import { PolicyGroupsPage } from '@/pages/PolicyGroupsPage';
+import { UsersPage } from '@/pages/UsersPage';
+import { SystemSettingsPage } from '@/pages/SystemSettingsPage';
+import { AdminLogsPage } from '@/pages/AdminLogsPage';
+
+function AppRoutes() {
+  const { loading, user, isAdmin } = useAuth();
+
+  if (loading) {
+    return <div className="min-h-screen flex items-center justify-center text-sm text-muted-foreground">Loading...</div>;
+  }
+
+  if (!user) {
+    return <AuthPage />;
+  }
+
+  return (
+    <Layout>
+      <Routes>
+        <Route path="/" element={<DashboardPage />} />
+        <Route path="/keys" element={<ApiKeysPage />} />
+        <Route path="/logs" element={<UsageLogsPage />} />
+
+        {isAdmin && (
+          <>
+            <Route path="/admin" element={<AdminOverviewPage />} />
+            <Route path="/admin/providers" element={<ProvidersPage />} />
+            <Route path="/admin/models" element={<VirtualModelsPage />} />
+            <Route path="/admin/groups" element={<PolicyGroupsPage />} />
+            <Route path="/admin/users" element={<UsersPage />} />
+            <Route path="/admin/logs" element={<AdminLogsPage />} />
+            <Route path="/admin/settings" element={<SystemSettingsPage />} />
+          </>
+        )}
+
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </Layout>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <BrowserRouter>
+        <AppRoutes />
+      </BrowserRouter>
+    </AuthProvider>
+  );
+}

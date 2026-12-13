@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-airouter}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-airouter}
+      POSTGRES_DB: ${POSTGRES_DB:-airouter}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-airouter} -d ${POSTGRES_DB:-airouter}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  server:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${HOST_PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-airouter}:${POSTGRES_PASSWORD:-airouter}@postgres:5432/${POSTGRES_DB:-airouter}?sslmode=disable
+      MASTER_KEY: ${MASTER_KEY:?Set MASTER_KEY in .env (e.g., openssl rand -base64 32)}
+      LISTEN_ADDR: ":8080"
+      ADMIN_LISTEN_ADDR: ${ADMIN_LISTEN_ADDR:-}
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
+
+volumes:
+  pgdata:

@@ -1,0 +1,492 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { api, APIError, type ProviderInstance, type UpstreamModel } from '@/lib/api';
+import { formatMTokToUSDInput, parseUSDInputToMTokNano } from '@/lib/currency';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
+import { Badge } from '@/components/ui/badge';
+import { Alert } from '@/components/ui/alert';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+
+const ADAPTER_TYPES = [
+  'openai_chat',
+  'openai_responses',
+  'anthropic_messages',
+  'gemini_native',
+  'openai_embeddings',
+  'gemini_embeddings',
+];
+
+export function ProvidersPage() {
+  const { t } = useTranslation();
+  const [providers, setProviders] = useState<ProviderInstance[]>([]);
+  const [upstreams, setUpstreams] = useState<UpstreamModel[]>([]);
+  const [error, setError] = useState('');
+
+  const [provOpen, setProvOpen] = useState(false);
+  const [editingProv, setEditingProv] = useState<ProviderInstance | null>(null);
+  const [pName, setPName] = useState('');
+  const [pAdapter, setPAdapter] = useState('openai_chat');
+  const [pBaseURL, setPBaseURL] = useState('https://api.openai.com');
+  const [pAuthType, setPAuthType] = useState('api_key');
+  const [pApiKey, setPApiKey] = useState('');
+  const [pHeaderName, setPHeaderName] = useState('');
+  const [pHeaderValue, setPHeaderValue] = useState('');
+  const [pExtraHeaders, setPExtraHeaders] = useState('{}');
+  const [pEnabled, setPEnabled] = useState(true);
+
+  const [umOpen, setUmOpen] = useState(false);
+  const [editingUM, setEditingUM] = useState<UpstreamModel | null>(null);
+  const [umProvID, setUmProvID] = useState('');
+  const [umCode, setUmCode] = useState('');
+  const [umDisplayName, setUmDisplayName] = useState('');
+  const [umIn, setUmIn] = useState('0');
+  const [umOut, setUmOut] = useState('0');
+  const [umCacheRead, setUmCacheRead] = useState('0');
+  const [umCacheWrite, setUmCacheWrite] = useState('0');
+  const [umReasoning, setUmReasoning] = useState('0');
+  const [umEmbed, setUmEmbed] = useState('0');
+  const [umLongThresh, setUmLongThresh] = useState('0');
+  const [umLongIn, setUmLongIn] = useState('0');
+  const [umLongOut, setUmLongOut] = useState('0');
+  const [umEnabled, setUmEnabled] = useState(true);
+
+  const load = useCallback(async () => {
+    try {
+      const [pRes, uRes] = await Promise.all([api.adminProviders(), api.adminUpstreamModels()]);
+      setProviders(pRes.providers);
+      setUpstreams(uRes.upstream_models);
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Failed to load providers');
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const openNewProvider = () => {
+    setEditingProv(null);
+    setPName('');
+    setPAdapter('openai_chat');
+    setPBaseURL('https://api.openai.com');
+    setPAuthType('api_key');
+    setPApiKey('');
+    setPHeaderName('');
+    setPHeaderValue('');
+    setPExtraHeaders('{}');
+    setPEnabled(true);
+    setProvOpen(true);
+  };
+
+  const openEditProvider = (p: ProviderInstance) => {
+    setEditingProv(p);
+    setPName(p.name);
+    setPAdapter(p.adapter_type);
+    setPBaseURL(p.base_url);
+    setPAuthType(p.auth_type);
+    setPApiKey('');
+    setPHeaderName('');
+    setPHeaderValue('');
+    setPExtraHeaders(JSON.stringify(p.extra_headers || {}, null, 2));
+    setPEnabled(p.enabled);
+    setProvOpen(true);
+  };
+
+  const saveProvider = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    let parsedHeaders: Record<string, string> = {};
+    try {
+      parsedHeaders = pExtraHeaders.trim() ? JSON.parse(pExtraHeaders) : {};
+    } catch {
+      setError('Extra Headers must be valid JSON');
+      return;
+    }
+
+    const payload: Record<string, unknown> = {
+      name: pName,
+      adapter_type: pAdapter,
+      base_url: pBaseURL,
+      auth_type: pAuthType,
+      extra_headers: parsedHeaders,
+      enabled: pEnabled,
+    };
+    if (pAuthType === 'api_key' && pApiKey.trim()) {
+      payload.credentials = { api_key: pApiKey.trim() };
+    } else if (pAuthType === 'custom_header' && (pHeaderName.trim() || pHeaderValue.trim())) {
+      payload.credentials = {
+        header_name: pHeaderName.trim(),
+        header_value: pHeaderValue.trim(),
+      };
+    }
+
+    try {
+      if (editingProv) {
+        await api.updateProvider(editingProv.id, payload);
+      } else {
+        await api.createProvider(payload);
+      }
+      setProvOpen(false);
+      await load();
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Failed to save provider');
+    }
+  };
+
+  const openNewUM = (providerID: string) => {
+    setEditingUM(null);
+    setUmProvID(providerID || providers[0]?.id || '');
+    setUmCode('');
+    setUmDisplayName('');
+    setUmIn('0');
+    setUmOut('0');
+    setUmCacheRead('0');
+    setUmCacheWrite('0');
+    setUmReasoning('0');
+    setUmEmbed('0');
+    setUmLongThresh('0');
+    setUmLongIn('0');
+    setUmLongOut('0');
+    setUmEnabled(true);
+    setUmOpen(true);
+  };
+
+  const openEditUM = (u: UpstreamModel) => {
+    setEditingUM(u);
+    setUmProvID(u.provider_instance_id);
+    setUmCode(u.upstream_model_id);
+    setUmDisplayName(u.display_name);
+    setUmIn(formatMTokToUSDInput(u.input_nano_usd_per_mtok));
+    setUmOut(formatMTokToUSDInput(u.output_nano_usd_per_mtok));
+    setUmCacheRead(formatMTokToUSDInput(u.cache_read_nano_usd_per_mtok));
+    setUmCacheWrite(formatMTokToUSDInput(u.cache_write_nano_usd_per_mtok));
+    setUmReasoning(formatMTokToUSDInput(u.reasoning_nano_usd_per_mtok));
+    setUmEmbed(formatMTokToUSDInput(u.embedding_nano_usd_per_mtok));
+    setUmLongThresh(String(u.long_context_threshold_tokens || 0));
+    setUmLongIn(formatMTokToUSDInput(u.long_context_input_nano_usd_per_mtok));
+    setUmLongOut(formatMTokToUSDInput(u.long_context_output_nano_usd_per_mtok));
+    setUmEnabled(u.enabled);
+    setUmOpen(true);
+  };
+
+  const saveUM = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const payload = {
+      provider_instance_id: umProvID,
+      upstream_model_id: umCode,
+      display_name: umDisplayName || umCode,
+      input_nano_usd_per_mtok: parseUSDInputToMTokNano(umIn),
+      output_nano_usd_per_mtok: parseUSDInputToMTokNano(umOut),
+      cache_read_nano_usd_per_mtok: parseUSDInputToMTokNano(umCacheRead),
+      cache_write_nano_usd_per_mtok: parseUSDInputToMTokNano(umCacheWrite),
+      reasoning_nano_usd_per_mtok: parseUSDInputToMTokNano(umReasoning),
+      embedding_nano_usd_per_mtok: parseUSDInputToMTokNano(umEmbed),
+      long_context_threshold_tokens: Math.max(0, Math.round(Number(umLongThresh) || 0)),
+      long_context_input_nano_usd_per_mtok: parseUSDInputToMTokNano(umLongIn),
+      long_context_output_nano_usd_per_mtok: parseUSDInputToMTokNano(umLongOut),
+      enabled: umEnabled,
+    };
+    try {
+      if (editingUM) {
+        await api.updateUpstreamModel(editingUM.id, payload);
+      } else {
+        await api.createUpstreamModel(payload);
+      }
+      setUmOpen(false);
+      await load();
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Failed to save upstream model');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <h1 className="text-2xl font-bold">{t('providers.title')}</h1>
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={() => openNewUM('')} disabled={providers.length === 0}>
+            <Plus className="h-4 w-4" />
+            {t('providers.addUpstream')}
+          </Button>
+          <Button onClick={openNewProvider}>
+            <Plus className="h-4 w-4" />
+            {t('providers.addProvider')}
+          </Button>
+        </div>
+      </div>
+
+      {error && <Alert variant="destructive">{error}</Alert>}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('providers.title')}</CardTitle>
+          <CardDescription>{providers.length} instances</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('common.name')}</TableHead>
+                <TableHead>{t('providers.adapterType')}</TableHead>
+                <TableHead>{t('providers.baseUrl')}</TableHead>
+                <TableHead>{t('providers.authType')}</TableHead>
+                <TableHead>{t('common.status')}</TableHead>
+                <TableHead>{t('common.actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {providers.map((p) => (
+                <TableRow key={p.id}>
+                  <TableCell className="font-medium">{p.name}</TableCell>
+                  <TableCell>
+                    <Badge variant="outline">{p.adapter_type}</Badge>
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{p.base_url}</TableCell>
+                  <TableCell className="text-xs">
+                    {p.auth_type} {p.has_credentials ? '🔒' : ''}
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant={p.enabled ? 'success' : 'secondary'}>
+                      {p.enabled ? t('common.enabled') : t('common.disabled')}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="flex gap-1.5">
+                    <Button variant="outline" size="sm" onClick={() => openEditProvider(p)}>
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={async () => {
+                        await api.deleteProvider(p.id);
+                        await load();
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('providers.upstreamModels')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Provider</TableHead>
+                <TableHead>{t('providers.upstreamId')}</TableHead>
+                <TableHead>{t('providers.inputPrice')}</TableHead>
+                <TableHead>{t('providers.outputPrice')}</TableHead>
+                <TableHead>{t('providers.embeddingPrice')}</TableHead>
+                <TableHead>{t('common.status')}</TableHead>
+                <TableHead>{t('common.actions')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {upstreams.map((u) => (
+                <TableRow key={u.id}>
+                  <TableCell className="text-xs">{u.provider_name}</TableCell>
+                  <TableCell className="font-mono text-xs">{u.upstream_model_id}</TableCell>
+                  <TableCell className="text-xs">${formatMTokToUSDInput(u.input_nano_usd_per_mtok)}</TableCell>
+                  <TableCell className="text-xs">${formatMTokToUSDInput(u.output_nano_usd_per_mtok)}</TableCell>
+                  <TableCell className="text-xs">${formatMTokToUSDInput(u.embedding_nano_usd_per_mtok)}</TableCell>
+                  <TableCell>
+                    <Badge variant={u.enabled ? 'success' : 'secondary'}>
+                      {u.enabled ? t('common.enabled') : t('common.disabled')}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="flex gap-1.5">
+                    <Button variant="outline" size="sm" onClick={() => openEditUM(u)}>
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={async () => {
+                        await api.deleteUpstreamModel(u.id);
+                        await load();
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={provOpen} onOpenChange={setProvOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{editingProv ? t('providers.editProvider') : t('providers.addProvider')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={saveProvider} className="space-y-3">
+            <div>
+              <Label>{t('common.name')}</Label>
+              <Input required value={pName} onChange={(e) => setPName(e.target.value)} placeholder="openai-official" />
+            </div>
+            <div>
+              <Label>{t('providers.adapterType')}</Label>
+              <Select value={pAdapter} onChange={(e) => setPAdapter(e.target.value)}>
+                {ADAPTER_TYPES.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <Label>{t('providers.baseUrl')}</Label>
+              <Input required value={pBaseURL} onChange={(e) => setPBaseURL(e.target.value)} />
+            </div>
+            <div>
+              <Label>{t('providers.authType')}</Label>
+              <Select value={pAuthType} onChange={(e) => setPAuthType(e.target.value)}>
+                <option value="api_key">api_key</option>
+                <option value="custom_header">custom_header</option>
+                <option value="none">none</option>
+              </Select>
+            </div>
+            {pAuthType === 'api_key' && (
+              <div>
+                <Label>{t('providers.apiKeySecret')}</Label>
+                <Input
+                  type="password"
+                  value={pApiKey}
+                  onChange={(e) => setPApiKey(e.target.value)}
+                  placeholder={editingProv ? t('providers.keepSecretHint') : 'sk-...'}
+                />
+              </div>
+            )}
+            {pAuthType === 'custom_header' && (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <Label>Header Name</Label>
+                  <Input
+                    value={pHeaderName}
+                    onChange={(e) => setPHeaderName(e.target.value)}
+                    placeholder="X-Custom-Auth"
+                  />
+                </div>
+                <div>
+                  <Label>Header Value</Label>
+                  <Input
+                    type="password"
+                    value={pHeaderValue}
+                    onChange={(e) => setPHeaderValue(e.target.value)}
+                    placeholder={editingProv ? t('providers.keepSecretHint') : 'secret-value'}
+                  />
+                </div>
+              </div>
+            )}
+            <div>
+              <Label>{t('providers.extraHeaders')}</Label>
+              <Input value={pExtraHeaders} onChange={(e) => setPExtraHeaders(e.target.value)} className="font-mono text-xs" />
+            </div>
+            <div className="flex items-center gap-2">
+              <Switch checked={pEnabled} onCheckedChange={setPEnabled} />
+              <Label>{t('common.enabled')}</Label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setProvOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit">{t('common.save')}</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={umOpen} onOpenChange={setUmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('providers.addUpstream')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={saveUM} className="space-y-3">
+            <div>
+              <Label>Provider</Label>
+              <Select value={umProvID} onChange={(e) => setUmProvID(e.target.value)}>
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.adapter_type})
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <Label>{t('providers.upstreamId')}</Label>
+              <Input required value={umCode} onChange={(e) => setUmCode(e.target.value)} placeholder="claude-sonnet-4-5" />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>{t('providers.inputPrice')}</Label>
+                <Input type="number" step="0.0001" value={umIn} onChange={(e) => setUmIn(e.target.value)} />
+              </div>
+              <div>
+                <Label>{t('providers.outputPrice')}</Label>
+                <Input type="number" step="0.0001" value={umOut} onChange={(e) => setUmOut(e.target.value)} />
+              </div>
+              <div>
+                <Label>{t('providers.cacheReadPrice')}</Label>
+                <Input type="number" step="0.0001" value={umCacheRead} onChange={(e) => setUmCacheRead(e.target.value)} />
+              </div>
+              <div>
+                <Label>{t('providers.cacheWritePrice')}</Label>
+                <Input type="number" step="0.0001" value={umCacheWrite} onChange={(e) => setUmCacheWrite(e.target.value)} />
+              </div>
+              <div>
+                <Label>{t('providers.reasoningPrice')}</Label>
+                <Input type="number" step="0.0001" value={umReasoning} onChange={(e) => setUmReasoning(e.target.value)} />
+              </div>
+              <div>
+                <Label>{t('providers.embeddingPrice')}</Label>
+                <Input type="number" step="0.0001" value={umEmbed} onChange={(e) => setUmEmbed(e.target.value)} />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <Label className="text-xs">{t('providers.longThreshold')}</Label>
+                <Input type="number" value={umLongThresh} onChange={(e) => setUmLongThresh(e.target.value)} />
+              </div>
+              <div>
+                <Label className="text-xs">{t('providers.longInputPrice')}</Label>
+                <Input type="number" step="0.0001" value={umLongIn} onChange={(e) => setUmLongIn(e.target.value)} />
+              </div>
+              <div>
+                <Label className="text-xs">{t('providers.longOutputPrice')}</Label>
+                <Input type="number" step="0.0001" value={umLongOut} onChange={(e) => setUmLongOut(e.target.value)} />
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Switch checked={umEnabled} onCheckedChange={setUmEnabled} />
+              <Label>{t('common.enabled')}</Label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setUmOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit">{t('common.save')}</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

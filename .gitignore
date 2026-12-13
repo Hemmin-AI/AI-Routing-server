@@ -1,5 +1,7 @@
 __pycache__/
 *.pyc
+CLAUDE.md
+GEMINI.md
 
 # MemPalace per-project files (issue #185)
 mempalace.yaml

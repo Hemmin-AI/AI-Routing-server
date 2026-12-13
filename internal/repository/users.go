@@ -70,10 +70,11 @@ func (r *UserRepo) CreateUserBootstrap(ctx context.Context, email, displayName, 
 	}
 
 	userID := uuid.New()
+	onboardingDone := existingCount == 0
 	_, err = tx.Exec(ctx, `
-		INSERT INTO users (id, email, display_name, password_hash, policy_group_id, is_active)
-		VALUES ($1, $2, $3, $4, $5, true)
-	`, userID, email, displayName, passwordHash, groupID)
+		INSERT INTO users (id, email, display_name, password_hash, policy_group_id, is_active, onboarding_completed)
+		VALUES ($1, $2, $3, $4, $5, true, $6)
+	`, userID, email, displayName, passwordHash, groupID, onboardingDone)
 	if err != nil {
 		return domain.User{}, mapPGError(err)
 	}
@@ -102,18 +103,26 @@ func (r *UserRepo) getOneWithGroup(ctx context.Context, where string, arg any) (
 	var g domain.PolicyGroup
 	var permBytes []byte
 	err := r.pool.QueryRow(ctx, `
-		SELECT u.id, u.email, u.display_name, u.password_hash, u.policy_group_id, u.is_active, u.created_at, u.updated_at,
+		SELECT u.id, u.email, u.display_name, u.password_hash, u.policy_group_id, u.is_active,
+		       u.data_sharing_enabled, u.onboarding_completed, u.consented_logging_signature,
+		       u.created_at, u.updated_at,
 		       g.id, g.slug, g.name, g.description, g.is_system, g.is_admin_group, g.is_default_group,
 		       g.allow_all_models, g.quota_mode, g.quota_limit, g.reset_cycle, g.reset_day, g.reset_interval_days,
-		       g.rpm_limit, g.tpm_limit, g.permissions, g.created_at, g.updated_at
+		       g.rpm_limit, g.tpm_limit, g.permissions,
+		       g.log_force_override, g.log_user_choice_override, g.log_self_view_override, g.log_self_delete_override, g.log_self_usage_override,
+		       g.created_at, g.updated_at
 		FROM users u
 		JOIN policy_groups g ON g.id = u.policy_group_id
 		WHERE `+where, arg,
 	).Scan(
-		&u.ID, &u.Email, &u.DisplayName, &u.PasswordHash, &u.PolicyGroupID, &u.IsActive, &u.CreatedAt, &u.UpdatedAt,
+		&u.ID, &u.Email, &u.DisplayName, &u.PasswordHash, &u.PolicyGroupID, &u.IsActive,
+		&u.DataSharingEnabled, &u.OnboardingCompleted, &u.ConsentedLoggingSignature,
+		&u.CreatedAt, &u.UpdatedAt,
 		&g.ID, &g.Slug, &g.Name, &g.Description, &g.IsSystem, &g.IsAdminGroup, &g.IsDefaultGroup,
 		&g.AllowAllModels, &g.QuotaMode, &g.QuotaLimit, &g.ResetCycle, &g.ResetDay, &g.ResetIntervalDays,
-		&g.RPMLimit, &g.TPMLimit, &permBytes, &g.CreatedAt, &g.UpdatedAt,
+		&g.RPMLimit, &g.TPMLimit, &permBytes,
+		&g.LogForceOverride, &g.LogUserChoiceOverride, &g.LogSelfViewOverride, &g.LogSelfDeleteOverride, &g.LogSelfUsageOverride,
+		&g.CreatedAt, &g.UpdatedAt,
 	)
 	if err != nil {
 		return u, mapPGError(err)
@@ -135,7 +144,8 @@ func (r *UserRepo) getOneWithGroup(ctx context.Context, where string, arg any) (
 
 func (r *UserRepo) List(ctx context.Context) ([]domain.User, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT u.id, u.email, u.display_name, u.policy_group_id, u.is_active, u.created_at, u.updated_at,
+		SELECT u.id, u.email, u.display_name, u.policy_group_id, u.is_active,
+		       u.data_sharing_enabled, u.onboarding_completed, u.created_at, u.updated_at,
 		       g.id, g.slug, g.name, g.quota_mode, g.quota_limit, g.is_admin_group
 		FROM users u
 		JOIN policy_groups g ON g.id = u.policy_group_id
@@ -151,7 +161,8 @@ func (r *UserRepo) List(ctx context.Context) ([]domain.User, error) {
 		var u domain.User
 		var g domain.PolicyGroup
 		if err := rows.Scan(
-			&u.ID, &u.Email, &u.DisplayName, &u.PolicyGroupID, &u.IsActive, &u.CreatedAt, &u.UpdatedAt,
+			&u.ID, &u.Email, &u.DisplayName, &u.PolicyGroupID, &u.IsActive,
+			&u.DataSharingEnabled, &u.OnboardingCompleted, &u.CreatedAt, &u.UpdatedAt,
 			&g.ID, &g.Slug, &g.Name, &g.QuotaMode, &g.QuotaLimit, &g.IsAdminGroup,
 		); err != nil {
 			return nil, err
@@ -222,4 +233,43 @@ func (r *UserRepo) UpdatePolicyGroupAndActive(ctx context.Context, userID uuid.U
 		return domain.User{}, err
 	}
 	return r.GetWithGroupByID(ctx, userID)
+}
+
+func (r *UserRepo) UpdatePreferences(ctx context.Context, userID uuid.UUID, dataSharing *bool, completeOnboarding bool) (domain.User, error) {
+	if dataSharing != nil && completeOnboarding {
+		_, err := r.pool.Exec(ctx, `
+			UPDATE users
+			SET data_sharing_enabled = $2, onboarding_completed = true, updated_at = now()
+			WHERE id = $1
+		`, userID, *dataSharing)
+		if err != nil {
+			return domain.User{}, mapPGError(err)
+		}
+	} else if dataSharing != nil {
+		_, err := r.pool.Exec(ctx, `
+			UPDATE users
+			SET data_sharing_enabled = $2, updated_at = now()
+			WHERE id = $1
+		`, userID, *dataSharing)
+		if err != nil {
+			return domain.User{}, mapPGError(err)
+		}
+	} else if completeOnboarding {
+		_, err := r.pool.Exec(ctx, `
+			UPDATE users
+			SET onboarding_completed = true, updated_at = now()
+			WHERE id = $1
+		`, userID)
+		if err != nil {
+			return domain.User{}, mapPGError(err)
+		}
+	}
+	return r.GetWithGroupByID(ctx, userID)
+}
+
+func (r *UserRepo) UpdateConsentedLoggingSignature(ctx context.Context, userID uuid.UUID, sig string) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE users SET consented_logging_signature = $2, updated_at = now() WHERE id = $1
+	`, userID, sig)
+	return mapPGError(err)
 }

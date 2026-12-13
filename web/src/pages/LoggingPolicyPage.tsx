@@ -1,0 +1,344 @@
+import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Play, Plus, Trash2 } from 'lucide-react';
+import { api, APIError, type MaskingPresets, type MaskingRule, type SystemSettings } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
+import { Badge } from '@/components/ui/badge';
+import { Alert } from '@/components/ui/alert';
+
+const PRESET_KEYS: Array<keyof MaskingPresets> = [
+  'llm_api_keys',
+  'cloud_keys',
+  'bearer_jwt',
+  'password_assignment',
+  'email',
+  'phone',
+];
+
+export function LoggingPolicyPage() {
+  const { t } = useTranslation();
+  const { refreshProfile } = useAuth();
+  const [settings, setSettings] = useState<SystemSettings | null>(null);
+  const [retentionSelect, setRetentionSelect] = useState('0');
+  const [customRetentionDays, setCustomRetentionDays] = useState('30');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  // Sample masking tester
+  const [sampleText, setSampleText] = useState(
+    'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc1234567890\nOPENAI_KEY=sk-proj-1234567890abcdefghij1234\npassword="MyPassword123!"\nemail=alice@example.com\nphone=010-1234-5678',
+  );
+  const [testResult, setTestResult] = useState<{
+    masked_text: string;
+    match_count: number;
+    matched_rules: string[];
+  } | null>(null);
+
+  useEffect(() => {
+    api
+      .adminSettings()
+      .then((s) => {
+        setSettings(s);
+        const days = s.log_retention_days || 0;
+        if ([0, 30, 90, 365].includes(days)) {
+          setRetentionSelect(String(days));
+        } else {
+          setRetentionSelect('custom');
+          setCustomRetentionDays(String(days));
+        }
+      })
+      .catch((err) => setError(err instanceof APIError ? err.message : 'Failed to load settings'));
+  }, []);
+
+  if (!settings) {
+    return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
+  }
+
+  const effectiveRetentionDays =
+    retentionSelect === 'custom' ? Math.max(1, Number(customRetentionDays) || 1) : Number(retentionSelect) || 0;
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    try {
+      const updated = await api.updateAdminSettings({
+        log_force_enabled: settings.log_force_enabled,
+        log_user_opt_in_allowed: settings.log_user_opt_in_allowed,
+        log_self_view_allowed: settings.log_self_view_allowed,
+        log_self_delete_allowed: settings.log_self_delete_allowed,
+        log_self_usage_allowed: settings.log_self_usage_allowed,
+        log_retention_days: effectiveRetentionDays,
+        masking_enabled: settings.masking_enabled,
+        masking_presets: settings.masking_presets,
+        masking_custom_rules: settings.masking_custom_rules,
+      });
+      setSettings(updated);
+      setNotice(t('logging.savedNotice'));
+      await refreshProfile();
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Failed to save logging policy');
+    }
+  };
+
+  const handleRunRetention = async () => {
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.runRetention();
+      setNotice(
+        t('logging.retentionRunResult', {
+          bodies: res.expired_bodies,
+          states: res.expired_states,
+        }),
+      );
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Retention run failed');
+    }
+  };
+
+  const handleTestMasking = async () => {
+    setError('');
+    try {
+      const res = await api.testMasking({
+        masking_presets: settings.masking_presets,
+        masking_custom_rules: settings.masking_custom_rules,
+        sample_text: sampleText,
+      });
+      setTestResult(res);
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Masking test failed');
+    }
+  };
+
+  const addCustomRule = () => {
+    const next: MaskingRule = {
+      id: `rule_${Date.now()}`,
+      name: '',
+      pattern: '',
+      replacement: '[REDACTED]',
+      enabled: true,
+    };
+    setSettings({
+      ...settings,
+      masking_custom_rules: [...(settings.masking_custom_rules || []), next],
+    });
+  };
+
+  const updateCustomRule = (idx: number, patch: Partial<MaskingRule>) => {
+    const next = [...(settings.masking_custom_rules || [])];
+    next[idx] = { ...next[idx], ...patch };
+    setSettings({ ...settings, masking_custom_rules: next });
+  };
+
+  const removeCustomRule = (idx: number) => {
+    setSettings({
+      ...settings,
+      masking_custom_rules: (settings.masking_custom_rules || []).filter((_, i) => i !== idx),
+    });
+  };
+
+  return (
+    <div className="space-y-6 max-w-4xl">
+      <div>
+        <h1 className="text-2xl font-bold">{t('logging.title')}</h1>
+        <p className="text-sm text-muted-foreground mt-1">{t('logging.subtitle')}</p>
+      </div>
+
+      {error && <Alert variant="destructive">{error}</Alert>}
+      {notice && <Alert variant="success">{notice}</Alert>}
+
+      <form onSubmit={handleSave} className="space-y-6">
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('logging.policyCardTitle')}</CardTitle>
+            <CardDescription>{t('logging.policyCardDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {[
+              {
+                key: 'log_force_enabled' as const,
+                title: t('logging.policy1Title'),
+                desc: t('logging.policy1Desc'),
+              },
+              {
+                key: 'log_user_opt_in_allowed' as const,
+                title: t('logging.policy2Title'),
+                desc: t('logging.policy2Desc'),
+              },
+              {
+                key: 'log_self_view_allowed' as const,
+                title: t('logging.policy4Title'),
+                desc: t('logging.policy4Desc'),
+              },
+              {
+                key: 'log_self_delete_allowed' as const,
+                title: t('logging.policy5Title'),
+                desc: t('logging.policy5Desc'),
+              },
+              {
+                key: 'log_self_usage_allowed' as const,
+                title: t('logging.policy6Title'),
+                desc: t('logging.policy6Desc'),
+              },
+            ].map((item) => (
+              <div key={item.key} className="flex items-center justify-between gap-4 border rounded-md p-3">
+                <div>
+                  <Label>{item.title}</Label>
+                  <div className="text-xs text-muted-foreground mt-0.5">{item.desc}</div>
+                </div>
+                <Switch
+                  checked={settings[item.key]}
+                  onCheckedChange={(v) => setSettings({ ...settings, [item.key]: v })}
+                />
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('logging.retentionTitle')}</CardTitle>
+            <CardDescription>{t('logging.retentionDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-end gap-3">
+            <div className="w-56">
+              <Label>{t('logging.retentionPeriod')}</Label>
+              <Select value={retentionSelect} onChange={(e) => setRetentionSelect(e.target.value)}>
+                <option value="0">{t('common.unlimited')}</option>
+                <option value="30">{t('logging.daysCount', { days: 30 })}</option>
+                <option value="90">{t('logging.daysCount', { days: 90 })}</option>
+                <option value="365">{t('logging.daysCount', { days: 365 })}</option>
+                <option value="custom">{t('logging.customDays')}</option>
+              </Select>
+            </div>
+            {retentionSelect === 'custom' && (
+              <div className="w-32">
+                <Label>{t('logging.daysInput')}</Label>
+                <Input
+                  type="number"
+                  min="1"
+                  value={customRetentionDays}
+                  onChange={(e) => setCustomRetentionDays(e.target.value)}
+                />
+              </div>
+            )}
+            <Button type="button" variant="outline" onClick={handleRunRetention}>
+              <Play className="h-4 w-4" />
+              {t('logging.runRetentionNow')}
+            </Button>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <div className="flex items-center justify-between">
+              <div>
+                <CardTitle>{t('logging.maskingTitle')}</CardTitle>
+                <CardDescription>{t('logging.maskingDesc')}</CardDescription>
+              </div>
+              <Switch
+                checked={settings.masking_enabled}
+                onCheckedChange={(v) => setSettings({ ...settings, masking_enabled: v })}
+              />
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid gap-2 sm:grid-cols-2">
+              {PRESET_KEYS.map((pk) => (
+                <div key={pk} className="flex items-center justify-between border rounded-md p-2.5 text-sm">
+                  <Label className="text-xs font-medium">{t(`logging.preset_${pk}`)}</Label>
+                  <Switch
+                    checked={settings.masking_presets[pk]}
+                    onCheckedChange={(v) =>
+                      setSettings({
+                        ...settings,
+                        masking_presets: { ...settings.masking_presets, [pk]: v },
+                      })
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-2 border-t pt-4">
+              <div className="flex items-center justify-between">
+                <Label>{t('logging.customRulesTitle')}</Label>
+                <Button type="button" variant="outline" size="sm" onClick={addCustomRule}>
+                  <Plus className="h-3.5 w-3.5" />
+                  {t('logging.addCustomRule')}
+                </Button>
+              </div>
+              {(settings.masking_custom_rules || []).map((rule, idx) => (
+                <div key={rule.id || idx} className="grid grid-cols-12 gap-2 items-center border rounded p-2">
+                  <Input
+                    className="col-span-3 text-xs"
+                    placeholder={t('common.name')}
+                    value={rule.name}
+                    onChange={(e) => updateCustomRule(idx, { name: e.target.value })}
+                  />
+                  <Input
+                    className="col-span-4 font-mono text-xs"
+                    placeholder="CORP-[0-9]{6}"
+                    value={rule.pattern}
+                    onChange={(e) => updateCustomRule(idx, { pattern: e.target.value })}
+                  />
+                  <Input
+                    className="col-span-3 font-mono text-xs"
+                    placeholder="[REDACTED]"
+                    value={rule.replacement}
+                    onChange={(e) => updateCustomRule(idx, { replacement: e.target.value })}
+                  />
+                  <div className="col-span-2 flex items-center justify-end gap-1.5">
+                    <Switch
+                      checked={rule.enabled}
+                      onCheckedChange={(v) => updateCustomRule(idx, { enabled: v })}
+                    />
+                    <Button type="button" variant="ghost" size="icon" onClick={() => removeCustomRule(idx)}>
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-2 border-t pt-4">
+              <Label>{t('logging.testerTitle')}</Label>
+              <textarea
+                className="w-full min-h-[96px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
+                value={sampleText}
+                onChange={(e) => setSampleText(e.target.value)}
+              />
+              <Button type="button" variant="outline" size="sm" onClick={handleTestMasking}>
+                {t('logging.runMaskingTest')}
+              </Button>
+              {testResult && (
+                <div className="rounded-md border bg-muted/40 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <Badge variant="secondary">
+                      {t('logging.matchCount', { count: testResult.match_count })}
+                    </Badge>
+                    {(testResult.matched_rules || []).map((rn) => (
+                      <Badge key={rn} variant="outline">
+                        {rn}
+                      </Badge>
+                    ))}
+                  </div>
+                  <pre className="text-xs font-mono whitespace-pre-wrap break-all">{testResult.masked_text}</pre>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Button type="submit">{t('common.save')}</Button>
+      </form>
+    </div>
+  );
+}

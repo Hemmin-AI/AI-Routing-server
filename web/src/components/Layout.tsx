@@ -5,6 +5,8 @@ import {
   Activity,
   Bot,
   Cpu,
+  Database,
+  FileText,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -17,13 +19,17 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/ui/button';
+import { LegalConsentModal } from '@/components/LegalConsentModal';
+import { OnboardingModal } from '@/components/OnboardingModal';
+import { LegalViewerModal } from '@/components/LegalViewerModal';
 import { cn } from '@/lib/utils';
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const { t, i18n } = useTranslation();
-  const { user, isAdmin, hasPermission, logout } = useAuth();
+  const { user, status, effectiveLogging, legalConsent, isAdmin, hasPermission, logout } = useAuth();
   const location = useLocation();
   const [dark, setDark] = useState(() => localStorage.getItem('air_theme') === 'dark');
+  const [legalViewerOpen, setLegalViewerOpen] = useState(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -49,8 +55,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/admin/groups', label: t('nav.policyGroups'), icon: Shield, show: hasPermission('admin.groups') },
     { to: '/admin/users', label: t('nav.users'), icon: Users, show: hasPermission('admin.users') || hasPermission('admin.billing') },
     { to: '/admin/logs', label: t('nav.adminLogs'), icon: ScrollText, show: hasPermission('admin.logs.metadata') },
+    { to: '/admin/logging', label: t('nav.loggingPolicy'), icon: Database, show: hasPermission('admin.settings') },
+    { to: '/admin/legal', label: t('nav.legalDocs'), icon: FileText, show: hasPermission('admin.settings') },
     { to: '/admin/settings', label: t('nav.settings'), icon: Settings, show: hasPermission('admin.settings') },
   ].filter((x) => x.show);
+
+  const showLegalLink = Boolean(legalConsent?.legal_enabled || status?.legal_enabled);
 
   return (
     <div className="min-h-screen flex bg-muted/30">
@@ -119,6 +129,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <div className="font-medium truncate">{user?.display_name}</div>
             <div className="text-muted-foreground truncate">{user?.email}</div>
           </div>
+          {showLegalLink && (
+            <button
+              type="button"
+              onClick={() => setLegalViewerOpen(true)}
+              className="w-full text-left px-2 py-1 text-xs text-muted-foreground hover:text-foreground underline"
+            >
+              {t('legal.footerLink')}
+            </button>
+          )}
           <div className="flex items-center gap-1.5">
             <Button variant="outline" size="sm" className="flex-1" onClick={toggleLang}>
               {i18n.language === 'ko' ? 'EN' : '한국어'}
@@ -134,6 +153,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </aside>
 
       <main className="flex-1 p-6 overflow-auto max-w-7xl mx-auto w-full">{children}</main>
+      <LegalConsentModal />
+      <OnboardingModal />
+      <LegalViewerModal
+        open={legalViewerOpen}
+        onOpenChange={setLegalViewerOpen}
+        effectiveLogging={effectiveLogging}
+      />
     </div>
   );
 }

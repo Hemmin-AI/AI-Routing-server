@@ -9,6 +9,7 @@ import (
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/crypto"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/google/uuid"
 )
@@ -16,8 +17,10 @@ import (
 const SessionTTL = 7 * 24 * time.Hour
 
 type Status struct {
-	Initialized       bool `json:"initialized"`
-	SelfSignupEnabled bool `json:"self_signup_enabled"`
+	Initialized       bool                   `json:"initialized"`
+	SelfSignupEnabled bool                   `json:"self_signup_enabled"`
+	LegalEnabled      bool                   `json:"legal_enabled"`
+	RequiredDocuments []domain.LegalDocument `json:"required_documents,omitempty"`
 }
 
 type Service struct {
@@ -26,6 +29,12 @@ type Service struct {
 	keys     *repository.APIKeyRepo
 	settings *repository.SettingsRepo
 	logs     *repository.LogRepo
+	legal    *repository.LegalRepo
+}
+
+func (s *Service) WithLegal(legalRepo *repository.LegalRepo) *Service {
+	s.legal = legalRepo
+	return s
 }
 
 func NewService(
@@ -53,10 +62,21 @@ func (s *Service) GetStatus(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	return Status{
+	st := Status{
 		Initialized:       count > 0,
 		SelfSignupEnabled: cfg.SelfSignupEnabled,
-	}, nil
+		LegalEnabled:      cfg.LegalEnabled,
+	}
+	if count > 0 && cfg.LegalEnabled && s.legal != nil {
+		if active, err := s.legal.ListActive(ctx); err == nil {
+			for _, d := range active {
+				if d.IsRequired {
+					st.RequiredDocuments = append(st.RequiredDocuments, d)
+				}
+			}
+		}
+	}
+	return st, nil
 }
 
 type SessionBundle struct {
@@ -67,6 +87,15 @@ type SessionBundle struct {
 }
 
 func (s *Service) Signup(ctx context.Context, email, displayName, password string) (SessionBundle, error) {
+	return s.SignupWithOptions(ctx, email, displayName, password, nil, "")
+}
+
+func (s *Service) SignupWithOptions(
+	ctx context.Context,
+	email, displayName, password string,
+	acceptedDocIDs []uuid.UUID,
+	locale string,
+) (SessionBundle, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if _, err := mail.ParseAddress(email); err != nil {
 		return SessionBundle{}, fmt.Errorf("%w: invalid email address", domain.ErrValidation)
@@ -80,10 +109,46 @@ func (s *Service) Signup(ctx context.Context, email, displayName, password strin
 		return SessionBundle{}, fmt.Errorf("%w: %v", domain.ErrValidation, err)
 	}
 
+	existingCount, err := s.users.CountUsers(ctx)
+	if err != nil {
+		return SessionBundle{}, err
+	}
+	cfg, err := s.settings.GetTyped(ctx)
+	if err != nil {
+		return SessionBundle{}, err
+	}
+
+	var requiredDocs []domain.LegalDocument
+	if existingCount > 0 && cfg.LegalEnabled && s.legal != nil {
+		activeDocs, err := s.legal.ListActive(ctx)
+		if err != nil {
+			return SessionBundle{}, err
+		}
+		acceptedSet := map[uuid.UUID]struct{}{}
+		for _, id := range acceptedDocIDs {
+			acceptedSet[id] = struct{}{}
+		}
+		for _, d := range activeDocs {
+			if d.IsRequired {
+				requiredDocs = append(requiredDocs, d)
+				if _, ok := acceptedSet[d.ID]; !ok {
+					return SessionBundle{}, fmt.Errorf("%w: required legal documents must be accepted", domain.ErrValidation)
+				}
+			}
+		}
+	}
+
 	user, err := s.users.CreateUserBootstrap(ctx, email, displayName, pwHash)
 	if err != nil {
 		return SessionBundle{}, err
 	}
+
+	if existingCount > 0 && cfg.LegalEnabled && s.legal != nil && len(requiredDocs) > 0 && user.PolicyGroup != nil {
+		sig := logging.ConsentPolicySignature(cfg, *user.PolicyGroup)
+		_ = s.legal.RecordConsents(ctx, user.ID, requiredDocs, locale, sig)
+		user.ConsentedLoggingSignature = sig
+	}
+
 	return s.issueSession(ctx, user)
 }
 
@@ -152,10 +217,15 @@ func (s *Service) AuthenticateSession(ctx context.Context, rawSessionToken strin
 }
 
 func (s *Service) CreateAPIKey(ctx context.Context, userID uuid.UUID, name, subLimitMode string, subLimitValue int64) (domain.APIKey, string, error) {
+	return s.CreateAPIKeyWithOptions(ctx, userID, name, "", subLimitMode, subLimitValue)
+}
+
+func (s *Service) CreateAPIKeyWithOptions(ctx context.Context, userID uuid.UUID, name, forcedModel, subLimitMode string, subLimitValue int64) (domain.APIKey, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return domain.APIKey{}, "", fmt.Errorf("%w: key name is required", domain.ErrValidation)
 	}
+	forcedModel = strings.TrimSpace(forcedModel)
 	if subLimitMode == "" {
 		subLimitMode = domain.SubLimitNone
 	}
@@ -179,6 +249,7 @@ func (s *Service) CreateAPIKey(ctx context.Context, userID uuid.UUID, name, subL
 		Name:          name,
 		KeyPrefix:     prefix,
 		KeyHash:       keyHash,
+		ForcedModel:   forcedModel,
 		SubLimitMode:  subLimitMode,
 		SubLimitValue: subLimitValue,
 	})
@@ -186,6 +257,24 @@ func (s *Service) CreateAPIKey(ctx context.Context, userID uuid.UUID, name, subL
 		return domain.APIKey{}, "", err
 	}
 	return created, rawKey, nil
+}
+
+func (s *Service) UpdateAPIKeyOptions(ctx context.Context, keyID, userID uuid.UUID, forcedModel, subLimitMode string, subLimitValue int64) (domain.APIKey, error) {
+	forcedModel = strings.TrimSpace(forcedModel)
+	if subLimitMode == "" {
+		subLimitMode = domain.SubLimitNone
+	}
+	switch subLimitMode {
+	case domain.SubLimitNone:
+		subLimitValue = 0
+	case domain.SubLimitTokens, domain.SubLimitUSD:
+		if subLimitValue < 0 {
+			return domain.APIKey{}, fmt.Errorf("%w: sub_limit_value must be non-negative", domain.ErrValidation)
+		}
+	default:
+		return domain.APIKey{}, fmt.Errorf("%w: invalid sub_limit_mode", domain.ErrValidation)
+	}
+	return s.keys.UpdateOptionsForUser(ctx, keyID, userID, forcedModel, subLimitMode, subLimitValue)
 }
 
 func (s *Service) AuthenticateAPIKey(ctx context.Context, rawKey string) (domain.APIKey, domain.User, error) {

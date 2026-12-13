@@ -24,10 +24,10 @@ func (r *APIKeyRepo) Create(ctx context.Context, k domain.APIKey) (domain.APIKey
 		k.SubLimitMode = domain.SubLimitNone
 	}
 	err := r.pool.QueryRow(ctx, `
-		INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, status, sub_limit_mode, sub_limit_value)
-		VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)
+		INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, status, forced_model, sub_limit_mode, sub_limit_value)
+		VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8)
 		RETURNING status, used_tokens, used_nano_usd, created_at
-	`, k.ID, k.UserID, k.Name, k.KeyPrefix, k.KeyHash, k.SubLimitMode, k.SubLimitValue).Scan(
+	`, k.ID, k.UserID, k.Name, k.KeyPrefix, k.KeyHash, k.ForcedModel, k.SubLimitMode, k.SubLimitValue).Scan(
 		&k.Status, &k.UsedTokens, &k.UsedNanoUSD, &k.CreatedAt,
 	)
 	return k, mapPGError(err)
@@ -35,7 +35,7 @@ func (r *APIKeyRepo) Create(ctx context.Context, k domain.APIKey) (domain.APIKey
 
 func (r *APIKeyRepo) ListByUser(ctx context.Context, userID uuid.UUID) ([]domain.APIKey, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, user_id, name, key_prefix, status, sub_limit_mode, sub_limit_value,
+		SELECT id, user_id, name, key_prefix, status, forced_model, sub_limit_mode, sub_limit_value,
 		       used_tokens, used_nano_usd, last_used_at, revoked_at, created_at
 		FROM api_keys
 		WHERE user_id = $1
@@ -50,7 +50,7 @@ func (r *APIKeyRepo) ListByUser(ctx context.Context, userID uuid.UUID) ([]domain
 	for rows.Next() {
 		var k domain.APIKey
 		if err := rows.Scan(
-			&k.ID, &k.UserID, &k.Name, &k.KeyPrefix, &k.Status, &k.SubLimitMode, &k.SubLimitValue,
+			&k.ID, &k.UserID, &k.Name, &k.KeyPrefix, &k.Status, &k.ForcedModel, &k.SubLimitMode, &k.SubLimitValue,
 			&k.UsedTokens, &k.UsedNanoUSD, &k.LastUsedAt, &k.RevokedAt, &k.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -63,12 +63,12 @@ func (r *APIKeyRepo) ListByUser(ctx context.Context, userID uuid.UUID) ([]domain
 func (r *APIKeyRepo) GetByIDForUser(ctx context.Context, keyID, userID uuid.UUID) (domain.APIKey, error) {
 	var k domain.APIKey
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, user_id, name, key_prefix, status, sub_limit_mode, sub_limit_value,
+		SELECT id, user_id, name, key_prefix, status, forced_model, sub_limit_mode, sub_limit_value,
 		       used_tokens, used_nano_usd, last_used_at, revoked_at, created_at
 		FROM api_keys
 		WHERE id = $1 AND user_id = $2
 	`, keyID, userID).Scan(
-		&k.ID, &k.UserID, &k.Name, &k.KeyPrefix, &k.Status, &k.SubLimitMode, &k.SubLimitValue,
+		&k.ID, &k.UserID, &k.Name, &k.KeyPrefix, &k.Status, &k.ForcedModel, &k.SubLimitMode, &k.SubLimitValue,
 		&k.UsedTokens, &k.UsedNanoUSD, &k.LastUsedAt, &k.RevokedAt, &k.CreatedAt,
 	)
 	return k, mapPGError(err)
@@ -77,15 +77,30 @@ func (r *APIKeyRepo) GetByIDForUser(ctx context.Context, keyID, userID uuid.UUID
 func (r *APIKeyRepo) GetActiveByHash(ctx context.Context, keyHash string) (domain.APIKey, error) {
 	var k domain.APIKey
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, user_id, name, key_prefix, status, sub_limit_mode, sub_limit_value,
+		SELECT id, user_id, name, key_prefix, status, forced_model, sub_limit_mode, sub_limit_value,
 		       used_tokens, used_nano_usd, last_used_at, revoked_at, created_at
 		FROM api_keys
 		WHERE key_hash = $1 AND status = 'active'
 	`, keyHash).Scan(
-		&k.ID, &k.UserID, &k.Name, &k.KeyPrefix, &k.Status, &k.SubLimitMode, &k.SubLimitValue,
+		&k.ID, &k.UserID, &k.Name, &k.KeyPrefix, &k.Status, &k.ForcedModel, &k.SubLimitMode, &k.SubLimitValue,
 		&k.UsedTokens, &k.UsedNanoUSD, &k.LastUsedAt, &k.RevokedAt, &k.CreatedAt,
 	)
 	return k, mapPGError(err)
+}
+
+func (r *APIKeyRepo) UpdateOptionsForUser(ctx context.Context, keyID, userID uuid.UUID, forcedModel, subLimitMode string, subLimitValue int64) (domain.APIKey, error) {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE api_keys
+		SET forced_model = $3, sub_limit_mode = $4, sub_limit_value = $5
+		WHERE id = $1 AND user_id = $2 AND status = 'active'
+	`, keyID, userID, forcedModel, subLimitMode, subLimitValue)
+	if err != nil {
+		return domain.APIKey{}, mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.APIKey{}, domain.ErrNotFound
+	}
+	return r.GetByIDForUser(ctx, keyID, userID)
 }
 
 func (r *APIKeyRepo) RevokeForUser(ctx context.Context, keyID, userID uuid.UUID) error {

@@ -7,22 +7,30 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Alert } from '@/components/ui/alert';
+import { LegalViewerModal, pickLegalTranslation } from '@/components/LegalViewerModal';
 
 export function AuthPage() {
   const { t, i18n } = useTranslation();
   const { status, refreshProfile, refreshStatus } = useAuth();
   const initialized = status?.initialized ?? true;
   const selfSignupEnabled = status?.self_signup_enabled ?? true;
+  const legalEnabled = Boolean(status?.legal_enabled);
+  const requiredDocs = status?.required_documents || [];
 
   const [mode, setMode] = useState<'login' | 'signup'>(initialized ? 'login' : 'signup');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [acceptedDocs, setAcceptedDocs] = useState<Record<string, boolean>>({});
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const [viewerSlug, setViewerSlug] = useState<string | undefined>(undefined);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const effectiveMode = !initialized ? 'signup' : mode;
   const canSignup = !initialized || selfSignupEnabled;
+  const needsSignupLegal = effectiveMode === 'signup' && initialized && legalEnabled && requiredDocs.length > 0;
+  const allLegalAccepted = !needsSignupLegal || requiredDocs.every((d) => acceptedDocs[d.id]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -30,7 +38,15 @@ export function AuthPage() {
     setSubmitting(true);
     try {
       if (effectiveMode === 'signup') {
-        await api.signup({ email, display_name: displayName, password });
+        await api.signup({
+          email,
+          display_name: displayName,
+          password,
+          accepted_document_ids: needsSignupLegal
+            ? requiredDocs.filter((d) => acceptedDocs[d.id]).map((d) => d.id)
+            : undefined,
+          locale: i18n.language,
+        });
       } else {
         await api.login({ email, password });
       }
@@ -144,13 +160,65 @@ export function AuthPage() {
                 )}
               </div>
 
-              <Button type="submit" className="w-full" disabled={submitting}>
+              {needsSignupLegal && (
+                <div className="space-y-2 rounded-md border p-3 bg-muted/30">
+                  <div className="text-xs font-semibold">{t('legal.signupConsentHeader')}</div>
+                  {requiredDocs.map((d) => {
+                    const tr = pickLegalTranslation(d, i18n.language);
+                    return (
+                      <div key={d.id} className="flex items-center justify-between gap-2 text-xs">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(acceptedDocs[d.id])}
+                            onChange={(e) =>
+                              setAcceptedDocs((prev) => ({ ...prev, [d.id]: e.target.checked }))
+                            }
+                          />
+                          <span>
+                            [{t('legal.required')}] {tr.title} (v{d.version})
+                          </span>
+                        </label>
+                        <button
+                          type="button"
+                          className="underline text-primary shrink-0"
+                          onClick={() => {
+                            setViewerSlug(d.slug);
+                            setViewerOpen(true);
+                          }}
+                        >
+                          {t('legal.viewDoc')}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <Button type="submit" className="w-full" disabled={submitting || !allLegalAccepted}>
                 {submitting ? t('common.loading') : effectiveMode === 'signup' ? t('auth.signup') : t('auth.login')}
               </Button>
             </form>
           </CardContent>
         </Card>
+
+        {legalEnabled && (
+          <div className="text-center">
+            <button
+              type="button"
+              className="text-xs text-muted-foreground hover:text-foreground underline"
+              onClick={() => {
+                setViewerSlug(undefined);
+                setViewerOpen(true);
+              }}
+            >
+              {t('legal.footerLink')}
+            </button>
+          </div>
+        )}
       </div>
+
+      <LegalViewerModal open={viewerOpen} onOpenChange={setViewerOpen} initialSlug={viewerSlug} />
     </div>
   );
 }

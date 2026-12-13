@@ -26,6 +26,7 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 	r := chi.NewRouter()
 	r.Use(chimw.RealIP)
 	r.Use(chimw.Recoverer)
+	r.Use(spaNavigationMiddleware(d.WebUI, mountAdmin))
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
@@ -36,13 +37,14 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 		d.Gateway.RegisterRoutes(r)
 	}
 
-	// 2. Public Authentication endpoints
+	// 2. Public Authentication & Legal endpoints
 	r.Route("/api/auth", func(ar chi.Router) {
 		ar.Get("/status", d.Auth.Status)
 		ar.Post("/signup", d.Auth.Signup)
 		ar.Post("/login", d.Auth.Login)
 		ar.Post("/logout", d.Auth.Logout)
 	})
+	r.Get("/api/legal/active", d.Auth.ActiveLegal)
 
 	// 3. User Self-Service Portal (/me/*) — Session + CSRF ONLY.
 	r.Route("/me", func(mr chi.Router) {
@@ -50,13 +52,18 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 		mr.Use(d.MW.RequireCSRF)
 
 		mr.Get("/profile", d.Me.Profile)
+		mr.Put("/preferences", d.Me.UpdatePreferences)
+		mr.Post("/legal/consent", d.Me.SubmitLegalConsent)
 
 		mr.With(d.MW.RequirePermission(domain.PermSelfKeys)).Get("/keys", d.Me.ListKeys)
 		mr.With(d.MW.RequirePermission(domain.PermSelfKeys)).Post("/keys", d.Me.CreateKey)
+		mr.With(d.MW.RequirePermission(domain.PermSelfKeys)).Patch("/keys/{id}", d.Me.UpdateKey)
 		mr.With(d.MW.RequirePermission(domain.PermSelfKeys)).Delete("/keys/{id}", d.Me.RevokeKey)
 
 		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/usage", d.Me.Usage)
 		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/logs", d.Me.Logs)
+		mr.Get("/logs/{id}/body", d.Me.LogBody)
+		mr.Delete("/logs/{id}", d.Me.SoftDeleteLog)
 	})
 
 	// 4. Admin Portal (/admin/*) — Session + CSRF + Fine-grained Permissions.
@@ -83,6 +90,7 @@ func BuildAdminRouter(d RouterDeps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(chimw.RealIP)
 	r.Use(chimw.Recoverer)
+	r.Use(spaNavigationMiddleware(d.WebUI, true))
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
@@ -93,6 +101,7 @@ func BuildAdminRouter(d RouterDeps) http.Handler {
 		ar.Post("/login", d.Auth.Login)
 		ar.Post("/logout", d.Auth.Logout)
 	})
+	r.Get("/api/legal/active", d.Auth.ActiveLegal)
 	mountAdminRoutes(r, d)
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
 		if isAPIPrefix(req.URL.Path) {
@@ -106,6 +115,35 @@ func BuildAdminRouter(d RouterDeps) http.Handler {
 		writeJSONError(w, http.StatusNotFound, "not_found", "Not found")
 	})
 	return r
+}
+
+func isBrowserHTMLNavigation(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	accept := strings.ToLower(r.Header.Get("Accept"))
+	if !strings.Contains(accept, "text/html") {
+		return false
+	}
+	if dest := strings.ToLower(r.Header.Get("Sec-Fetch-Dest")); dest != "" && dest != "document" {
+		return false
+	}
+	return true
+}
+
+func spaNavigationMiddleware(webUI http.Handler, allowAdmin bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if webUI != nil && allowAdmin && isBrowserHTMLNavigation(r) {
+				p := r.URL.Path
+				if p == "/admin" || strings.HasPrefix(p, "/admin/") {
+					webUI.ServeHTTP(w, r)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func isAPIPrefix(p string) bool {
@@ -126,6 +164,14 @@ func mountAdminRoutes(r chi.Router, d RouterDeps) {
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Get("/settings", d.Admin.GetSettings)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Put("/settings", d.Admin.UpdateSettings)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/settings/refresh-rate", d.Admin.RefreshExchangeRate)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/masking/test", d.Admin.TestMasking)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/logs/run-retention", d.Admin.RunRetention)
+
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Get("/legal-templates", d.Admin.LegalTemplates)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Get("/legal-documents", d.Admin.ListLegalDocuments)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/legal-documents", d.Admin.CreateLegalDocument)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Put("/legal-documents/{id}", d.Admin.UpdateLegalDocument)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Delete("/legal-documents/{id}", d.Admin.DeleteLegalDocument)
 
 		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Get("/providers", d.Admin.ListProviders)
 		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Post("/providers", d.Admin.CreateProvider)
@@ -157,6 +203,7 @@ func mountAdminRoutes(r chi.Router, d RouterDeps) {
 
 		ar.With(d.MW.RequirePermission(domain.PermAdminLogsMetadata)).Get("/usage/summary", d.Admin.UsageSummary)
 		ar.With(d.MW.RequirePermission(domain.PermAdminLogsMetadata)).Get("/logs", d.Admin.Logs)
+		ar.With(d.MW.RequirePermission(domain.PermAdminLogsBody)).Get("/logs/{id}/body", d.Admin.AdminLogBody)
 		ar.With(d.MW.RequirePermission(domain.PermAdminLogsMetadata)).Get("/audit-logs", d.Admin.AuditLogs)
 	})
 }

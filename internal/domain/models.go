@@ -80,6 +80,7 @@ const (
 	PermAdminGroups       = "admin.groups"
 	PermAdminBilling      = "admin.billing"
 	PermAdminLogsMetadata = "admin.logs.metadata"
+	PermAdminLogsBody     = "admin.logs.body"
 )
 
 var AllAdminPermissions = []string{
@@ -90,6 +91,7 @@ var AllAdminPermissions = []string{
 	PermAdminGroups,
 	PermAdminBilling,
 	PermAdminLogsMetadata,
+	PermAdminLogsBody,
 }
 
 // HasPermission returns true when perms includes "*" or the required permission.
@@ -113,50 +115,86 @@ func HasAnyAdminPermission(perms []string) bool {
 	return false
 }
 
+type MaskingPresets struct {
+	LLMAPIKeys         bool `json:"llm_api_keys"`
+	CloudKeys          bool `json:"cloud_keys"`
+	BearerJWT          bool `json:"bearer_jwt"`
+	PasswordAssignment bool `json:"password_assignment"`
+	Email              bool `json:"email"`
+	Phone              bool `json:"phone"`
+}
+
+type MaskingRule struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Pattern     string `json:"pattern"`
+	Replacement string `json:"replacement"`
+	Enabled     bool   `json:"enabled"`
+}
+
 type SystemSettings struct {
-	SelfSignupEnabled          bool   `json:"self_signup_enabled"`
-	DisplayCurrency            string `json:"display_currency"`
-	ExchangeRateMode           string `json:"exchange_rate_mode"`
-	FixedExchangeRate          string `json:"fixed_exchange_rate"`
-	AutoExchangeRate           string `json:"auto_exchange_rate"`
-	AutoExchangeRateUpdatedAt  string `json:"auto_exchange_rate_updated_at"`
-	AutoExchangeRateError      string `json:"auto_exchange_rate_error"`
-	Timezone                   string `json:"timezone"`
-	Anthropic1MBetaHeader      string `json:"anthropic_1m_beta_header"`
+	SelfSignupEnabled         bool           `json:"self_signup_enabled"`
+	DisplayCurrency           string         `json:"display_currency"`
+	ExchangeRateMode          string         `json:"exchange_rate_mode"`
+	FixedExchangeRate         string         `json:"fixed_exchange_rate"`
+	AutoExchangeRate          string         `json:"auto_exchange_rate"`
+	AutoExchangeRateUpdatedAt string         `json:"auto_exchange_rate_updated_at"`
+	AutoExchangeRateError     string         `json:"auto_exchange_rate_error"`
+	Timezone                  string         `json:"timezone"`
+	Anthropic1MBetaHeader     string         `json:"anthropic_1m_beta_header"`
+	LogForceEnabled           bool           `json:"log_force_enabled"`
+	LogUserOptInAllowed       bool           `json:"log_user_opt_in_allowed"`
+	LogSelfViewAllowed        bool           `json:"log_self_view_allowed"`
+	LogSelfDeleteAllowed      bool           `json:"log_self_delete_allowed"`
+	LogSelfUsageAllowed       bool           `json:"log_self_usage_allowed"`
+	LogRetentionDays          int            `json:"log_retention_days"`
+	MaskingEnabled            bool           `json:"masking_enabled"`
+	MaskingPresets            MaskingPresets `json:"masking_presets"`
+	MaskingCustomRules        []MaskingRule  `json:"masking_custom_rules"`
+	LegalEnabled              bool           `json:"legal_enabled"`
+	ResponsesStateTTLHours    int            `json:"responses_state_ttl_hours"`
 }
 
 type PolicyGroup struct {
-	ID                uuid.UUID   `json:"id"`
-	Slug              string      `json:"slug"`
-	Name              string      `json:"name"`
-	Description       string      `json:"description"`
-	IsSystem          bool        `json:"is_system"`
-	IsAdminGroup      bool        `json:"is_admin_group"`
-	IsDefaultGroup    bool        `json:"is_default_group"`
-	AllowAllModels    bool        `json:"allow_all_models"`
-	AllowedModelIDs   []uuid.UUID `json:"allowed_model_ids"`
-	QuotaMode         string      `json:"quota_mode"`
-	QuotaLimit        int64       `json:"quota_limit"`
-	ResetCycle        string      `json:"reset_cycle"`
-	ResetDay          int         `json:"reset_day"`
-	ResetIntervalDays int         `json:"reset_interval_days"`
-	RPMLimit          int         `json:"rpm_limit"`
-	TPMLimit          int         `json:"tpm_limit"`
-	Permissions       []string    `json:"permissions"`
-	CreatedAt         time.Time   `json:"created_at"`
-	UpdatedAt         time.Time   `json:"updated_at"`
+	ID                    uuid.UUID   `json:"id"`
+	Slug                  string      `json:"slug"`
+	Name                  string      `json:"name"`
+	Description           string      `json:"description"`
+	IsSystem              bool        `json:"is_system"`
+	IsAdminGroup          bool        `json:"is_admin_group"`
+	IsDefaultGroup        bool        `json:"is_default_group"`
+	AllowAllModels        bool        `json:"allow_all_models"`
+	AllowedModelIDs       []uuid.UUID `json:"allowed_model_ids"`
+	QuotaMode             string      `json:"quota_mode"`
+	QuotaLimit            int64       `json:"quota_limit"`
+	ResetCycle            string      `json:"reset_cycle"`
+	ResetDay              int         `json:"reset_day"`
+	ResetIntervalDays     int         `json:"reset_interval_days"`
+	RPMLimit              int         `json:"rpm_limit"`
+	TPMLimit              int         `json:"tpm_limit"`
+	Permissions           []string    `json:"permissions"`
+	LogForceOverride      *bool       `json:"log_force_override"`
+	LogUserChoiceOverride *bool       `json:"log_user_choice_override"`
+	LogSelfViewOverride   *bool       `json:"log_self_view_override"`
+	LogSelfDeleteOverride *bool       `json:"log_self_delete_override"`
+	LogSelfUsageOverride  *bool       `json:"log_self_usage_override"`
+	CreatedAt             time.Time   `json:"created_at"`
+	UpdatedAt             time.Time   `json:"updated_at"`
 }
 
 type User struct {
-	ID            uuid.UUID    `json:"id"`
-	Email         string       `json:"email"`
-	DisplayName   string       `json:"display_name"`
-	PasswordHash  string       `json:"-"`
-	PolicyGroupID uuid.UUID    `json:"policy_group_id"`
-	PolicyGroup   *PolicyGroup `json:"policy_group,omitempty"`
-	IsActive      bool         `json:"is_active"`
-	CreatedAt     time.Time    `json:"created_at"`
-	UpdatedAt     time.Time    `json:"updated_at"`
+	ID                        uuid.UUID    `json:"id"`
+	Email                     string       `json:"email"`
+	DisplayName               string       `json:"display_name"`
+	PasswordHash              string       `json:"-"`
+	PolicyGroupID             uuid.UUID    `json:"policy_group_id"`
+	PolicyGroup               *PolicyGroup `json:"policy_group,omitempty"`
+	IsActive                  bool         `json:"is_active"`
+	DataSharingEnabled        bool         `json:"data_sharing_enabled"`
+	OnboardingCompleted       bool         `json:"onboarding_completed"`
+	ConsentedLoggingSignature string       `json:"-"`
+	CreatedAt                 time.Time    `json:"created_at"`
+	UpdatedAt                 time.Time    `json:"updated_at"`
 }
 
 type Session struct {
@@ -176,6 +214,7 @@ type APIKey struct {
 	KeyPrefix     string     `json:"key_prefix"`
 	KeyHash       string     `json:"-"`
 	Status        string     `json:"status"`
+	ForcedModel   string     `json:"forced_model"`
 	SubLimitMode  string     `json:"sub_limit_mode"`
 	SubLimitValue int64      `json:"sub_limit_value"`
 	UsedTokens    int64      `json:"used_tokens"`
@@ -318,6 +357,13 @@ type RequestLog struct {
 	CostNanoUSD        int64      `json:"cost_nano_usd"`
 	PricingVersion     int        `json:"pricing_version"`
 	LatencyMS          int        `json:"latency_ms"`
+	BodyLogged         bool       `json:"body_logged"`
+	BodyLogReason      string     `json:"body_log_reason"`
+	BodyObjectKey      string     `json:"-"`
+	BodyMasked         bool       `json:"body_masked"`
+	BodyExpiresAt      *time.Time `json:"body_expires_at,omitempty"`
+	BodyExpiredAt      *time.Time `json:"body_expired_at,omitempty"`
+	UserDeletedAt      *time.Time `json:"user_deleted_at,omitempty"`
 	CreatedAt          time.Time  `json:"created_at"`
 }
 
@@ -330,4 +376,76 @@ type AuditLog struct {
 	TargetID    string         `json:"target_id"`
 	Details     map[string]any `json:"details"`
 	CreatedAt   time.Time      `json:"created_at"`
+}
+
+type EffectiveLoggingPolicy struct {
+	ForceLogging       bool   `json:"force_logging"`
+	UserChoiceAllowed  bool   `json:"user_choice_allowed"`
+	DataSharingEnabled bool   `json:"data_sharing_enabled"`
+	ShouldLog          bool   `json:"should_log"`
+	Reason             string `json:"reason"`
+	SelfViewAllowed    bool   `json:"self_view_allowed"`
+	SelfDeleteAllowed  bool   `json:"self_delete_allowed"`
+	SelfUsageAllowed   bool   `json:"self_usage_allowed"`
+	RetentionDays      int    `json:"retention_days"`
+	MaskingEnabled     bool   `json:"masking_enabled"`
+}
+
+type LegalTranslation struct {
+	Title     string `json:"title"`
+	ContentMD string `json:"content_md"`
+}
+
+type LegalDocument struct {
+	ID           uuid.UUID                   `json:"id"`
+	Slug         string                      `json:"slug"`
+	DocType      string                      `json:"doc_type"`
+	Version      int                         `json:"version"`
+	IsRequired   bool                        `json:"is_required"`
+	Enabled      bool                        `json:"enabled"`
+	DisplayOrder int                         `json:"display_order"`
+	Translations map[string]LegalTranslation `json:"translations"`
+	PublishedAt  time.Time                   `json:"published_at"`
+	CreatedAt    time.Time                   `json:"created_at"`
+	UpdatedAt    time.Time                   `json:"updated_at"`
+}
+
+type UserLegalConsent struct {
+	ID                    uuid.UUID `json:"id"`
+	UserID                uuid.UUID `json:"user_id"`
+	DocumentID            uuid.UUID `json:"document_id"`
+	DocumentSlug          string    `json:"document_slug"`
+	DocumentVersion       int       `json:"document_version"`
+	Locale                string    `json:"locale"`
+	LoggingPolicySnapshot string    `json:"logging_policy_snapshot"`
+	ConsentedAt           time.Time `json:"consented_at"`
+}
+
+type LegalConsentStatus struct {
+	LegalEnabled     bool            `json:"legal_enabled"`
+	RequiresConsent  bool            `json:"requires_consent"`
+	Reason           string          `json:"reason"`
+	PendingDocuments []LegalDocument `json:"pending_documents"`
+}
+
+type LoggingSummary struct {
+	ForceLogging      bool `json:"force_logging"`
+	UserChoiceAllowed bool `json:"user_choice_allowed"`
+	RetentionDays     int  `json:"retention_days"`
+	MaskingEnabled    bool `json:"masking_enabled"`
+	SoftDeleteNotice  bool `json:"soft_delete_notice"`
+}
+
+type StoredConversationPayload struct {
+	RequestID       string    `json:"request_id"`
+	IngressProtocol string    `json:"ingress_protocol"`
+	EgressProtocol  string    `json:"egress_protocol,omitempty"`
+	RequestedModel  string    `json:"requested_model"`
+	Stream          bool      `json:"stream"`
+	Aborted         bool      `json:"aborted"`
+	Masked          bool      `json:"masked"`
+	RequestBody     string    `json:"request_body"`
+	ResponseBody    string    `json:"response_body"`
+	CanonicalJSON   string    `json:"canonical_json,omitempty"`
+	RecordedAt      time.Time `json:"recorded_at"`
 }

@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api, APIError, type APIKey, type UserLogEntry } from '@/lib/api';
+import { Eye, Trash2 } from 'lucide-react';
+import {
+  api,
+  APIError,
+  type APIKey,
+  type StoredConversationPayload,
+  type UserLogEntry,
+} from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
@@ -11,10 +18,11 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Alert } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { ConversationBodyDialog } from '@/components/ConversationBodyDialog';
 
 export function UsageLogsPage() {
   const { t } = useTranslation();
-  const { display } = useAuth();
+  const { display, effectiveLogging } = useAuth();
   const [keys, setKeys] = useState<APIKey[]>([]);
   const [logs, setLogs] = useState<UserLogEntry[]>([]);
   const [total, setTotal] = useState(0);
@@ -22,6 +30,11 @@ export function UsageLogsPage() {
   const [modelFilter, setModelFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [error, setError] = useState('');
+
+  const [bodyOpen, setBodyOpen] = useState(false);
+  const [bodyLoading, setBodyLoading] = useState(false);
+  const [bodyError, setBodyError] = useState('');
+  const [bodyPayload, setBodyPayload] = useState<StoredConversationPayload | null>(null);
 
   useEffect(() => {
     api.myKeys().then((r) => setKeys(r.keys)).catch(() => {});
@@ -46,6 +59,31 @@ export function UsageLogsPage() {
   useEffect(() => {
     loadLogs();
   }, [loadLogs]);
+
+  const openBody = async (id: string) => {
+    setBodyOpen(true);
+    setBodyLoading(true);
+    setBodyError('');
+    setBodyPayload(null);
+    try {
+      const res = await api.myLogBody(id);
+      setBodyPayload(res.body);
+    } catch (err) {
+      setBodyError(err instanceof APIError ? err.message : 'Failed to load conversation body');
+    } finally {
+      setBodyLoading(false);
+    }
+  };
+
+  const handleSoftDelete = async (id: string) => {
+    setError('');
+    try {
+      await api.softDeleteMyLog(id);
+      await loadLogs();
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Delete failed');
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -104,6 +142,7 @@ export function UsageLogsPage() {
                   <TableHead>{t('common.cost')}</TableHead>
                   <TableHead>{t('logs.latency')}</TableHead>
                   <TableHead>{t('common.status')}</TableHead>
+                  <TableHead>{t('logs.bodyColumn')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -139,6 +178,32 @@ export function UsageLogsPage() {
                         {l.status} ({l.http_status})
                       </Badge>
                     </TableCell>
+                    <TableCell className="flex items-center gap-1.5">
+                      {l.body_logged ? (
+                        effectiveLogging?.self_view_allowed ? (
+                          <Button variant="outline" size="sm" onClick={() => openBody(l.id)}>
+                            <Eye className="h-3.5 w-3.5" />
+                            {t('logs.viewBody')}
+                          </Button>
+                        ) : (
+                          <Badge variant="secondary">{t('logs.bodyRecorded')}</Badge>
+                        )
+                      ) : l.body_expired ? (
+                        <Badge variant="outline">{t('logs.bodyExpired')}</Badge>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">-</span>
+                      )}
+                      {effectiveLogging?.self_delete_allowed && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title={t('logs.softDelete')}
+                          onClick={() => handleSoftDelete(l.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+                        </Button>
+                      )}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -146,6 +211,14 @@ export function UsageLogsPage() {
           )}
         </CardContent>
       </Card>
+
+      <ConversationBodyDialog
+        open={bodyOpen}
+        onOpenChange={setBodyOpen}
+        body={bodyPayload}
+        loading={bodyLoading}
+        error={bodyError}
+      />
     </div>
   );
 }

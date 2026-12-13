@@ -24,6 +24,7 @@ export function ApiKeysPage() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
+  const [forcedModel, setForcedModel] = useState('');
   const [subMode, setSubMode] = useState<'none' | 'tokens' | 'usd'>('none');
   const [subValueStr, setSubValueStr] = useState('0');
   const [rawCreatedKey, setRawCreatedKey] = useState('');
@@ -53,9 +54,15 @@ export function ApiKeysPage() {
     if (subMode === 'usd') val = Math.max(0, usdToNanoUSD(Number(subValueStr) || 0));
 
     try {
-      const res = await api.createMyKey({ name, sub_limit_mode: subMode, sub_limit_value: val });
+      const res = await api.createMyKey({
+        name,
+        forced_model: forcedModel.trim(),
+        sub_limit_mode: subMode,
+        sub_limit_value: val,
+      });
       setCreateOpen(false);
       setName('');
+      setForcedModel('');
       setSubMode('none');
       setSubValueStr('0');
       setRawCreatedKey(res.raw_key);
@@ -109,6 +116,7 @@ export function ApiKeysPage() {
                 <TableRow>
                   <TableHead>{t('keys.keyName')}</TableHead>
                   <TableHead>{t('keys.prefix')}</TableHead>
+                  <TableHead>{t('keys.forcedModel')}</TableHead>
                   <TableHead>{t('common.status')}</TableHead>
                   <TableHead>{t('keys.subLimitMode')}</TableHead>
                   <TableHead>{t('keys.usage')}</TableHead>
@@ -121,6 +129,15 @@ export function ApiKeysPage() {
                   <TableRow key={k.id}>
                     <TableCell className="font-medium">{k.name}</TableCell>
                     <TableCell className="font-mono text-xs">{k.key_prefix}…</TableCell>
+                    <TableCell className="text-xs">
+                      {k.forced_model ? (
+                        <Badge variant="outline" className="font-mono">
+                          {k.forced_model}
+                        </Badge>
+                      ) : (
+                        <span className="text-muted-foreground">{t('common.none')}</span>
+                      )}
+                    </TableCell>
                     <TableCell>
                       <Badge variant={k.status === 'active' ? 'success' : 'secondary'}>
                         {k.status === 'active' ? t('common.active') : t('common.revoked')}
@@ -169,6 +186,15 @@ export function ApiKeysPage() {
                 onChange={(e) => setName(e.target.value)}
                 placeholder={t('keys.keyNamePlaceholder')}
               />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t('keys.forcedModel')}</Label>
+              <Input
+                value={forcedModel}
+                onChange={(e) => setForcedModel(e.target.value)}
+                placeholder={t('keys.forcedModelPlaceholder')}
+              />
+              <p className="text-xs text-muted-foreground">{t('keys.forcedModelDesc')}</p>
             </div>
             <div className="space-y-1.5">
               <Label>{t('keys.subLimitMode')}</Label>

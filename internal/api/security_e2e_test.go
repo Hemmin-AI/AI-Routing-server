@@ -75,11 +75,17 @@ func TestSecurityIDORCSRFCrossZoneAndAdminSeparation(t *testing.T) {
 	_, err = pool.Exec(ctx, `
 		TRUNCATE users, sessions, api_keys, user_balances, quota_usage_periods,
 		         balance_ledger, request_logs, audit_logs, virtual_models,
-		         upstream_models, provider_instances, policy_group_models
+		         upstream_models, provider_instances, policy_group_models,
+		         conversation_bodies, response_states, user_legal_consents
 		RESTART IDENTITY CASCADE;
 		DELETE FROM policy_groups WHERE is_system = false;
-		UPDATE policy_groups SET quota_mode='tokens', quota_limit=0, reset_cycle='monthly_day', reset_day=1, allow_all_models=true WHERE slug='user';
-		UPDATE system_settings SET value_json='true'::jsonb WHERE key='self_signup_enabled';
+		UPDATE policy_groups
+		SET quota_mode='tokens', quota_limit=0, reset_cycle='monthly_day', reset_day=1, allow_all_models=true,
+		    log_force_override=NULL, log_user_choice_override=NULL, log_self_view_override=NULL, log_self_delete_override=NULL, log_self_usage_override=NULL
+		WHERE slug='user';
+		UPDATE system_settings SET value_json='true'::jsonb WHERE key IN ('self_signup_enabled','log_user_opt_in_allowed','log_self_view_allowed','log_self_delete_allowed','log_self_usage_allowed');
+		UPDATE system_settings SET value_json='false'::jsonb WHERE key IN ('log_force_enabled','masking_enabled','legal_enabled');
+		UPDATE system_settings SET value_json='0'::jsonb WHERE key='log_retention_days';
 	`)
 	if err != nil {
 		t.Fatalf("reset db: %v", err)

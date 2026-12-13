@@ -18,6 +18,7 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/db"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/gateway"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
@@ -33,6 +34,9 @@ type testEnv struct {
 	providers *repository.ProviderRepo
 	groups    *repository.PolicyGroupRepo
 	logs      *repository.LogRepo
+	settings  *repository.SettingsRepo
+	keys      *repository.APIKeyRepo
+	recorder  *logging.Recorder
 	cipher    *crypto.Cipher
 }
 
@@ -51,12 +55,19 @@ func setupGatewayEnv(t *testing.T) *testEnv {
 	_, err = pool.Exec(ctx, `
 		TRUNCATE users, sessions, api_keys, user_balances, quota_usage_periods,
 		         balance_ledger, request_logs, audit_logs, virtual_models,
-		         upstream_models, provider_instances, policy_group_models
+		         upstream_models, provider_instances, policy_group_models,
+		         conversation_bodies, response_states, user_legal_consents
 		RESTART IDENTITY CASCADE;
 		DELETE FROM policy_groups WHERE is_system = false;
-		UPDATE policy_groups SET quota_mode='tokens', quota_limit=0, reset_cycle='monthly_day', reset_day=1, allow_all_models=true WHERE slug='user';
+		UPDATE policy_groups
+		SET quota_mode='tokens', quota_limit=0, reset_cycle='monthly_day', reset_day=1, allow_all_models=true,
+		    log_force_override=NULL, log_user_choice_override=NULL, log_self_view_override=NULL, log_self_delete_override=NULL, log_self_usage_override=NULL
+		WHERE slug='user';
 		UPDATE system_settings SET value_json='true'::jsonb WHERE key='self_signup_enabled';
 		UPDATE system_settings SET value_json='"context-1m-2025-08-07"'::jsonb WHERE key='anthropic_1m_beta_header';
+		UPDATE system_settings SET value_json='false'::jsonb WHERE key IN ('log_force_enabled','masking_enabled','legal_enabled');
+		UPDATE system_settings SET value_json='true'::jsonb WHERE key IN ('log_user_opt_in_allowed','log_self_view_allowed','log_self_delete_allowed','log_self_usage_allowed');
+		UPDATE system_settings SET value_json='0'::jsonb WHERE key='log_retention_days';
 	`)
 	if err != nil {
 		t.Fatalf("reset db error: %v", err)
@@ -80,11 +91,15 @@ func setupGatewayEnv(t *testing.T) *testEnv {
 	billingRepo := repository.NewBillingRepo(pool)
 	logRepo := repository.NewLogRepo(pool)
 
+	stateRepo := repository.NewResponseStateRepo(pool)
+	bodyStore := storage.NewPostgresBodyStore(pool)
+	recorder := logging.NewRecorder(bodyStore, cipher)
+
 	authSvc := auth.NewService(userRepo, sessionRepo, keyRepo, settingsRepo, logRepo)
 	billingSvc := billing.NewService(billingRepo, settingsRepo, logRepo)
 	resolver := routing.NewResolver(providerRepo, cipher)
 	rateLimiter := storage.NewMemoryRateLimiter()
-	gw := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, rateLimiter, 30*time.Second)
+	gw := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, rateLimiter, 30*time.Second).WithPhase2(recorder, stateRepo, cipher)
 
 	deps := api.RouterDeps{
 		MW:      api.NewMiddleware(authSvc, false),
@@ -104,6 +119,9 @@ func setupGatewayEnv(t *testing.T) *testEnv {
 		providers: providerRepo,
 		groups:    groupRepo,
 		logs:      logRepo,
+		settings:  settingsRepo,
+		keys:      keyRepo,
+		recorder:  recorder,
 		cipher:    cipher,
 	}
 }
@@ -413,10 +431,10 @@ func TestGatewayPassthroughAll6AdaptersAndFilters(t *testing.T) {
 		t.Fatalf("gemini_embeddings failed: %d %s", resp.StatusCode, body)
 	}
 
-	// 7. Cross-protocol returns 501 in caller's protocol format
-	resp, body = doReq("POST", "/v1/chat/completions", `{"model":"claude-sonnet","messages":[]}`, map[string]string{"Authorization": "Bearer " + rawKey})
-	if resp.StatusCode != http.StatusNotImplemented || !strings.Contains(body, "cross_protocol_not_yet_supported") {
-		t.Fatalf("expected 501 cross-protocol error, got %d %s", resp.StatusCode, body)
+	// 7. Incompatible protocol family (embedding ingress -> generation adapter) returns 400 in caller format
+	resp, body = doReq("POST", "/v1/embeddings", `{"model":"claude-sonnet","input":"hi"}`, map[string]string{"Authorization": "Bearer " + rawKey})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "unsupported_protocol_family") {
+		t.Fatalf("expected 400 unsupported_protocol_family error, got %d %s", resp.StatusCode, body)
 	}
 
 	// 8. Blocked model returns 403

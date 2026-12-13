@@ -18,6 +18,8 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/crypto"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/db"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/gateway"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/legal"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
@@ -59,8 +61,19 @@ func main() {
 	providerRepo := repository.NewProviderRepo(pool)
 	billingRepo := repository.NewBillingRepo(pool)
 	logRepo := repository.NewLogRepo(pool)
+	stateRepo := repository.NewResponseStateRepo(pool)
+	legalRepo := repository.NewLegalRepo(pool)
 
-	authSvc := auth.NewService(userRepo, sessionRepo, keyRepo, settingsRepo, logRepo)
+	if err := legal.EnsureDefaultLegalDocuments(ctx, legalRepo); err != nil {
+		log.Fatalf("seed legal templates failed: %v", err)
+	}
+
+	bodyStore := storage.NewPostgresBodyStore(pool)
+	bodyRecorder := logging.NewRecorder(bodyStore, cipher)
+	retentionWorker := logging.NewRetentionWorker(settingsRepo, logRepo, stateRepo, bodyStore)
+	retentionWorker.Start(ctx, 15*time.Minute)
+
+	authSvc := auth.NewService(userRepo, sessionRepo, keyRepo, settingsRepo, logRepo).WithLegal(legalRepo)
 	billingSvc := billing.NewService(billingRepo, settingsRepo, logRepo)
 	refresher := billing.NewExchangeRateRefresher(settingsRepo, "")
 	refresher.Start(ctx)
@@ -68,7 +81,8 @@ func main() {
 	resolver := routing.NewResolver(providerRepo, cipher)
 	rateLimiter := storage.NewMemoryRateLimiter()
 
-	gwHandler := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, rateLimiter, cfg.UpstreamTimeout)
+	gwHandler := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, rateLimiter, cfg.UpstreamTimeout).
+		WithPhase2(bodyRecorder, stateRepo, cipher)
 
 	uiHandler, err := webui.Handler()
 	if err != nil {
@@ -77,9 +91,9 @@ func main() {
 
 	deps := api.RouterDeps{
 		MW:      api.NewMiddleware(authSvc, cfg.SecureCookies),
-		Auth:    api.NewAuthHandlers(authSvc, cfg.SecureCookies),
-		Me:      api.NewMeHandlers(authSvc, keyRepo, billingRepo, settingsRepo, logRepo, providerRepo),
-		Admin:   api.NewAdminHandlers(settingsRepo, providerRepo, groupRepo, userRepo, keyRepo, billingSvc, billingRepo, logRepo, refresher, cipher),
+		Auth:    api.NewAuthHandlers(authSvc, cfg.SecureCookies).WithPhase2(legalRepo, settingsRepo),
+		Me:      api.NewMeHandlers(authSvc, keyRepo, billingRepo, settingsRepo, logRepo, providerRepo).WithPhase2(userRepo, legalRepo, bodyRecorder),
+		Admin:   api.NewAdminHandlers(settingsRepo, providerRepo, groupRepo, userRepo, keyRepo, billingSvc, billingRepo, logRepo, refresher, cipher).WithPhase2(legalRepo, bodyRecorder, retentionWorker),
 		Gateway: gwHandler,
 		WebUI:   uiHandler,
 	}

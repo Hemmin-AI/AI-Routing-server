@@ -15,6 +15,7 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
@@ -24,6 +25,14 @@ import (
 
 const maxGatewayRequestBodyBytes = 32 << 20 // 32 MiB
 
+type bodyRecordMeta struct {
+	Logged    bool
+	Reason    string
+	ObjectKey string
+	Masked    bool
+	ExpiresAt *time.Time
+}
+
 type Handler struct {
 	authSvc         *auth.Service
 	billingSvc      *billing.Service
@@ -31,8 +40,19 @@ type Handler struct {
 	settings        *repository.SettingsRepo
 	logs            *repository.LogRepo
 	rateLimiter     storage.RateLimiter
+	recorder        *logging.Recorder
+	states          *repository.ResponseStateRepo
+	cipher          storage.KeyCipher
 	httpClient      *http.Client
 	upstreamTimeout time.Duration
+}
+
+// WithPhase2 attaches the Phase 2 conversation body recorder and Responses API state store.
+func (h *Handler) WithPhase2(recorder *logging.Recorder, states *repository.ResponseStateRepo, cipher storage.KeyCipher) *Handler {
+	h.recorder = recorder
+	h.states = states
+	h.cipher = cipher
+	return h
 }
 
 func NewHandler(
@@ -233,7 +253,14 @@ func (h *Handler) executePassthrough(
 			requestedModel = strings.TrimSpace(m)
 		}
 	}
-	if requestedModel == "" {
+	resolveModel := requestedModel
+	if forced := strings.TrimSpace(key.ForcedModel); forced != "" {
+		resolveModel = forced
+		if requestedModel == "" {
+			requestedModel = forced
+		}
+	}
+	if resolveModel == "" {
 		WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "missing_model", "model field is required")
 		return
 	}
@@ -247,7 +274,7 @@ func (h *Handler) executePassthrough(
 		}
 	}
 
-	target, err := h.resolver.Resolve(r.Context(), *user.PolicyGroup, requestedModel)
+	target, err := h.resolver.Resolve(r.Context(), *user.PolicyGroup, resolveModel)
 	if err != nil {
 		switch {
 		case errors.Is(err, domain.ErrModelNotFound):
@@ -262,16 +289,59 @@ func (h *Handler) executePassthrough(
 		return
 	}
 
-	if target.ProviderInstance.AdapterType != ingressProtocol {
+	cfg, _ := h.settings.GetTyped(r.Context())
+	effectiveLog := logging.Evaluate(cfg, *user.PolicyGroup, user)
+	egressProtocol := target.ProviderInstance.AdapterType
+
+	// Verify generation vs embedding protocol family compatibility.
+	if IsGenerationProtocol(ingressProtocol) != IsGenerationProtocol(egressProtocol) ||
+		IsEmbeddingProtocol(ingressProtocol) != IsEmbeddingProtocol(egressProtocol) {
 		WriteProtocolError(
 			w,
 			ingressProtocol,
-			http.StatusNotImplemented,
+			http.StatusBadRequest,
 			"invalid_request_error",
-			"cross_protocol_not_yet_supported",
-			fmt.Sprintf("Cross-protocol translation (%s -> %s) is scheduled for Phase 2", ingressProtocol, target.ProviderInstance.AdapterType),
+			"unsupported_protocol_family",
+			fmt.Sprintf("Cannot route %s request to %s adapter", ingressProtocol, egressProtocol),
 		)
 		return
+	}
+
+	// Cross-protocol dispatch (ingress != egress)
+	if egressProtocol != ingressProtocol {
+		if skipBilling {
+			h.executeCrossProtocolCountTokens(w, ingressProtocol, jsonBody, requestedModel)
+			return
+		}
+		if IsEmbeddingProtocol(ingressProtocol) {
+			h.executeCrossProtocolEmbeddings(w, r, cfg, effectiveLog, key, user, target, ingressProtocol, requestedModel, actionOrPath, bodyBytes, jsonBody)
+			return
+		}
+		h.executeCrossProtocolGeneration(w, r, cfg, effectiveLog, key, user, target, ingressProtocol, requestedModel, forceStream, bodyBytes, jsonBody)
+		return
+	}
+
+	// Same-protocol direct passthrough path.
+	// If ingress is openai_responses and previous_response_id matches a router-stored state, expand history transparently.
+	var passthroughCanonReq *CanonicalRequest
+	if ingressProtocol == domain.ProtocolOpenAIResponses && !skipBilling {
+		passthroughCanonReq, _ = decodeOpenAIResponsesRequest(jsonBody, requestedModel)
+		if prevID := strings.TrimSpace(strField(jsonBody, "previous_response_id")); prevID != "" {
+			if hist, herr := h.loadResponseState(r.Context(), prevID, user.ID); herr == nil {
+				if len(hist.SystemPrompts) > 0 && strField(jsonBody, "instructions") == "" {
+					jsonBody["instructions"] = strings.Join(hist.SystemPrompts, "\n\n")
+				}
+				merged := make([]CanonicalMessage, 0, len(hist.Messages)+len(passthroughCanonReq.Messages))
+				merged = append(merged, hist.Messages...)
+				merged = append(merged, passthroughCanonReq.Messages...)
+				passthroughCanonReq.Messages = merged
+				jsonBody["input"] = encodeCanonicalMessagesToResponsesInput(merged)
+				delete(jsonBody, "previous_response_id")
+			} else if strings.HasPrefix(prevID, "resp_air_") {
+				WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "previous_response_not_found", "Unknown or expired previous_response_id")
+				return
+			}
+		}
 	}
 
 	isStreaming := forceStream
@@ -366,7 +436,6 @@ func (h *Handler) executePassthrough(
 		return
 	}
 
-	cfg, _ := h.settings.GetTyped(r.Context())
 	prepareUpstreamHeaders(upReq, r.Header, target, cfg)
 	_ = NewProviderAuth(target.ProviderInstance, target.Credentials).Apply(ctxUpstream, upReq)
 
@@ -379,7 +448,7 @@ func (h *Handler) executePassthrough(
 			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
 		}
 		if !skipBilling {
-			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, isStreaming, "error", http.StatusBadGateway, "upstream_unreachable", UsageResult{}, 0, int(time.Since(started).Milliseconds()))
+			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, isStreaming, "error", http.StatusBadGateway, "upstream_unreachable", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason})
 		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_error", "Upstream provider request failed")
 		return
@@ -389,11 +458,13 @@ func (h *Handler) executePassthrough(
 	copyResponseHeaders(w.Header(), resp.Header)
 
 	isSSEOrStream := isStreaming || strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	captureStream := (!skipBilling && effectiveLog.ShouldLog) || (ingressProtocol == domain.ProtocolOpenAIResponses && !skipBilling)
 
 	if isSSEOrStream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		w.WriteHeader(resp.StatusCode)
 		flusher, canFlush := w.(http.Flusher)
 		acc := NewSSEUsageAccumulator(ingressProtocol)
+		var capturedBuf bytes.Buffer
 		buf := make([]byte, 4096)
 		aborted := false
 
@@ -402,6 +473,14 @@ func (h *Handler) executePassthrough(
 			if n > 0 {
 				chunk := buf[:n]
 				acc.Write(chunk)
+				if captureStream && capturedBuf.Len() < maxCapturedBodyBytes {
+					remaining := maxCapturedBodyBytes - capturedBuf.Len()
+					if len(chunk) > remaining {
+						capturedBuf.Write(chunk[:remaining])
+					} else {
+						capturedBuf.Write(chunk)
+					}
+				}
 				if _, writeErr := w.Write(chunk); writeErr != nil {
 					aborted = true
 					break
@@ -423,7 +502,18 @@ func (h *Handler) executePassthrough(
 		if aborted || r.Context().Err() != nil {
 			status = "aborted"
 		}
-		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, true, status, resp.StatusCode, "", usageRes, started, skipBilling)
+		if status == "success" && ingressProtocol == domain.ProtocolOpenAIResponses && passthroughCanonReq != nil && capturedBuf.Len() > 0 {
+			collector := NewStreamCollector("", requestedModel)
+			_ = streamParseOpenAIResponses(bytes.NewReader(capturedBuf.Bytes()), func(ev CanonicalStreamEvent) error {
+				collector.Observe(ev)
+				return nil
+			})
+			cRes := collector.Result()
+			if cRes.ID != "" {
+				h.saveResponseState(context.Background(), cRes.ID, user.ID, cfg, passthroughCanonReq, cRes)
+			}
+		}
+		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, true, status, resp.StatusCode, "", usageRes, started, skipBilling, cfg, effectiveLog, string(bodyBytes), capturedBuf.String(), "")
 		return
 	}
 
@@ -433,7 +523,7 @@ func (h *Handler) executePassthrough(
 			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
 		}
 		if !skipBilling {
-			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, isStreaming, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()))
+			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, isStreaming, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason})
 		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_read_error", "Failed reading upstream response")
 		return
@@ -448,12 +538,17 @@ func (h *Handler) executePassthrough(
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if !skipBilling {
 			usageRes = ParseNonStreamingUsage(ingressProtocol, respBytes)
+			if ingressProtocol == domain.ProtocolOpenAIResponses && passthroughCanonReq != nil {
+				if cRes, derr := decodeOpenAIResponsesResponse(respBytes, requestedModel); derr == nil && cRes.ID != "" {
+					h.saveResponseState(context.Background(), cRes.ID, user.ID, cfg, passthroughCanonReq, cRes)
+				}
+			}
 		}
 	} else {
 		status = "error"
 		errCode = fmt.Sprintf("upstream_http_%d", resp.StatusCode)
 	}
-	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, isStreaming, status, resp.StatusCode, errCode, usageRes, started, skipBilling)
+	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, isStreaming, status, resp.StatusCode, errCode, usageRes, started, skipBilling, cfg, effectiveLog, string(bodyBytes), string(respBytes), "")
 }
 
 func (h *Handler) finalizeCall(
@@ -471,6 +566,11 @@ func (h *Handler) finalizeCall(
 	usageRes UsageResult,
 	started time.Time,
 	skipBilling bool,
+	cfg domain.SystemSettings,
+	effectiveLog domain.EffectiveLoggingPolicy,
+	rawReqBody string,
+	rawRespBody string,
+	canonicalJSON string,
 ) {
 	if skipBilling {
 		return
@@ -483,10 +583,33 @@ func (h *Handler) finalizeCall(
 	if reservation != nil {
 		_ = h.billingSvc.Settle(context.Background(), reservation, totalTokens, costNanoUSD, usageRes.Known)
 	}
+
+	meta := bodyRecordMeta{Reason: effectiveLog.Reason}
+	if effectiveLog.ShouldLog && h.recorder != nil {
+		objKey, masked, expAt, err := h.recorder.Record(context.Background(), cfg, domain.StoredConversationPayload{
+			RequestID:       reqID,
+			IngressProtocol: ingressProtocol,
+			EgressProtocol:  target.ProviderInstance.AdapterType,
+			RequestedModel:  requestedModel,
+			Stream:          isStreaming,
+			Aborted:         status == "aborted",
+			RequestBody:     rawReqBody,
+			ResponseBody:    rawRespBody,
+			CanonicalJSON:   canonicalJSON,
+			RecordedAt:      time.Now().UTC(),
+		})
+		if err == nil && objKey != "" {
+			meta.Logged = true
+			meta.ObjectKey = objKey
+			meta.Masked = masked
+			meta.ExpiresAt = expAt
+		}
+	}
+
 	h.recordRequestLog(
 		reqID, userID, keyID, target, ingressProtocol, requestedModel,
 		isStreaming, status, httpStatus, errCode, usageRes, costNanoUSD,
-		int(time.Since(started).Milliseconds()),
+		int(time.Since(started).Milliseconds()), meta,
 	)
 }
 
@@ -504,6 +627,7 @@ func (h *Handler) recordRequestLog(
 	usageRes UsageResult,
 	costNanoUSD int64,
 	latencyMS int,
+	bodyMeta bodyRecordMeta,
 ) {
 	usageStatus := "unknown"
 	if usageRes.Known {
@@ -538,6 +662,11 @@ func (h *Handler) recordRequestLog(
 		CostNanoUSD:        costNanoUSD,
 		PricingVersion:     target.UpstreamModel.PricingVersion,
 		LatencyMS:          latencyMS,
+		BodyLogged:         bodyMeta.Logged,
+		BodyLogReason:      bodyMeta.Reason,
+		BodyObjectKey:      bodyMeta.ObjectKey,
+		BodyMasked:         bodyMeta.Masked,
+		BodyExpiresAt:      bodyMeta.ExpiresAt,
 	})
 }
 

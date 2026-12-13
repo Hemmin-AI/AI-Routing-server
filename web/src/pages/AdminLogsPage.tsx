@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api, APIError, type AdminLogEntry, type APIKey, type AuditLogEntry, type User } from '@/lib/api';
+import { Eye } from 'lucide-react';
+import {
+  api,
+  APIError,
+  type AdminLogEntry,
+  type APIKey,
+  type AuditLogEntry,
+  type StoredConversationPayload,
+  type User,
+} from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
@@ -11,10 +20,11 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { ConversationBodyDialog } from '@/components/ConversationBodyDialog';
 
 export function AdminLogsPage() {
   const { t } = useTranslation();
-  const { display } = useAuth();
+  const { display, hasPermission } = useAuth();
   const [tab, setTab] = useState<'requests' | 'audit'>('requests');
   const [users, setUsers] = useState<User[]>([]);
   const [selectedUserID, setSelectedUserID] = useState('');
@@ -25,6 +35,11 @@ export function AdminLogsPage() {
   const [total, setTotal] = useState(0);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [error, setError] = useState('');
+
+  const [bodyOpen, setBodyOpen] = useState(false);
+  const [bodyLoading, setBodyLoading] = useState(false);
+  const [bodyError, setBodyError] = useState('');
+  const [bodyPayload, setBodyPayload] = useState<StoredConversationPayload | null>(null);
 
   useEffect(() => {
     api.adminUsers().then((r) => setUsers(r.users)).catch(() => {});
@@ -62,6 +77,21 @@ export function AdminLogsPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const openAdminBody = async (id: string) => {
+    setBodyOpen(true);
+    setBodyLoading(true);
+    setBodyError('');
+    setBodyPayload(null);
+    try {
+      const res = await api.adminLogBody(id);
+      setBodyPayload(res.body);
+    } catch (err) {
+      setBodyError(err instanceof APIError ? err.message : 'Failed to load conversation body');
+    } finally {
+      setBodyLoading(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -141,6 +171,7 @@ export function AdminLogsPage() {
                   <TableHead>{t('common.tokens')}</TableHead>
                   <TableHead>{t('common.cost')}</TableHead>
                   <TableHead>{t('common.status')}</TableHead>
+                  <TableHead>{t('logs.bodyColumn')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -171,6 +202,23 @@ export function AdminLogsPage() {
                       <Badge variant={l.status === 'success' ? 'success' : 'destructive'}>
                         {l.status} ({l.http_status})
                       </Badge>
+                      {l.user_deleted_at && (
+                        <Badge variant="warning" className="ml-1">
+                          {t('logs.userSoftDeletedBadge')}
+                        </Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant="outline">{l.body_log_reason}</Badge>
+                        {l.body_logged && hasPermission('admin.logs.body') && (
+                          <Button variant="outline" size="sm" onClick={() => openAdminBody(l.id)}>
+                            <Eye className="h-3.5 w-3.5" />
+                            {t('logs.viewBody')}
+                          </Button>
+                        )}
+                        {l.body_expired_at && <Badge variant="secondary">{t('logs.bodyExpired')}</Badge>}
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -209,6 +257,14 @@ export function AdminLogsPage() {
           </CardContent>
         </Card>
       )}
+
+      <ConversationBodyDialog
+        open={bodyOpen}
+        onOpenChange={setBodyOpen}
+        body={bodyPayload}
+        loading={bodyLoading}
+        error={bodyError}
+      />
     </div>
   );
 }

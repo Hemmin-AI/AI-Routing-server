@@ -1,5 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, setCSRFToken, type AuthStatusResponse, type User } from '@/lib/api';
+import {
+  api,
+  setCSRFToken,
+  type AuthStatusResponse,
+  type EffectiveLoggingPolicy,
+  type LegalConsentStatus,
+  type User,
+} from '@/lib/api';
 import type { DisplaySettings } from '@/lib/currency';
 
 interface AuthContextValue {
@@ -7,6 +14,8 @@ interface AuthContextValue {
   status: AuthStatusResponse | null;
   user: User | null;
   display?: DisplaySettings;
+  effectiveLogging?: EffectiveLoggingPolicy;
+  legalConsent?: LegalConsentStatus;
   refreshProfile: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   hasPermission: (perm: string) => boolean;
@@ -24,6 +33,7 @@ const ADMIN_PERMS = [
   'admin.groups',
   'admin.billing',
   'admin.logs.metadata',
+  'admin.logs.body',
 ];
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -31,6 +41,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<AuthStatusResponse | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [display, setDisplay] = useState<DisplaySettings | undefined>(undefined);
+  const [effectiveLogging, setEffectiveLogging] = useState<EffectiveLoggingPolicy | undefined>(undefined);
+  const [legalConsent, setLegalConsent] = useState<LegalConsentStatus | undefined>(undefined);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -47,9 +59,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(p.user);
       setCSRFToken(p.csrf_token);
       setDisplay(p.display);
+      setEffectiveLogging(p.effective_logging);
+      setLegalConsent(p.legal_consent);
     } catch {
       setUser(null);
       setCSRFToken('');
+      setEffectiveLogging(undefined);
+      setLegalConsent(undefined);
     }
   }, []);
 
@@ -88,7 +104,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ loading, status, user, display, refreshProfile, refreshStatus, hasPermission, isAdmin, logout }}
+      value={{
+        loading,
+        status,
+        user,
+        display,
+        effectiveLogging,
+        legalConsent,
+        refreshProfile,
+        refreshStatus,
+        hasPermission,
+        isAdmin,
+        logout,
+      }}
     >
       {children}
     </AuthContext.Provider>

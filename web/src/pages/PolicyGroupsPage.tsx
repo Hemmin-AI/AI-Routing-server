@@ -26,7 +26,22 @@ const ALL_PERMISSIONS = [
   'admin.groups',
   'admin.billing',
   'admin.logs.metadata',
+  'admin.logs.body',
 ];
+
+type TriState = 'inherit' | 'true' | 'false';
+
+function toTri(v: boolean | null | undefined): TriState {
+  if (v === true) return 'true';
+  if (v === false) return 'false';
+  return 'inherit';
+}
+
+function fromTri(v: TriState): boolean | null {
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  return null;
+}
 
 export function PolicyGroupsPage() {
   const { t } = useTranslation();
@@ -49,6 +64,11 @@ export function PolicyGroupsPage() {
   const [allowAllModels, setAllowAllModels] = useState(true);
   const [allowedModelIDs, setAllowedModelIDs] = useState<string[]>([]);
   const [permissions, setPermissions] = useState<string[]>(['self.keys', 'self.usage']);
+  const [logForceOv, setLogForceOv] = useState<TriState>('inherit');
+  const [logUserChoiceOv, setLogUserChoiceOv] = useState<TriState>('inherit');
+  const [logSelfViewOv, setLogSelfViewOv] = useState<TriState>('inherit');
+  const [logSelfDeleteOv, setLogSelfDeleteOv] = useState<TriState>('inherit');
+  const [logSelfUsageOv, setLogSelfUsageOv] = useState<TriState>('inherit');
 
   const load = useCallback(async () => {
     try {
@@ -78,6 +98,11 @@ export function PolicyGroupsPage() {
     setAllowAllModels(true);
     setAllowedModelIDs([]);
     setPermissions(['self.keys', 'self.usage']);
+    setLogForceOv('inherit');
+    setLogUserChoiceOv('inherit');
+    setLogSelfViewOv('inherit');
+    setLogSelfDeleteOv('inherit');
+    setLogSelfUsageOv('inherit');
     setOpen(true);
   };
 
@@ -95,6 +120,11 @@ export function PolicyGroupsPage() {
     setAllowAllModels(g.allow_all_models);
     setAllowedModelIDs(g.allowed_model_ids || []);
     setPermissions(g.permissions || []);
+    setLogForceOv(toTri(g.log_force_override));
+    setLogUserChoiceOv(toTri(g.log_user_choice_override));
+    setLogSelfViewOv(toTri(g.log_self_view_override));
+    setLogSelfDeleteOv(toTri(g.log_self_delete_override));
+    setLogSelfUsageOv(toTri(g.log_self_usage_override));
     setOpen(true);
   };
 
@@ -119,6 +149,11 @@ export function PolicyGroupsPage() {
       allow_all_models: allowAllModels,
       allowed_model_ids: allowAllModels ? [] : allowedModelIDs,
       permissions,
+      log_force_override: fromTri(logForceOv),
+      log_user_choice_override: fromTri(logUserChoiceOv),
+      log_self_view_override: fromTri(logSelfViewOv),
+      log_self_delete_override: fromTri(logSelfDeleteOv),
+      log_self_usage_override: fromTri(logSelfUsageOv),
     };
     try {
       if (editing) {
@@ -320,6 +355,32 @@ export function PolicyGroupsPage() {
                 </div>
               </div>
             )}
+
+            <div className="space-y-2 border rounded p-2.5">
+              <Label className="text-xs font-semibold">{t('groups.loggingOverrides')}</Label>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { label: t('logging.policy1Title'), val: logForceOv, set: setLogForceOv },
+                  { label: t('logging.policy2Title'), val: logUserChoiceOv, set: setLogUserChoiceOv },
+                  { label: t('logging.policy4Title'), val: logSelfViewOv, set: setLogSelfViewOv },
+                  { label: t('logging.policy5Title'), val: logSelfDeleteOv, set: setLogSelfDeleteOv },
+                  { label: t('logging.policy6Title'), val: logSelfUsageOv, set: setLogSelfUsageOv },
+                ].map((ov) => (
+                  <div key={ov.label} className="space-y-1">
+                    <div className="text-[11px] text-muted-foreground">{ov.label}</div>
+                    <Select
+                      className="h-8 text-xs"
+                      value={ov.val}
+                      onChange={(e) => ov.set(e.target.value as TriState)}
+                    >
+                      <option value="inherit">{t('groups.overrideInherit')}</option>
+                      <option value="true">{t('common.enabled')}</option>
+                      <option value="false">{t('common.disabled')}</option>
+                    </Select>
+                  </div>
+                ))}
+              </div>
+            </div>
 
             {!editing?.is_admin_group && (
               <div className="space-y-1.5 border rounded p-2.5">

@@ -1,5 +1,83 @@
 import type { DisplaySettings } from './currency';
 
+export interface MaskingPresets {
+  llm_api_keys: boolean;
+  cloud_keys: boolean;
+  bearer_jwt: boolean;
+  password_assignment: boolean;
+  email: boolean;
+  phone: boolean;
+}
+
+export interface MaskingRule {
+  id: string;
+  name: string;
+  pattern: string;
+  replacement: string;
+  enabled: boolean;
+}
+
+export interface EffectiveLoggingPolicy {
+  force_logging: boolean;
+  user_choice_allowed: boolean;
+  data_sharing_enabled: boolean;
+  should_log: boolean;
+  reason: 'forced' | 'user_opt_in' | 'disabled' | 'opt_out' | string;
+  self_view_allowed: boolean;
+  self_delete_allowed: boolean;
+  self_usage_allowed: boolean;
+  retention_days: number;
+  masking_enabled: boolean;
+}
+
+export interface LegalTranslation {
+  title: string;
+  content_md: string;
+}
+
+export interface LegalDocument {
+  id: string;
+  slug: string;
+  doc_type: 'terms' | 'privacy' | 'logging_notice' | 'custom';
+  version: number;
+  is_required: boolean;
+  enabled: boolean;
+  display_order: number;
+  translations: Record<string, LegalTranslation>;
+  published_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LegalConsentStatus {
+  legal_enabled: boolean;
+  requires_consent: boolean;
+  reason: string;
+  pending_documents: LegalDocument[];
+}
+
+export interface LoggingSummary {
+  force_logging: boolean;
+  user_choice_allowed: boolean;
+  retention_days: number;
+  masking_enabled: boolean;
+  soft_delete_notice: boolean;
+}
+
+export interface StoredConversationPayload {
+  request_id: string;
+  ingress_protocol: string;
+  egress_protocol?: string;
+  requested_model: string;
+  stream: boolean;
+  aborted: boolean;
+  masked: boolean;
+  request_body: string;
+  response_body: string;
+  canonical_json?: string;
+  recorded_at: string;
+}
+
 export interface PolicyGroup {
   id: string;
   slug: string;
@@ -18,6 +96,11 @@ export interface PolicyGroup {
   rpm_limit: number;
   tpm_limit: number;
   permissions: string[];
+  log_force_override: boolean | null;
+  log_user_choice_override: boolean | null;
+  log_self_view_override: boolean | null;
+  log_self_delete_override: boolean | null;
+  log_self_usage_override: boolean | null;
   created_at: string;
   updated_at: string;
 }
@@ -29,6 +112,8 @@ export interface User {
   policy_group_id: string;
   policy_group?: PolicyGroup;
   is_active: boolean;
+  data_sharing_enabled: boolean;
+  onboarding_completed: boolean;
   created_at: string;
   updated_at: string;
   topup_tokens?: number;
@@ -41,6 +126,7 @@ export interface APIKey {
   name: string;
   key_prefix: string;
   status: 'active' | 'revoked';
+  forced_model: string;
   sub_limit_mode: 'none' | 'tokens' | 'usd';
   sub_limit_value: number;
   used_tokens: number;
@@ -69,6 +155,9 @@ export interface UserLogEntry {
   total_tokens: number;
   cost_nano_usd: number;
   latency_ms: number;
+  body_logged: boolean;
+  body_masked: boolean;
+  body_expired: boolean;
   created_at: string;
 }
 
@@ -84,6 +173,10 @@ export interface AdminLogEntry extends UserLogEntry {
   cache_read_tokens: number;
   cache_write_tokens: number;
   pricing_version: number;
+  body_log_reason: string;
+  body_expires_at?: string;
+  body_expired_at?: string;
+  user_deleted_at?: string;
 }
 
 export interface ProviderInstance {
@@ -151,6 +244,17 @@ export interface SystemSettings {
   auto_exchange_rate_error: string;
   timezone: string;
   anthropic_1m_beta_header: string;
+  log_force_enabled: boolean;
+  log_user_opt_in_allowed: boolean;
+  log_self_view_allowed: boolean;
+  log_self_delete_allowed: boolean;
+  log_self_usage_allowed: boolean;
+  log_retention_days: number;
+  masking_enabled: boolean;
+  masking_presets: MaskingPresets;
+  masking_custom_rules: MaskingRule[];
+  legal_enabled: boolean;
+  responses_state_ttl_hours: number;
 }
 
 export interface BalanceLedgerEntry {
@@ -176,12 +280,16 @@ export interface AuditLogEntry {
 export interface AuthStatusResponse {
   initialized: boolean;
   self_signup_enabled: boolean;
+  legal_enabled: boolean;
+  required_documents?: LegalDocument[];
 }
 
 export interface ProfileResponse {
   user: User;
   csrf_token: string;
   display: DisplaySettings;
+  effective_logging: EffectiveLoggingPolicy;
+  legal_consent: LegalConsentStatus;
 }
 
 let csrfTokenMemory = '';
@@ -202,6 +310,9 @@ export class APIError extends Error {
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers || {});
+  if (!headers.has('Accept')) {
+    headers.set('Accept', 'application/json');
+  }
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -228,7 +339,17 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   authStatus: () => request<AuthStatusResponse>('/api/auth/status'),
-  signup: (body: { email: string; display_name: string; password: string }) =>
+  activeLegal: () =>
+    request<{ legal_enabled: boolean; documents: LegalDocument[]; logging_summary: LoggingSummary }>(
+      '/api/legal/active',
+    ),
+  signup: (body: {
+    email: string;
+    display_name: string;
+    password: string;
+    accepted_document_ids?: string[];
+    locale?: string;
+  }) =>
     request<{ user: User; csrf_token: string }>('/api/auth/signup', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -241,10 +362,25 @@ export const api = {
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
   profile: () => request<ProfileResponse>('/me/profile'),
+  updateMyPreferences: (body: { data_sharing_enabled?: boolean; complete_onboarding?: boolean }) =>
+    request<{ user: User; effective_logging: EffectiveLoggingPolicy }>('/me/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  submitLegalConsent: (body: { accepted_document_ids: string[]; locale: string }) =>
+    request<{ ok: boolean; legal_consent: LegalConsentStatus }>('/me/legal/consent', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   myKeys: () => request<{ keys: APIKey[] }>('/me/keys'),
-  createMyKey: (body: { name: string; sub_limit_mode: string; sub_limit_value: number }) =>
+  createMyKey: (body: { name: string; forced_model?: string; sub_limit_mode: string; sub_limit_value: number }) =>
     request<{ key: APIKey; raw_key: string }>('/me/keys', {
       method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateMyKey: (id: string, body: { forced_model: string; sub_limit_mode: string; sub_limit_value: number }) =>
+    request<{ key: APIKey }>(`/me/keys/${id}`, {
+      method: 'PATCH',
       body: JSON.stringify(body),
     }),
   revokeMyKey: (id: string) => request<{ ok: boolean }>(`/me/keys/${id}`, { method: 'DELETE' }),
@@ -263,6 +399,8 @@ export const api = {
     }>('/me/usage'),
   myLogs: (params: URLSearchParams) =>
     request<{ logs: UserLogEntry[]; total: number }>(`/me/logs?${params.toString()}`),
+  myLogBody: (id: string) => request<{ body: StoredConversationPayload }>(`/me/logs/${id}/body`),
+  softDeleteMyLog: (id: string) => request<{ ok: boolean }>(`/me/logs/${id}`, { method: 'DELETE' }),
 
   adminSummary: () =>
     request<{
@@ -322,5 +460,24 @@ export const api = {
 
   adminLogs: (params: URLSearchParams) =>
     request<{ logs: AdminLogEntry[]; total: number }>(`/admin/logs?${params.toString()}`),
+  adminLogBody: (id: string) => request<{ log: AdminLogEntry; body: StoredConversationPayload }>(`/admin/logs/${id}/body`),
   adminAuditLogs: () => request<{ audit_logs: AuditLogEntry[] }>('/admin/audit-logs?limit=100'),
+  testMasking: (body: { masking_presets: MaskingPresets; masking_custom_rules: MaskingRule[]; sample_text: string }) =>
+    request<{ masked_text: string; match_count: number; matched_rules: string[] }>('/admin/masking/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  runRetention: () =>
+    request<{ expired_bodies: number; expired_states: number }>('/admin/logs/run-retention', { method: 'POST' }),
+  adminLegalTemplates: () => request<{ templates: LegalDocument[] }>('/admin/legal-templates'),
+  adminLegalDocuments: () =>
+    request<{ legal_enabled: boolean; documents: LegalDocument[]; logging_summary: LoggingSummary }>(
+      '/admin/legal-documents',
+    ),
+  createLegalDocument: (body: unknown) =>
+    request<LegalDocument>('/admin/legal-documents', { method: 'POST', body: JSON.stringify(body) }),
+  updateLegalDocument: (id: string, body: unknown) =>
+    request<LegalDocument>(`/admin/legal-documents/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteLegalDocument: (id: string) =>
+    request<{ ok: boolean }>(`/admin/legal-documents/${id}`, { method: 'DELETE' }),
 };

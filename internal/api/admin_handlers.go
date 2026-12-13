@@ -11,6 +11,8 @@ import (
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/legal"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
@@ -29,6 +31,16 @@ type AdminHandlers struct {
 	logs      *repository.LogRepo
 	refresher *billing.ExchangeRateRefresher
 	cipher    storage.KeyCipher
+	legal     *repository.LegalRepo
+	recorder  *logging.Recorder
+	retention *logging.RetentionWorker
+}
+
+func (h *AdminHandlers) WithPhase2(legalRepo *repository.LegalRepo, recorder *logging.Recorder, retention *logging.RetentionWorker) *AdminHandlers {
+	h.legal = legalRepo
+	h.recorder = recorder
+	h.retention = retention
+	return h
 }
 
 func NewAdminHandlers(
@@ -69,12 +81,23 @@ func (h *AdminHandlers) GetSettings(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandlers) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	actor, _ := UserFromContext(r.Context())
 	var req struct {
-		SelfSignupEnabled     *bool   `json:"self_signup_enabled"`
-		DisplayCurrency       *string `json:"display_currency"`
-		ExchangeRateMode      *string `json:"exchange_rate_mode"`
-		FixedExchangeRate     *string `json:"fixed_exchange_rate"`
-		Timezone              *string `json:"timezone"`
-		Anthropic1MBetaHeader *string `json:"anthropic_1m_beta_header"`
+		SelfSignupEnabled      *bool                  `json:"self_signup_enabled"`
+		DisplayCurrency        *string                `json:"display_currency"`
+		ExchangeRateMode       *string                `json:"exchange_rate_mode"`
+		FixedExchangeRate      *string                `json:"fixed_exchange_rate"`
+		Timezone               *string                `json:"timezone"`
+		Anthropic1MBetaHeader  *string                `json:"anthropic_1m_beta_header"`
+		LogForceEnabled        *bool                  `json:"log_force_enabled"`
+		LogUserOptInAllowed    *bool                  `json:"log_user_opt_in_allowed"`
+		LogSelfViewAllowed     *bool                  `json:"log_self_view_allowed"`
+		LogSelfDeleteAllowed   *bool                  `json:"log_self_delete_allowed"`
+		LogSelfUsageAllowed    *bool                  `json:"log_self_usage_allowed"`
+		LogRetentionDays       *int                   `json:"log_retention_days"`
+		MaskingEnabled         *bool                  `json:"masking_enabled"`
+		MaskingPresets         *domain.MaskingPresets `json:"masking_presets"`
+		MaskingCustomRules     *[]domain.MaskingRule  `json:"masking_custom_rules"`
+		LegalEnabled           *bool                  `json:"legal_enabled"`
+		ResponsesStateTTLHours *int                   `json:"responses_state_ttl_hours"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
@@ -123,6 +146,51 @@ func (h *AdminHandlers) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if req.Anthropic1MBetaHeader != nil {
 		updates["anthropic_1m_beta_header"] = strings.TrimSpace(*req.Anthropic1MBetaHeader)
 	}
+	if req.LogForceEnabled != nil {
+		updates["log_force_enabled"] = *req.LogForceEnabled
+	}
+	if req.LogUserOptInAllowed != nil {
+		updates["log_user_opt_in_allowed"] = *req.LogUserOptInAllowed
+	}
+	if req.LogSelfViewAllowed != nil {
+		updates["log_self_view_allowed"] = *req.LogSelfViewAllowed
+	}
+	if req.LogSelfDeleteAllowed != nil {
+		updates["log_self_delete_allowed"] = *req.LogSelfDeleteAllowed
+	}
+	if req.LogSelfUsageAllowed != nil {
+		updates["log_self_usage_allowed"] = *req.LogSelfUsageAllowed
+	}
+	if req.LogRetentionDays != nil {
+		if *req.LogRetentionDays < 0 {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "log_retention_days must be >= 0")
+			return
+		}
+		updates["log_retention_days"] = *req.LogRetentionDays
+	}
+	if req.MaskingEnabled != nil {
+		updates["masking_enabled"] = *req.MaskingEnabled
+	}
+	if req.MaskingPresets != nil {
+		updates["masking_presets"] = *req.MaskingPresets
+	}
+	if req.MaskingCustomRules != nil {
+		if err := logging.ValidateCustomRules(*req.MaskingCustomRules); err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		updates["masking_custom_rules"] = *req.MaskingCustomRules
+	}
+	if req.LegalEnabled != nil {
+		updates["legal_enabled"] = *req.LegalEnabled
+	}
+	if req.ResponsesStateTTLHours != nil {
+		if *req.ResponsesStateTTLHours < 1 {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "responses_state_ttl_hours must be >= 1")
+			return
+		}
+		updates["responses_state_ttl_hours"] = *req.ResponsesStateTTLHours
+	}
 
 	if err := h.settings.SetMany(r.Context(), updates); err != nil {
 		mapDomainError(w, err)
@@ -136,6 +204,54 @@ func (h *AdminHandlers) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (h *AdminHandlers) TestMasking(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MaskingPresets     domain.MaskingPresets `json:"masking_presets"`
+		MaskingCustomRules []domain.MaskingRule  `json:"masking_custom_rules"`
+		SampleText         string                `json:"sample_text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+	if err := logging.ValidateCustomRules(req.MaskingCustomRules); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	masker, err := logging.NewMasker(req.MaskingPresets, req.MaskingCustomRules)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	masked, count, matched := masker.MaskText(req.SampleText)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"masked_text":   masked,
+		"match_count":   count,
+		"matched_rules": matched,
+	})
+}
+
+func (h *AdminHandlers) RunRetention(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	if h.retention == nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal_error", "Retention worker not configured")
+		return
+	}
+	bodies, states, err := h.retention.RunOnce(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "logs.run_retention", "conversation_bodies", "batch", map[string]any{
+		"expired_bodies": bodies,
+		"expired_states": states,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"expired_bodies": bodies,
+		"expired_states": states,
+	})
 }
 
 func (h *AdminHandlers) RefreshExchangeRate(w http.ResponseWriter, r *http.Request) {
@@ -714,6 +830,147 @@ func (h *AdminHandlers) AuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"audit_logs": items})
+}
+
+func (h *AdminHandlers) AdminLogBody(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	logID, ok := parseUUID(chi.URLParam(r, "id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Log not found")
+		return
+	}
+	meta, err := h.logs.GetAdminLogByID(r.Context(), logID)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	if !meta.BodyLogged || meta.BodyObjectKey == "" || h.recorder == nil {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Conversation body not available")
+		return
+	}
+	payload, err := h.recorder.Load(r.Context(), meta.BodyObjectKey)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "log.admin_body_view", "request_log", meta.ID.String(), map[string]any{
+		"request_id":     meta.RequestID,
+		"target_user_id": meta.UserID.String(),
+		"user_deleted":   meta.UserDeletedAt != nil,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"log":  meta,
+		"body": payload,
+	})
+}
+
+// Legal Documents
+
+func (h *AdminHandlers) LegalTemplates(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"templates": legal.DefaultLegalTemplates()})
+}
+
+func (h *AdminHandlers) ListLegalDocuments(w http.ResponseWriter, r *http.Request) {
+	if h.legal == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"documents": []domain.LegalDocument{}})
+		return
+	}
+	docs, err := h.legal.ListAll(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	cfg, _ := h.settings.GetTyped(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"legal_enabled":   cfg.LegalEnabled,
+		"documents":       docs,
+		"logging_summary": logging.SystemLoggingSummary(cfg),
+	})
+}
+
+func (h *AdminHandlers) CreateLegalDocument(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	if h.legal == nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal_error", "Legal repository not configured")
+		return
+	}
+	var doc domain.LegalDocument
+	if err := json.NewDecoder(r.Body).Decode(&doc); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+	created, err := h.legal.Create(r.Context(), doc)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "legal.create", "legal_document", created.ID.String(), map[string]any{
+		"slug": created.Slug, "version": created.Version, "is_required": created.IsRequired,
+	})
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (h *AdminHandlers) UpdateLegalDocument(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	if h.legal == nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal_error", "Legal repository not configured")
+		return
+	}
+	id, ok := parseUUID(chi.URLParam(r, "id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Legal document not found")
+		return
+	}
+	var req struct {
+		DocType      string                             `json:"doc_type"`
+		IsRequired   bool                               `json:"is_required"`
+		Enabled      bool                               `json:"enabled"`
+		DisplayOrder int                                `json:"display_order"`
+		Translations map[string]domain.LegalTranslation `json:"translations"`
+		BumpVersion  bool                               `json:"bump_version"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+	if req.DocType == "" {
+		req.DocType = "custom"
+	}
+	updated, err := h.legal.Update(r.Context(), domain.LegalDocument{
+		ID:           id,
+		DocType:      req.DocType,
+		IsRequired:   req.IsRequired,
+		Enabled:      req.Enabled,
+		DisplayOrder: req.DisplayOrder,
+		Translations: req.Translations,
+	}, req.BumpVersion)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "legal.update", "legal_document", updated.ID.String(), map[string]any{
+		"slug": updated.Slug, "version": updated.Version, "bump_version": req.BumpVersion,
+	})
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (h *AdminHandlers) DeleteLegalDocument(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	if h.legal == nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal_error", "Legal repository not configured")
+		return
+	}
+	id, ok := parseUUID(chi.URLParam(r, "id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Legal document not found")
+		return
+	}
+	if err := h.legal.Delete(r.Context(), id); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "legal.delete", "legal_document", id.String(), nil)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 var _ = time.Now

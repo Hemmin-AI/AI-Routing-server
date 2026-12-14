@@ -23,6 +23,20 @@ const ADAPTER_TYPES = [
   'gemini_embeddings',
 ];
 
+const DEFAULT_BASE_URLS: Record<string, string> = {
+  openai_chat: 'https://api.openai.com',
+  openai_responses: 'https://api.openai.com',
+  openai_embeddings: 'https://api.openai.com',
+  anthropic_messages: 'https://api.anthropic.com',
+  gemini_native: 'https://generativelanguage.googleapis.com',
+  gemini_embeddings: 'https://generativelanguage.googleapis.com',
+};
+
+const EXAMPLE_HEADERS_JSON = `{
+  "HTTP-Referer": "https://router.internal",
+  "X-Title": "AI-Routing-server"
+}`;
+
 export function ProvidersPage() {
   const { t } = useTranslation();
   const [providers, setProviders] = useState<ProviderInstance[]>([]);
@@ -227,7 +241,7 @@ export function ProvidersPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>{t('providers.title')}</CardTitle>
+          <CardTitle>{t('providers.instancesTitle')}</CardTitle>
           <CardDescription>{providers.length} instances</CardDescription>
         </CardHeader>
         <CardContent>
@@ -344,7 +358,16 @@ export function ProvidersPage() {
             </div>
             <div>
               <Label>{t('providers.adapterType')}</Label>
-              <Select value={pAdapter} onChange={(e) => setPAdapter(e.target.value)}>
+              <Select
+                value={pAdapter}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setPAdapter(next);
+                  if (!editingProv && DEFAULT_BASE_URLS[next]) {
+                    setPBaseURL(DEFAULT_BASE_URLS[next]);
+                  }
+                }}
+              >
                 {ADAPTER_TYPES.map((a) => (
                   <option key={a} value={a}>
                     {a}
@@ -356,13 +379,20 @@ export function ProvidersPage() {
               <Label>{t('providers.baseUrl')}</Label>
               <Input required value={pBaseURL} onChange={(e) => setPBaseURL(e.target.value)} />
             </div>
-            <div>
+            <div className="space-y-1">
               <Label>{t('providers.authType')}</Label>
               <Select value={pAuthType} onChange={(e) => setPAuthType(e.target.value)}>
                 <option value="api_key">api_key</option>
                 <option value="custom_header">custom_header</option>
                 <option value="none">none</option>
               </Select>
+              <p className="text-xs text-muted-foreground">
+                {pAuthType === 'api_key'
+                  ? t('providers.authHelpApiKey')
+                  : pAuthType === 'custom_header'
+                    ? t('providers.authHelpCustomHeader')
+                    : t('providers.authHelpNone')}
+              </p>
             </div>
             {pAuthType === 'api_key' && (
               <div>
@@ -376,7 +406,7 @@ export function ProvidersPage() {
               </div>
             )}
             {pAuthType === 'custom_header' && (
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <Label>Header Name</Label>
                   <Input
@@ -396,9 +426,26 @@ export function ProvidersPage() {
                 </div>
               </div>
             )}
-            <div>
-              <Label>{t('providers.extraHeaders')}</Label>
-              <Input value={pExtraHeaders} onChange={(e) => setPExtraHeaders(e.target.value)} className="font-mono text-xs" />
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label>{t('providers.extraHeaders')}</Label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-xs"
+                  onClick={() => setPExtraHeaders(EXAMPLE_HEADERS_JSON)}
+                >
+                  {t('providers.insertHeaderExample')}
+                </Button>
+              </div>
+              <textarea
+                className="w-full min-h-[76px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
+                value={pExtraHeaders}
+                onChange={(e) => setPExtraHeaders(e.target.value)}
+                placeholder={EXAMPLE_HEADERS_JSON}
+              />
+              <p className="text-xs text-muted-foreground">{t('providers.extraHeadersHelp')}</p>
             </div>
             <div className="flex items-center gap-2">
               <Switch checked={pEnabled} onCheckedChange={setPEnabled} />

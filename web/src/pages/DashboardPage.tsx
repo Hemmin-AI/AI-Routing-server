@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api, APIError, type PolicyGroup } from '@/lib/api';
+import { api, APIError, type AdminSummaryResponse, type PolicyGroup } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost, type DisplaySettings } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
+import { QuickStartChecklist, type ChecklistStep } from '@/components/QuickStartChecklist';
 
 interface UsagePayload {
   policy_group: PolicyGroup;
@@ -24,10 +25,22 @@ interface UsagePayload {
 
 export function DashboardPage() {
   const { t } = useTranslation();
-  const { user, effectiveLogging, refreshProfile } = useAuth();
+  const { user, isAdmin, effectiveLogging, refreshProfile } = useAuth();
   const [data, setData] = useState<UsagePayload | null>(null);
+  const [adminSummary, setAdminSummary] = useState<AdminSummaryResponse | null>(null);
+  const [activeKeyCount, setActiveKeyCount] = useState(0);
   const [usageBlocked, setUsageBlocked] = useState(false);
   const [savingPref, setSavingPref] = useState(false);
+
+  useEffect(() => {
+    api
+      .myKeys()
+      .then((res) => setActiveKeyCount(res.keys.filter((k) => k.status === 'active').length))
+      .catch(() => {});
+    if (isAdmin) {
+      api.adminSummary().then(setAdminSummary).catch(() => {});
+    }
+  }, [isAdmin]);
 
   useEffect(() => {
     if (effectiveLogging && !effectiveLogging.self_usage_allowed) {
@@ -72,6 +85,82 @@ export function DashboardPage() {
 
   const baseUrl = window.location.origin;
 
+  const adminSetupNeeded =
+    isAdmin &&
+    adminSummary &&
+    (adminSummary.provider_count === 0 ||
+      adminSummary.upstream_model_count === 0 ||
+      adminSummary.virtual_model_count === 0 ||
+      activeKeyCount === 0);
+
+  const checklistSteps: ChecklistStep[] =
+    isAdmin && adminSummary
+      ? [
+          {
+            id: 'providers',
+            title: t('checklist.adminStep1Title'),
+            desc: t('checklist.adminStep1Desc', {
+              providers: adminSummary.provider_count,
+              upstreams: adminSummary.upstream_model_count,
+            }),
+            done: adminSummary.provider_count > 0 && adminSummary.upstream_model_count > 0,
+            to: '/admin/providers',
+            actionLabel: t('nav.providers'),
+          },
+          {
+            id: 'models',
+            title: t('checklist.adminStep2Title'),
+            desc: t('checklist.adminStep2Desc', { count: adminSummary.virtual_model_count }),
+            done: adminSummary.virtual_model_count > 0,
+            to: '/admin/models',
+            actionLabel: t('nav.virtualModels'),
+          },
+          {
+            id: 'groups',
+            title: t('checklist.adminStep3Title'),
+            desc:
+              adminSummary.default_user_group_quota_mode === 'unlimited' ||
+              adminSummary.default_user_group_quota_limit > 0
+                ? t('checklist.adminStep3OpenDesc')
+                : t('checklist.adminStep3ZeroDesc'),
+            done:
+              adminSummary.default_user_group_quota_mode === 'unlimited' ||
+              adminSummary.default_user_group_quota_limit > 0,
+            to: '/admin/groups',
+            actionLabel: t('nav.policyGroups'),
+          },
+          {
+            id: 'keys',
+            title: t('checklist.adminStep4Title'),
+            desc: t('checklist.adminStep4Desc', { count: activeKeyCount }),
+            done: activeKeyCount > 0,
+            to: '/keys',
+            actionLabel: t('nav.apiKeys'),
+          },
+        ]
+      : [
+          {
+            id: 'quota',
+            title: t('checklist.userStep1Title'),
+            desc: isBlockedZero ? t('dashboard.quotaZeroWarning') : t('checklist.userStep1ReadyDesc'),
+            done: !isBlockedZero,
+          },
+          {
+            id: 'keys',
+            title: t('checklist.userStep2Title'),
+            desc: t('checklist.adminStep4Desc', { count: activeKeyCount }),
+            done: activeKeyCount > 0,
+            to: '/keys',
+            actionLabel: t('nav.apiKeys'),
+          },
+          {
+            id: 'connect',
+            title: t('checklist.userStep3Title'),
+            desc: t('checklist.userStep3Desc'),
+            done: activeKeyCount > 0 && (data?.allowed_models?.length ?? 0) > 0,
+          },
+        ];
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -81,6 +170,14 @@ export function DashboardPage() {
 
       {isBlockedZero && <Alert variant="warning">{t('dashboard.quotaZeroWarning')}</Alert>}
       {usageBlocked && <Alert variant="warning">{t('dashboard.usageViewDisabled')}</Alert>}
+
+      {(adminSetupNeeded || (!isAdmin && activeKeyCount === 0)) && (
+        <QuickStartChecklist
+          title={isAdmin ? t('checklist.adminTitle') : t('checklist.userTitle')}
+          description={isAdmin ? t('checklist.adminDesc') : t('checklist.userDesc')}
+          steps={checklistSteps}
+        />
+      )}
 
       {data && g && (
         <div className="grid gap-4 md:grid-cols-3">

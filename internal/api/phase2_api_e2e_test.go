@@ -378,8 +378,12 @@ func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) 
 		t.Fatalf("expected 403 on /me/logs when policy ⑥ disabled, got %d", code)
 	}
 
-	// 5. Retention run via Admin endpoint cleans up expired body while preserving usage summary
+	// 5. Retention preview & run via Admin endpoint cleans up expired body while preserving usage summary
 	_, _ = pool.Exec(ctx, "UPDATE request_logs SET body_expires_at = now() - interval '1 hour' WHERE id = $1", logID)
+	code, body = adminCli.do(t, "GET", "/admin/logs/retention-preview", nil, false)
+	if code != 200 || !strings.Contains(string(body), `"expired_bodies":1`) || !strings.Contains(string(body), `"active_bodies":2`) {
+		t.Fatalf("retention preview unexpected: %d %s", code, body)
+	}
 	code, body = adminCli.do(t, "POST", "/admin/logs/run-retention", nil, true)
 	if code != 200 || !strings.Contains(string(body), `"expired_bodies":1`) {
 		t.Fatalf("run retention unexpected: %d %s", code, body)

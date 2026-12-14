@@ -56,6 +56,46 @@ func (w *RetentionWorker) Start(ctx context.Context, interval time.Duration) {
 	}()
 }
 
+type RetentionPreview struct {
+	ActiveBodies           int64 `json:"active_bodies"`
+	ExpiredBodies          int64 `json:"expired_bodies"`
+	ExpiredStates          int64 `json:"expired_states"`
+	EffectiveRetentionDays int   `json:"effective_retention_days"`
+}
+
+func (w *RetentionWorker) Preview(ctx context.Context, overrideRetentionDays *int) (RetentionPreview, error) {
+	cfg, err := w.settings.GetTyped(ctx)
+	if err != nil {
+		return RetentionPreview{}, err
+	}
+	days := cfg.LogRetentionDays
+	if overrideRetentionDays != nil && *overrideRetentionDays >= 0 {
+		days = *overrideRetentionDays
+	}
+
+	active, err := w.logs.CountActiveBodyLogs(ctx)
+	if err != nil {
+		return RetentionPreview{}, err
+	}
+	expiredBodies, err := w.logs.CountExpiredBodyLogs(ctx, days)
+	if err != nil {
+		return RetentionPreview{}, err
+	}
+	var expiredStates int64
+	if w.states != nil {
+		expiredStates, err = w.states.CountExpired(ctx)
+		if err != nil {
+			return RetentionPreview{}, err
+		}
+	}
+	return RetentionPreview{
+		ActiveBodies:           active,
+		ExpiredBodies:          expiredBodies,
+		ExpiredStates:          expiredStates,
+		EffectiveRetentionDays: days,
+	}, nil
+}
+
 func (w *RetentionWorker) RunOnce(ctx context.Context) (int, int, error) {
 	cfg, err := w.settings.GetTyped(ctx)
 	if err != nil {

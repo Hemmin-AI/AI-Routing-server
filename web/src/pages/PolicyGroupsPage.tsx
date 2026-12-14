@@ -30,6 +30,7 @@ const ALL_PERMISSIONS = [
 ];
 
 type TriState = 'inherit' | 'true' | 'false';
+type GroupStep = 0 | 1 | 2;
 
 function toTri(v: boolean | null | undefined): TriState {
   if (v === true) return 'true';
@@ -51,6 +52,7 @@ export function PolicyGroupsPage() {
   const [error, setError] = useState('');
 
   const [open, setOpen] = useState(false);
+  const [step, setStep] = useState<GroupStep>(0);
   const [editing, setEditing] = useState<PolicyGroup | null>(null);
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
@@ -86,6 +88,7 @@ export function PolicyGroupsPage() {
 
   const openNew = () => {
     setEditing(null);
+    setStep(0);
     setSlug('');
     setName('');
     setDescription('');
@@ -108,6 +111,7 @@ export function PolicyGroupsPage() {
 
   const openEdit = (g: PolicyGroup) => {
     setEditing(g);
+    setStep(0);
     setSlug(g.slug);
     setName(g.name);
     setDescription(g.description);
@@ -131,6 +135,12 @@ export function PolicyGroupsPage() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (!name.trim() || (!editing && !slug.trim())) {
+      setStep(0);
+      setError(t('groups.basicRequiredError'));
+      return;
+    }
+
     const num = Number(quotaInput) || 0;
     const quotaLimit =
       quotaMode === 'unlimited' ? 0 : quotaMode === 'usd' ? Math.max(0, usdToNanoUSD(num)) : Math.max(0, Math.round(num));
@@ -176,9 +186,15 @@ export function PolicyGroupsPage() {
     setAllowedModelIDs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
+  const stepLabels: Array<{ idx: GroupStep; label: string }> = [
+    { idx: 0, label: t('groups.stepBasic') },
+    { idx: 1, label: t('groups.stepQuotaModels') },
+    { idx: 2, label: t('groups.stepLoggingPerms') },
+  ];
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold">{t('groups.title')}</h1>
         <Button onClick={openNew}>
           <Plus className="h-4 w-4" />
@@ -190,7 +206,7 @@ export function PolicyGroupsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>{t('groups.title')}</CardTitle>
+          <CardTitle>{t('groups.listTitle')}</CardTitle>
         </CardHeader>
         <CardContent>
           <Table>
@@ -252,155 +268,217 @@ export function PolicyGroupsPage() {
       </Card>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <DialogContent className="max-w-xl">
           <DialogHeader>
             <DialogTitle>{editing ? editing.name : t('groups.addGroup')}</DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleSave} className="space-y-3">
-            {!editing && (
-              <div>
-                <Label>{t('groups.slug')}</Label>
-                <Input required value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="developers" />
-              </div>
-            )}
-            <div>
-              <Label>{t('common.name')}</Label>
-              <Input required value={name} onChange={(e) => setName(e.target.value)} />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label>{t('groups.quotaMode')}</Label>
-                <Select value={quotaMode} onChange={(e) => setQuotaMode(e.target.value as 'unlimited' | 'tokens' | 'usd')}>
-                  <option value="unlimited">{t('common.unlimited')}</option>
-                  <option value="tokens">{t('common.tokens')}</option>
-                  <option value="usd">USD ($)</option>
-                </Select>
-              </div>
-              {quotaMode !== 'unlimited' && (
-                <div>
-                  <Label>{t('groups.quotaLimit')}</Label>
-                  <Input
-                    type="number"
-                    step={quotaMode === 'usd' ? '0.01' : '1'}
-                    min="0"
-                    value={quotaInput}
-                    onChange={(e) => setQuotaInput(e.target.value)}
-                  />
-                </div>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label>{t('groups.resetCycle')}</Label>
-                <Select
-                  value={resetCycle}
-                  onChange={(e) =>
-                    setResetCycle(e.target.value as 'daily' | 'monthly_day' | 'signup_interval' | 'never')
-                  }
-                >
-                  <option value="daily">daily</option>
-                  <option value="monthly_day">monthly_day</option>
-                  <option value="signup_interval">signup_interval</option>
-                  <option value="never">never</option>
-                </Select>
-              </div>
-              {resetCycle === 'monthly_day' && (
-                <div>
-                  <Label>{t('groups.resetDay')}</Label>
-                  <Input
-                    type="number"
-                    min="1"
-                    max="31"
-                    value={resetDay}
-                    onChange={(e) => setResetDay(Number(e.target.value))}
-                  />
-                </div>
-              )}
-              {resetCycle === 'signup_interval' && (
-                <div>
-                  <Label>{t('groups.resetInterval')}</Label>
-                  <Input
-                    type="number"
-                    min="1"
-                    value={resetInterval}
-                    onChange={(e) => setResetInterval(Number(e.target.value))}
-                  />
-                </div>
-              )}
-            </div>
-            <div>
-              <Label>{t('groups.rpmLimit')}</Label>
-              <Input type="number" min="0" value={rpmLimit} onChange={(e) => setRpmLimit(Number(e.target.value))} />
-            </div>
 
-            <div className="flex items-center gap-2">
-              <Switch checked={allowAllModels} onCheckedChange={setAllowAllModels} />
-              <Label>{t('groups.allowAllModels')}</Label>
-            </div>
+          <div className="grid grid-cols-3 gap-1.5 rounded-md bg-muted p-1 mb-4">
+            {stepLabels.map((s) => (
+              <button
+                key={s.idx}
+                type="button"
+                onClick={() => setStep(s.idx)}
+                className={`rounded px-2 py-1.5 text-xs font-medium transition-colors ${
+                  step === s.idx
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
 
-            {!allowAllModels && (
-              <div className="space-y-1.5 border rounded p-2.5">
-                <Label className="text-xs">{t('groups.allowedModels')}</Label>
-                <div className="flex flex-wrap gap-2">
-                  {models.map((m) => (
-                    <label key={m.id} className="flex items-center gap-1.5 text-xs cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={allowedModelIDs.includes(m.id)}
-                        onChange={() => toggleModel(m.id)}
-                      />
-                      {m.name}
-                    </label>
-                  ))}
+          <form onSubmit={handleSave} className="space-y-4">
+            {step === 0 && (
+              <div className="space-y-3">
+                <p className="text-xs text-muted-foreground">{t('groups.stepBasicDesc')}</p>
+                {!editing && (
+                  <div className="space-y-1">
+                    <Label>{t('groups.slug')}</Label>
+                    <Input required value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="developers" />
+                  </div>
+                )}
+                <div className="space-y-1">
+                  <Label>{t('common.name')}</Label>
+                  <Input required value={name} onChange={(e) => setName(e.target.value)} placeholder="개발팀" />
+                </div>
+                <div className="space-y-1">
+                  <Label>{t('common.description')}</Label>
+                  <Input
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder={t('groups.descriptionPlaceholder')}
+                  />
                 </div>
               </div>
             )}
 
-            <div className="space-y-2 border rounded p-2.5">
-              <Label className="text-xs font-semibold">{t('groups.loggingOverrides')}</Label>
-              <div className="grid grid-cols-2 gap-2">
-                {[
-                  { label: t('logging.policy1Title'), val: logForceOv, set: setLogForceOv },
-                  { label: t('logging.policy2Title'), val: logUserChoiceOv, set: setLogUserChoiceOv },
-                  { label: t('logging.policy4Title'), val: logSelfViewOv, set: setLogSelfViewOv },
-                  { label: t('logging.policy5Title'), val: logSelfDeleteOv, set: setLogSelfDeleteOv },
-                  { label: t('logging.policy6Title'), val: logSelfUsageOv, set: setLogSelfUsageOv },
-                ].map((ov) => (
-                  <div key={ov.label} className="space-y-1">
-                    <div className="text-[11px] text-muted-foreground">{ov.label}</div>
+            {step === 1 && (
+              <div className="space-y-3">
+                <p className="text-xs text-muted-foreground">{t('groups.stepQuotaModelsDesc')}</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label>{t('groups.quotaMode')}</Label>
                     <Select
-                      className="h-8 text-xs"
-                      value={ov.val}
-                      onChange={(e) => ov.set(e.target.value as TriState)}
+                      value={quotaMode}
+                      onChange={(e) => setQuotaMode(e.target.value as 'unlimited' | 'tokens' | 'usd')}
                     >
-                      <option value="inherit">{t('groups.overrideInherit')}</option>
-                      <option value="true">{t('common.enabled')}</option>
-                      <option value="false">{t('common.disabled')}</option>
+                      <option value="unlimited">{t('common.unlimited')}</option>
+                      <option value="tokens">{t('common.tokens')}</option>
+                      <option value="usd">USD ($)</option>
                     </Select>
                   </div>
-                ))}
-              </div>
-            </div>
-
-            {!editing?.is_admin_group && (
-              <div className="space-y-1.5 border rounded p-2.5">
-                <Label className="text-xs">{t('groups.permissions')}</Label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {ALL_PERMISSIONS.map((p) => (
-                    <label key={p} className="flex items-center gap-1.5 text-xs cursor-pointer">
-                      <input type="checkbox" checked={permissions.includes(p)} onChange={() => togglePerm(p)} />
-                      {p}
-                    </label>
-                  ))}
+                  {quotaMode !== 'unlimited' && (
+                    <div className="space-y-1">
+                      <Label>{t('groups.quotaLimit')}</Label>
+                      <Input
+                        type="number"
+                        step={quotaMode === 'usd' ? '0.01' : '1'}
+                        min="0"
+                        value={quotaInput}
+                        onChange={(e) => setQuotaInput(e.target.value)}
+                      />
+                    </div>
+                  )}
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label>{t('groups.resetCycle')}</Label>
+                    <Select
+                      value={resetCycle}
+                      onChange={(e) =>
+                        setResetCycle(e.target.value as 'daily' | 'monthly_day' | 'signup_interval' | 'never')
+                      }
+                    >
+                      <option value="daily">daily</option>
+                      <option value="monthly_day">monthly_day</option>
+                      <option value="signup_interval">signup_interval</option>
+                      <option value="never">never</option>
+                    </Select>
+                  </div>
+                  {resetCycle === 'monthly_day' && (
+                    <div className="space-y-1">
+                      <Label>{t('groups.resetDay')}</Label>
+                      <Input
+                        type="number"
+                        min="1"
+                        max="31"
+                        value={resetDay}
+                        onChange={(e) => setResetDay(Number(e.target.value))}
+                      />
+                    </div>
+                  )}
+                  {resetCycle === 'signup_interval' && (
+                    <div className="space-y-1">
+                      <Label>{t('groups.resetInterval')}</Label>
+                      <Input
+                        type="number"
+                        min="1"
+                        value={resetInterval}
+                        onChange={(e) => setResetInterval(Number(e.target.value))}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <Label>{t('groups.rpmLimit')}</Label>
+                  <Input type="number" min="0" value={rpmLimit} onChange={(e) => setRpmLimit(Number(e.target.value))} />
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <Switch checked={allowAllModels} onCheckedChange={setAllowAllModels} />
+                  <Label>{t('groups.allowAllModels')}</Label>
+                </div>
+
+                {!allowAllModels && (
+                  <div className="space-y-1.5 border rounded p-2.5">
+                    <Label className="text-xs">{t('groups.allowedModels')}</Label>
+                    <div className="flex flex-wrap gap-2">
+                      {models.map((m) => (
+                        <label key={m.id} className="flex items-center gap-1.5 text-xs cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={allowedModelIDs.includes(m.id)}
+                            onChange={() => toggleModel(m.id)}
+                          />
+                          {m.name}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-                {t('common.cancel')}
-              </Button>
-              <Button type="submit">{t('common.save')}</Button>
+            {step === 2 && (
+              <div className="space-y-3">
+                <p className="text-xs text-muted-foreground">{t('groups.stepLoggingPermsDesc')}</p>
+                <div className="space-y-2 border rounded p-2.5">
+                  <Label className="text-xs font-semibold">{t('groups.loggingOverrides')}</Label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {[
+                      { label: t('logging.policy1Title'), val: logForceOv, set: setLogForceOv },
+                      { label: t('logging.policy2Title'), val: logUserChoiceOv, set: setLogUserChoiceOv },
+                      { label: t('logging.policy4Title'), val: logSelfViewOv, set: setLogSelfViewOv },
+                      { label: t('logging.policy5Title'), val: logSelfDeleteOv, set: setLogSelfDeleteOv },
+                      { label: t('logging.policy6Title'), val: logSelfUsageOv, set: setLogSelfUsageOv },
+                    ].map((ov) => (
+                      <div key={ov.label} className="space-y-1">
+                        <div className="text-[11px] text-muted-foreground">{ov.label}</div>
+                        <Select
+                          className="h-8 text-xs"
+                          value={ov.val}
+                          onChange={(e) => ov.set(e.target.value as TriState)}
+                        >
+                          <option value="inherit">{t('groups.overrideInherit')}</option>
+                          <option value="true">{t('common.enabled')}</option>
+                          <option value="false">{t('common.disabled')}</option>
+                        </Select>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {!editing?.is_admin_group && (
+                  <div className="space-y-1.5 border rounded p-2.5">
+                    <Label className="text-xs font-semibold">{t('groups.permissions')}</Label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {ALL_PERMISSIONS.map((p) => (
+                        <label key={p} className="flex items-center gap-1.5 text-xs cursor-pointer">
+                          <input type="checkbox" checked={permissions.includes(p)} onChange={() => togglePerm(p)} />
+                          {p}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+              <div className="flex gap-2">
+                {step > 0 && (
+                  <Button type="button" variant="outline" onClick={() => setStep((s) => (s - 1) as GroupStep)}>
+                    {t('common.previous')}
+                  </Button>
+                )}
+              </div>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+                  {t('common.cancel')}
+                </Button>
+                {step < 2 ? (
+                  <Button type="button" onClick={() => setStep((s) => (s + 1) as GroupStep)}>
+                    {t('common.next')}
+                  </Button>
+                ) : (
+                  <Button type="submit">{t('common.save')}</Button>
+                )}
+              </div>
             </div>
           </form>
         </DialogContent>

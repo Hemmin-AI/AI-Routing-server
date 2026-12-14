@@ -1,35 +1,82 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { api } from '@/lib/api';
-import { formatCost, type DisplaySettings } from '@/lib/currency';
+import { api, type AdminSummaryResponse } from '@/lib/api';
+import { formatCost } from '@/lib/currency';
 import { formatTokens } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { QuickStartChecklist, type ChecklistStep } from '@/components/QuickStartChecklist';
 
 export function AdminOverviewPage() {
   const { t } = useTranslation();
-  const [data, setData] = useState<{
-    summary: { total_requests: number; total_tokens: number; total_nano_usd: number };
-    user_count: number;
-    provider_count: number;
-    virtual_model_count: number;
-    display: DisplaySettings;
-  } | null>(null);
+  const [data, setData] = useState<AdminSummaryResponse | null>(null);
+  const [myKeyCount, setMyKeyCount] = useState(0);
 
   useEffect(() => {
     api.adminSummary().then(setData).catch(() => {});
+    api
+      .myKeys()
+      .then((res) => setMyKeyCount(res.keys.filter((k) => k.status === 'active').length))
+      .catch(() => {});
   }, []);
 
   if (!data) {
     return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
   }
 
+  const defaultQuotaOpen =
+    data.default_user_group_quota_mode === 'unlimited' || data.default_user_group_quota_limit > 0;
+
+  const adminSteps: ChecklistStep[] = [
+    {
+      id: 'providers',
+      title: t('checklist.adminStep1Title'),
+      desc: t('checklist.adminStep1Desc', {
+        providers: data.provider_count,
+        upstreams: data.upstream_model_count,
+      }),
+      done: data.provider_count > 0 && data.upstream_model_count > 0,
+      to: '/admin/providers',
+      actionLabel: t('nav.providers'),
+    },
+    {
+      id: 'models',
+      title: t('checklist.adminStep2Title'),
+      desc: t('checklist.adminStep2Desc', { count: data.virtual_model_count }),
+      done: data.virtual_model_count > 0,
+      to: '/admin/models',
+      actionLabel: t('nav.virtualModels'),
+    },
+    {
+      id: 'groups',
+      title: t('checklist.adminStep3Title'),
+      desc: defaultQuotaOpen ? t('checklist.adminStep3OpenDesc') : t('checklist.adminStep3ZeroDesc'),
+      done: defaultQuotaOpen,
+      to: '/admin/groups',
+      actionLabel: t('nav.policyGroups'),
+    },
+    {
+      id: 'keys',
+      title: t('checklist.adminStep4Title'),
+      desc: t('checklist.adminStep4Desc', { count: myKeyCount }),
+      done: myKeyCount > 0,
+      to: '/keys',
+      actionLabel: t('nav.apiKeys'),
+    },
+  ];
+
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-bold">{t('nav.adminOverview')}</h1>
 
-      <div className="grid gap-4 md:grid-cols-4">
+      <QuickStartChecklist
+        title={t('checklist.adminTitle')}
+        description={t('checklist.adminDesc')}
+        steps={adminSteps}
+      />
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader>
             <CardDescription>{t('nav.users')}</CardDescription>
@@ -41,6 +88,9 @@ export function AdminOverviewPage() {
             <CardDescription>{t('nav.providers')}</CardDescription>
             <CardTitle>{data.provider_count}</CardTitle>
           </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            {data.upstream_model_count} upstream models
+          </CardContent>
         </Card>
         <Card>
           <CardHeader>
@@ -50,7 +100,9 @@ export function AdminOverviewPage() {
         </Card>
         <Card>
           <CardHeader>
-            <CardDescription>{t('common.cost')} / {t('common.tokens')}</CardDescription>
+            <CardDescription>
+              {t('common.cost')} / {t('common.tokens')}
+            </CardDescription>
             <CardTitle>{formatCost(data.summary.total_nano_usd, data.display)}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
@@ -61,7 +113,7 @@ export function AdminOverviewPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>{t('settings.title')}</CardTitle>
+          <CardTitle>{t('checklist.quickLinksTitle')}</CardTitle>
           <CardDescription>{t('settings.subtitle')}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
@@ -75,7 +127,10 @@ export function AdminOverviewPage() {
             <Link to="/admin/groups">{t('nav.policyGroups')}</Link>
           </Button>
           <Button asChild variant="outline">
-            <Link to="/admin/users">{t('nav.users')}</Link>
+            <Link to="/admin/logging">{t('nav.loggingPolicy')}</Link>
+          </Button>
+          <Button asChild variant="outline">
+            <Link to="/admin/legal">{t('nav.legalDocs')}</Link>
           </Button>
           <Button asChild variant="outline">
             <Link to="/admin/settings">{t('nav.settings')}</Link>

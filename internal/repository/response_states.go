@@ -49,3 +49,9 @@ func (r *ResponseStateRepo) DeleteExpired(ctx context.Context) (int64, error) {
 	}
 	return tag.RowsAffected(), nil
 }
+
+func (r *ResponseStateRepo) CountExpired(ctx context.Context) (int64, error) {
+	var n int64
+	err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM response_states WHERE expires_at <= now()`).Scan(&n)
+	return n, err
+}

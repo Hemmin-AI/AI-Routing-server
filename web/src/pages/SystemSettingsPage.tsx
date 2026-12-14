@@ -11,6 +11,15 @@ import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Alert } from '@/components/ui/alert';
 
+const TIMEZONE_PRESETS = ['system', 'UTC', 'Asia/Seoul', 'Asia/Tokyo', 'America/New_York', 'Europe/London'];
+
+const CURRENCY_LABELS: Record<string, string> = {
+  USD: 'USD ($)',
+  KRW: 'KRW (₩)',
+  JPY: 'JPY (¥)',
+  EUR: 'EUR (€)',
+};
+
 export function SystemSettingsPage() {
   const { t } = useTranslation();
   const { refreshProfile } = useAuth();
@@ -60,32 +69,34 @@ export function SystemSettingsPage() {
     }
   };
 
+  const currencyLabel = CURRENCY_LABELS[settings.display_currency] || settings.display_currency;
+
   return (
-    <div className="space-y-6 max-w-2xl">
+    <div className="space-y-6 max-w-3xl">
       <div>
         <h1 className="text-2xl font-bold">{t('settings.title')}</h1>
         <p className="text-sm text-muted-foreground mt-1">{t('settings.subtitle')}</p>
       </div>
 
       {error && <Alert variant="destructive">{error}</Alert>}
-      {saved && <Alert variant="success">{t('common.save')} OK</Alert>}
+      {saved && <Alert variant="success">{t('settings.savedNotice')}</Alert>}
       {settings.exchange_rate_mode === 'auto' && settings.auto_exchange_rate_error && (
         <Alert variant="warning">
           {t('settings.rateWarning')} {settings.auto_exchange_rate_error}
         </Alert>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('settings.title')}</CardTitle>
-          <CardDescription>{t('settings.subtitle')}</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSave} className="space-y-4">
-            <div className="flex items-center justify-between border rounded p-3">
+      <form onSubmit={handleSave} className="space-y-5">
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('settings.sectionGeneralTitle')}</CardTitle>
+            <CardDescription>{t('settings.sectionGeneralDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex items-center justify-between gap-4 border rounded-md p-3">
               <div>
                 <Label>{t('settings.selfSignup')}</Label>
-                <div className="text-xs text-muted-foreground">{t('settings.selfSignupDesc')}</div>
+                <div className="text-xs text-muted-foreground mt-0.5">{t('settings.selfSignupDesc')}</div>
               </div>
               <Switch
                 checked={settings.self_signup_enabled}
@@ -93,17 +104,40 @@ export function SystemSettingsPage() {
               />
             </div>
 
-            <div>
+            <div className="space-y-2">
               <Label>{t('settings.timezone')}</Label>
               <Input
                 value={settings.timezone}
                 onChange={(e) => setSettings({ ...settings, timezone: e.target.value })}
                 placeholder="system, UTC, Asia/Seoul"
               />
+              <p className="text-xs text-muted-foreground">{t('settings.timezoneHelp')}</p>
+              <div className="flex flex-wrap gap-1.5">
+                {TIMEZONE_PRESETS.map((tz) => (
+                  <Button
+                    key={tz}
+                    type="button"
+                    size="sm"
+                    variant={settings.timezone === tz ? 'default' : 'outline'}
+                    className="h-7 px-2 text-xs font-mono"
+                    onClick={() => setSettings({ ...settings, timezone: tz })}
+                  >
+                    {tz}
+                  </Button>
+                ))}
+              </div>
             </div>
+          </CardContent>
+        </Card>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('settings.sectionBillingTitle')}</CardTitle>
+            <CardDescription>{t('settings.sectionBillingDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
                 <Label>{t('settings.displayCurrency')}</Label>
                 <Select
                   value={settings.display_currency}
@@ -115,51 +149,89 @@ export function SystemSettingsPage() {
                   <option value="EUR">EUR (€)</option>
                 </Select>
               </div>
-              <div>
+              <div className="space-y-1.5">
                 <Label>{t('settings.exchangeMode')}</Label>
                 <Select
                   value={settings.exchange_rate_mode}
-                  onChange={(e) => setSettings({ ...settings, exchange_rate_mode: e.target.value as 'fixed' | 'auto' })}
+                  onChange={(e) =>
+                    setSettings({ ...settings, exchange_rate_mode: e.target.value as 'fixed' | 'auto' })
+                  }
                 >
-                  <option value="fixed">fixed</option>
-                  <option value="auto">auto</option>
+                  <option value="fixed">{t('settings.exchangeModeFixed')}</option>
+                  <option value="auto">{t('settings.exchangeModeAuto')}</option>
                 </Select>
               </div>
             </div>
 
             {settings.exchange_rate_mode === 'fixed' ? (
-              <div>
-                <Label>{t('settings.fixedRate')}</Label>
+              <div className="space-y-1.5">
+                <Label>{t('settings.fixedRateWithCurrency', { currency: currencyLabel })}</Label>
                 <Input
                   value={settings.fixed_exchange_rate}
                   onChange={(e) => setSettings({ ...settings, fixed_exchange_rate: e.target.value })}
+                  placeholder="1400"
                 />
+                <p className="text-xs text-muted-foreground">
+                  {t('settings.fixedRateHelp', {
+                    currency: currencyLabel,
+                    rate: settings.fixed_exchange_rate || '1.0',
+                  })}
+                </p>
               </div>
             ) : (
-              <div className="flex items-end gap-2">
-                <div className="flex-1">
-                  <Label>{t('settings.autoRate')}</Label>
-                  <Input readOnly value={settings.auto_exchange_rate} />
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="flex-1 min-w-[180px] space-y-1.5">
+                    <Label>{t('settings.autoRateWithCurrency', { currency: currencyLabel })}</Label>
+                    <Input readOnly value={settings.auto_exchange_rate} />
+                  </div>
+                  <Button type="button" variant="outline" onClick={refreshRate}>
+                    <RefreshCw className="h-4 w-4" />
+                    {t('settings.refreshNow')}
+                  </Button>
                 </div>
-                <Button type="button" variant="outline" onClick={refreshRate}>
-                  <RefreshCw className="h-4 w-4" />
-                  {t('settings.refreshNow')}
-                </Button>
+                <p className="text-xs text-muted-foreground">
+                  {t('settings.autoRateHelp')}
+                  {settings.auto_exchange_rate_updated_at
+                    ? ` (${settings.auto_exchange_rate_updated_at})`
+                    : ''}
+                </p>
               </div>
             )}
+          </CardContent>
+        </Card>
 
-            <div>
-              <Label>{t('settings.anthropicBeta')}</Label>
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('settings.sectionProviderTitle')}</CardTitle>
+            <CardDescription>{t('settings.sectionProviderDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <Label>{t('settings.anthropicBeta')}</Label>
+            <div className="flex flex-wrap gap-2">
               <Input
+                className="flex-1 min-w-[220px] font-mono text-xs"
                 value={settings.anthropic_1m_beta_header}
                 onChange={(e) => setSettings({ ...settings, anthropic_1m_beta_header: e.target.value })}
+                placeholder="context-1m-2025-08-07"
               />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setSettings({ ...settings, anthropic_1m_beta_header: 'context-1m-2025-08-07' })}
+              >
+                {t('settings.resetDefault')}
+              </Button>
             </div>
+            <p className="text-xs text-muted-foreground">{t('settings.anthropicBetaHelp')}</p>
+          </CardContent>
+        </Card>
 
-            <Button type="submit">{t('common.save')}</Button>
-          </form>
-        </CardContent>
-      </Card>
+        <div className="flex justify-end">
+          <Button type="submit">{t('common.save')}</Button>
+        </div>
+      </form>
     </div>
   );
 }

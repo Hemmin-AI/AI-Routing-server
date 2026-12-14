@@ -64,6 +64,24 @@ export interface LoggingSummary {
   soft_delete_notice: boolean;
 }
 
+export interface RetentionPreview {
+  active_bodies: number;
+  expired_bodies: number;
+  expired_states: number;
+  effective_retention_days: number;
+}
+
+export interface AdminSummaryResponse {
+  summary: { total_requests: number; total_tokens: number; total_nano_usd: number };
+  user_count: number;
+  provider_count: number;
+  upstream_model_count: number;
+  virtual_model_count: number;
+  default_user_group_quota_mode: string;
+  default_user_group_quota_limit: number;
+  display: DisplaySettings;
+}
+
 export interface StoredConversationPayload {
   request_id: string;
   ingress_protocol: string;
@@ -402,14 +420,7 @@ export const api = {
   myLogBody: (id: string) => request<{ body: StoredConversationPayload }>(`/me/logs/${id}/body`),
   softDeleteMyLog: (id: string) => request<{ ok: boolean }>(`/me/logs/${id}`, { method: 'DELETE' }),
 
-  adminSummary: () =>
-    request<{
-      summary: { total_requests: number; total_tokens: number; total_nano_usd: number };
-      user_count: number;
-      provider_count: number;
-      virtual_model_count: number;
-      display: DisplaySettings;
-    }>('/admin/usage/summary'),
+  adminSummary: () => request<AdminSummaryResponse>('/admin/usage/summary'),
   adminSettings: () => request<SystemSettings>('/admin/settings'),
   updateAdminSettings: (body: Partial<SystemSettings>) =>
     request<SystemSettings>('/admin/settings', { method: 'PUT', body: JSON.stringify(body) }),
@@ -467,6 +478,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  retentionPreview: (retentionDays?: number) => {
+    const qs = retentionDays !== undefined ? `?retention_days=${encodeURIComponent(String(retentionDays))}` : '';
+    return request<RetentionPreview>(`/admin/logs/retention-preview${qs}`);
+  },
   runRetention: () =>
     request<{ expired_bodies: number; expired_states: number }>('/admin/logs/run-retention', { method: 'POST' }),
   adminLegalTemplates: () => request<{ templates: LegalDocument[] }>('/admin/legal-templates'),

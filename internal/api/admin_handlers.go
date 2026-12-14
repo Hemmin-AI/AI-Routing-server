@@ -233,6 +233,28 @@ func (h *AdminHandlers) TestMasking(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *AdminHandlers) RetentionPreview(w http.ResponseWriter, r *http.Request) {
+	if h.retention == nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal_error", "Retention worker not configured")
+		return
+	}
+	var overrideDays *int
+	if rawDays := strings.TrimSpace(r.URL.Query().Get("retention_days")); rawDays != "" {
+		v, err := strconv.Atoi(rawDays)
+		if err != nil || v < 0 {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "retention_days must be a non-negative integer")
+			return
+		}
+		overrideDays = &v
+	}
+	preview, err := h.retention.Preview(r.Context(), overrideDays)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
 func (h *AdminHandlers) RunRetention(w http.ResponseWriter, r *http.Request) {
 	actor, _ := UserFromContext(r.Context())
 	if h.retention == nil {
@@ -769,14 +791,24 @@ func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 	cfg, _ := h.settings.GetTyped(r.Context())
 	users, _ := h.users.List(r.Context())
 	providers, _ := h.providers.ListProviders(r.Context())
+	upstreams, _ := h.providers.ListUpstreamModels(r.Context())
 	vms, _ := h.providers.ListVirtualModels(r.Context())
+	defaultGroupQuotaMode := "tokens"
+	var defaultGroupQuotaLimit int64
+	if defGroup, err := h.groups.GetBySlug(r.Context(), "user"); err == nil {
+		defaultGroupQuotaMode = defGroup.QuotaMode
+		defaultGroupQuotaLimit = defGroup.QuotaLimit
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"summary":              summary,
-		"user_count":           len(users),
-		"provider_count":       len(providers),
-		"virtual_model_count":  len(vms),
-		"display":              buildDisplaySettings(cfg),
+		"summary":                        summary,
+		"user_count":                     len(users),
+		"provider_count":                 len(providers),
+		"upstream_model_count":           len(upstreams),
+		"virtual_model_count":            len(vms),
+		"default_user_group_quota_mode":  defaultGroupQuotaMode,
+		"default_user_group_quota_limit": defaultGroupQuotaLimit,
+		"display":                        buildDisplaySettings(cfg),
 	})
 }
 

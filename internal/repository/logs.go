@@ -334,6 +334,44 @@ func (r *LogRepo) MarkBodyExpired(ctx context.Context, logID uuid.UUID) error {
 	return mapPGError(err)
 }
 
+func (r *LogRepo) CountActiveBodyLogs(ctx context.Context) (int64, error) {
+	var n int64
+	err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM request_logs
+		WHERE body_logged = true AND body_expired_at IS NULL
+	`).Scan(&n)
+	return n, err
+}
+
+func (r *LogRepo) CountExpiredBodyLogs(ctx context.Context, retentionDays int) (int64, error) {
+	var n int64
+	var err error
+	if retentionDays > 0 {
+		cutoff := time.Now().UTC().Add(-time.Duration(retentionDays) * 24 * time.Hour)
+		err = r.pool.QueryRow(ctx, `
+			SELECT COUNT(*)
+			FROM request_logs
+			WHERE body_logged = true
+			  AND body_expired_at IS NULL
+			  AND (
+			      (body_expires_at IS NOT NULL AND body_expires_at <= now())
+			      OR created_at <= $1
+			  )
+		`, cutoff).Scan(&n)
+	} else {
+		err = r.pool.QueryRow(ctx, `
+			SELECT COUNT(*)
+			FROM request_logs
+			WHERE body_logged = true
+			  AND body_expired_at IS NULL
+			  AND body_expires_at IS NOT NULL
+			  AND body_expires_at <= now()
+		`).Scan(&n)
+	}
+	return n, err
+}
+
 type UsageSummary struct {
 	TotalRequests int64 `json:"total_requests"`
 	TotalTokens   int64 `json:"total_tokens"`

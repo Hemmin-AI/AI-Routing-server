@@ -1,7 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Play, Plus, Trash2 } from 'lucide-react';
-import { api, APIError, type MaskingPresets, type MaskingRule, type SystemSettings } from '@/lib/api';
+import { AlertTriangle, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import {
+  api,
+  APIError,
+  type MaskingPresets,
+  type MaskingRule,
+  type RetentionPreview,
+  type SystemSettings,
+} from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -11,6 +18,7 @@ import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
 const PRESET_KEYS: Array<keyof MaskingPresets> = [
   'llm_api_keys',
@@ -27,6 +35,11 @@ export function LoggingPolicyPage() {
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [retentionSelect, setRetentionSelect] = useState('0');
   const [customRetentionDays, setCustomRetentionDays] = useState('30');
+  const [preview, setPreview] = useState<RetentionPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [confirmRetentionOpen, setConfirmRetentionOpen] = useState(false);
+  const [runningRetention, setRunningRetention] = useState(false);
+  const [retentionSummary, setRetentionSummary] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -40,6 +53,21 @@ export function LoggingPolicyPage() {
     matched_rules: string[];
   } | null>(null);
 
+  const effectiveRetentionDays =
+    retentionSelect === 'custom' ? Math.max(1, Number(customRetentionDays) || 1) : Number(retentionSelect) || 0;
+
+  const loadPreview = useCallback(async (days?: number) => {
+    setPreviewLoading(true);
+    try {
+      const p = await api.retentionPreview(days);
+      setPreview(p);
+    } catch {
+      // ignore non-fatal preview errors
+    } finally {
+      setPreviewLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     api
       .adminSettings()
@@ -52,16 +80,21 @@ export function LoggingPolicyPage() {
           setRetentionSelect('custom');
           setCustomRetentionDays(String(days));
         }
+        loadPreview(days);
       })
       .catch((err) => setError(err instanceof APIError ? err.message : 'Failed to load settings'));
-  }, []);
+  }, [loadPreview]);
+
+  useEffect(() => {
+    if (!settings) return;
+    loadPreview(effectiveRetentionDays);
+  }, [effectiveRetentionDays, settings, loadPreview]);
 
   if (!settings) {
     return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
   }
 
-  const effectiveRetentionDays =
-    retentionSelect === 'custom' ? Math.max(1, Number(customRetentionDays) || 1) : Number(retentionSelect) || 0;
+  const retentionUnsaved = effectiveRetentionDays !== (settings.log_retention_days || 0);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -81,25 +114,38 @@ export function LoggingPolicyPage() {
       });
       setSettings(updated);
       setNotice(t('logging.savedNotice'));
-      await refreshProfile();
+      await Promise.all([refreshProfile(), loadPreview(updated.log_retention_days)]);
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Failed to save logging policy');
     }
   };
 
-  const handleRunRetention = async () => {
+  const handleConfirmRunRetention = async (saveFirst: boolean) => {
     setError('');
     setNotice('');
+    setRetentionSummary('');
+    setRunningRetention(true);
     try {
+      if (saveFirst && retentionUnsaved) {
+        const updated = await api.updateAdminSettings({
+          log_retention_days: effectiveRetentionDays,
+        });
+        setSettings(updated);
+        await refreshProfile();
+      }
       const res = await api.runRetention();
-      setNotice(
+      setConfirmRetentionOpen(false);
+      setRetentionSummary(
         t('logging.retentionRunResult', {
           bodies: res.expired_bodies,
           states: res.expired_states,
         }),
       );
+      await loadPreview(saveFirst ? effectiveRetentionDays : settings.log_retention_days);
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Retention run failed');
+    } finally {
+      setRunningRetention(false);
     }
   };
 
@@ -207,38 +253,90 @@ export function LoggingPolicyPage() {
             <CardTitle>{t('logging.retentionTitle')}</CardTitle>
             <CardDescription>{t('logging.retentionDesc')}</CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-wrap items-end gap-3">
-            <div className="w-56">
-              <Label>{t('logging.retentionPeriod')}</Label>
-              <Select value={retentionSelect} onChange={(e) => setRetentionSelect(e.target.value)}>
-                <option value="0">{t('common.unlimited')}</option>
-                <option value="30">{t('logging.daysCount', { days: 30 })}</option>
-                <option value="90">{t('logging.daysCount', { days: 90 })}</option>
-                <option value="365">{t('logging.daysCount', { days: 365 })}</option>
-                <option value="custom">{t('logging.customDays')}</option>
-              </Select>
-            </div>
-            {retentionSelect === 'custom' && (
-              <div className="w-32">
-                <Label>{t('logging.daysInput')}</Label>
-                <Input
-                  type="number"
-                  min="1"
-                  value={customRetentionDays}
-                  onChange={(e) => setCustomRetentionDays(e.target.value)}
-                />
+          <CardContent className="space-y-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="w-56">
+                <Label>{t('logging.retentionPeriod')}</Label>
+                <Select value={retentionSelect} onChange={(e) => setRetentionSelect(e.target.value)}>
+                  <option value="0">{t('common.unlimited')}</option>
+                  <option value="30">{t('logging.daysCount', { days: 30 })}</option>
+                  <option value="90">{t('logging.daysCount', { days: 90 })}</option>
+                  <option value="365">{t('logging.daysCount', { days: 365 })}</option>
+                  <option value="custom">{t('logging.customDays')}</option>
+                </Select>
               </div>
+              {retentionSelect === 'custom' && (
+                <div className="w-32">
+                  <Label>{t('logging.daysInput')}</Label>
+                  <Input
+                    type="number"
+                    min="1"
+                    value={customRetentionDays}
+                    onChange={(e) => setCustomRetentionDays(e.target.value)}
+                  />
+                </div>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  loadPreview(effectiveRetentionDays);
+                  setConfirmRetentionOpen(true);
+                }}
+              >
+                <Play className="h-4 w-4" />
+                {t('logging.runRetentionNow')}
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs">
+              <span className="font-medium text-foreground">{t('logging.retentionPreviewLabel')}</span>
+              {preview ? (
+                <>
+                  <Badge variant="outline">
+                    {t('logging.previewActiveBodies', { count: preview.active_bodies })}
+                  </Badge>
+                  <Badge variant={preview.expired_bodies > 0 ? 'warning' : 'secondary'}>
+                    {t('logging.previewExpiredBodies', { count: preview.expired_bodies })}
+                  </Badge>
+                  <Badge variant="secondary">
+                    {t('logging.previewExpiredStates', { count: preview.expired_states })}
+                  </Badge>
+                </>
+              ) : (
+                <span className="text-muted-foreground">{t('common.loading')}</span>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-xs ml-auto"
+                disabled={previewLoading}
+                onClick={() => loadPreview(effectiveRetentionDays)}
+              >
+                <RefreshCw className="h-3 w-3" />
+                {t('common.refresh')}
+              </Button>
+            </div>
+
+            {retentionUnsaved && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                {t('logging.retentionUnsavedHint', {
+                  saved:
+                    settings.log_retention_days > 0
+                      ? t('logging.daysCount', { days: settings.log_retention_days })
+                      : t('common.unlimited'),
+                })}
+              </p>
             )}
-            <Button type="button" variant="outline" onClick={handleRunRetention}>
-              <Play className="h-4 w-4" />
-              {t('logging.runRetentionNow')}
-            </Button>
+
+            {retentionSummary && <Alert variant="success">{retentionSummary}</Alert>}
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-4">
               <div>
                 <CardTitle>{t('logging.maskingTitle')}</CardTitle>
                 <CardDescription>{t('logging.maskingDesc')}</CardDescription>
@@ -252,7 +350,7 @@ export function LoggingPolicyPage() {
           <CardContent className="space-y-4">
             <div className="grid gap-2 sm:grid-cols-2">
               {PRESET_KEYS.map((pk) => (
-                <div key={pk} className="flex items-center justify-between border rounded-md p-2.5 text-sm">
+                <div key={pk} className="flex items-center justify-between gap-2 border rounded-md p-2.5 text-sm">
                   <Label className="text-xs font-medium">{t(`logging.preset_${pk}`)}</Label>
                   <Switch
                     checked={settings.masking_presets[pk]}
@@ -276,26 +374,26 @@ export function LoggingPolicyPage() {
                 </Button>
               </div>
               {(settings.masking_custom_rules || []).map((rule, idx) => (
-                <div key={rule.id || idx} className="grid grid-cols-12 gap-2 items-center border rounded p-2">
+                <div key={rule.id || idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center border rounded p-2">
                   <Input
-                    className="col-span-3 text-xs"
+                    className="sm:col-span-3 text-xs"
                     placeholder={t('common.name')}
                     value={rule.name}
                     onChange={(e) => updateCustomRule(idx, { name: e.target.value })}
                   />
                   <Input
-                    className="col-span-4 font-mono text-xs"
+                    className="sm:col-span-4 font-mono text-xs"
                     placeholder="CORP-[0-9]{6}"
                     value={rule.pattern}
                     onChange={(e) => updateCustomRule(idx, { pattern: e.target.value })}
                   />
                   <Input
-                    className="col-span-3 font-mono text-xs"
+                    className="sm:col-span-3 font-mono text-xs"
                     placeholder="[REDACTED]"
                     value={rule.replacement}
                     onChange={(e) => updateCustomRule(idx, { replacement: e.target.value })}
                   />
-                  <div className="col-span-2 flex items-center justify-end gap-1.5">
+                  <div className="sm:col-span-2 flex items-center justify-end gap-1.5">
                     <Switch
                       checked={rule.enabled}
                       onCheckedChange={(v) => updateCustomRule(idx, { enabled: v })}
@@ -337,8 +435,72 @@ export function LoggingPolicyPage() {
           </CardContent>
         </Card>
 
-        <Button type="submit">{t('common.save')}</Button>
+        <div className="flex justify-end">
+          <Button type="submit">{t('common.save')}</Button>
+        </div>
       </form>
+
+      <Dialog open={confirmRetentionOpen} onOpenChange={setConfirmRetentionOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 text-amber-500" />
+              {t('logging.retentionConfirmTitle')}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <p className="text-muted-foreground">{t('logging.retentionConfirmDesc')}</p>
+
+            <div className="rounded-md border bg-muted/40 p-3 space-y-1.5 text-xs">
+              <div>
+                {t('logging.retentionPeriod')}:{' '}
+                <strong className="text-foreground">
+                  {effectiveRetentionDays > 0
+                    ? t('logging.daysCount', { days: effectiveRetentionDays })
+                    : t('common.unlimited')}
+                </strong>
+              </div>
+              <div>
+                {t('logging.confirmTargetBodies')}:{' '}
+                <strong className="text-foreground">{preview?.expired_bodies ?? 0}</strong>
+              </div>
+              <div>
+                {t('logging.confirmTargetStates')}:{' '}
+                <strong className="text-foreground">{preview?.expired_states ?? 0}</strong>
+              </div>
+            </div>
+
+            {retentionUnsaved && (
+              <Alert variant="warning">{t('logging.retentionConfirmUnsavedWarning')}</Alert>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setConfirmRetentionOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              {retentionUnsaved ? (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={runningRetention}
+                  onClick={() => handleConfirmRunRetention(true)}
+                >
+                  {runningRetention ? t('common.loading') : t('logging.saveAndRunRetention')}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={runningRetention}
+                  onClick={() => handleConfirmRunRetention(false)}
+                >
+                  {runningRetention ? t('common.loading') : t('logging.confirmRunRetention')}
+                </Button>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

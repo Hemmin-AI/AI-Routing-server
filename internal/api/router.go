@@ -165,6 +165,7 @@ func mountAdminRoutes(r chi.Router, d RouterDeps) {
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Put("/settings", d.Admin.UpdateSettings)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/settings/refresh-rate", d.Admin.RefreshExchangeRate)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/masking/test", d.Admin.TestMasking)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Get("/logs/retention-preview", d.Admin.RetentionPreview)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/logs/run-retention", d.Admin.RunRetention)
 
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Get("/legal-templates", d.Admin.LegalTemplates)

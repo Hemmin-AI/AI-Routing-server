@@ -202,6 +202,27 @@ export function AuthPage() {
           </CardContent>
         </Card>
 
+        <Card className="bg-muted/20">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">{t('auth.startGuideTitle')}</CardTitle>
+            <CardDescription className="text-xs">{t('auth.startGuideDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2 text-xs text-muted-foreground">
+            <div className="flex items-start gap-2">
+              <span className="font-semibold text-foreground shrink-0">1.</span>
+              <span>{t('auth.startGuideStep1')}</span>
+            </div>
+            <div className="flex items-start gap-2">
+              <span className="font-semibold text-foreground shrink-0">2.</span>
+              <span>{t('auth.startGuideStep2')}</span>
+            </div>
+            <div className="flex items-start gap-2">
+              <span className="font-semibold text-foreground shrink-0">3.</span>
+              <span>{t('auth.startGuideStep3')}</span>
+            </div>
+          </CardContent>
+        </Card>
+
         {legalEnabled && (
           <div className="text-center">
             <button

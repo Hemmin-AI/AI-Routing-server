@@ -24,11 +24,18 @@ export function SystemSettingsPage() {
   const { t } = useTranslation();
   const { refreshProfile } = useAuth();
   const [settings, setSettings] = useState<SystemSettings | null>(null);
+  const [cidrsText, setCidrsText] = useState('');
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    api.adminSettings().then(setSettings).catch(() => {});
+    api
+      .adminSettings()
+      .then((cfg) => {
+        setSettings(cfg);
+        setCidrsText((cfg.admin_allowed_cidrs || []).join('\n'));
+      })
+      .catch(() => {});
   }, []);
 
   if (!settings) {
@@ -40,6 +47,10 @@ export function SystemSettingsPage() {
     setError('');
     setSaved(false);
     try {
+      const parsedCIDRs = cidrsText
+        .split(/[\n,;\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const updated = await api.updateAdminSettings({
         self_signup_enabled: settings.self_signup_enabled,
         display_currency: settings.display_currency,
@@ -47,8 +58,12 @@ export function SystemSettingsPage() {
         fixed_exchange_rate: settings.fixed_exchange_rate,
         timezone: settings.timezone,
         anthropic_1m_beta_header: settings.anthropic_1m_beta_header,
+        admin_network_mode: settings.admin_network_mode,
+        admin_separate_addr: settings.admin_separate_addr,
+        admin_allowed_cidrs: parsedCIDRs,
       });
       setSettings(updated);
+      setCidrsText((updated.admin_allowed_cidrs || []).join('\n'));
       setSaved(true);
       await refreshProfile();
     } catch (err) {
@@ -225,6 +240,57 @@ export function SystemSettingsPage() {
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">{t('settings.anthropicBetaHelp')}</p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('settings.sectionNetworkTitle')}</CardTitle>
+            <CardDescription>{t('settings.sectionNetworkDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>{t('settings.networkModeLabel')}</Label>
+              <Select
+                value={settings.admin_network_mode}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    admin_network_mode: e.target.value as 'same_port' | 'internal_only' | 'separate_port',
+                  })
+                }
+              >
+                <option value="same_port">{t('settings.networkModeSamePort')}</option>
+                <option value="internal_only">{t('settings.networkModeInternalOnly')}</option>
+                <option value="separate_port">{t('settings.networkModeSeparatePort')}</option>
+              </Select>
+            </div>
+
+            {settings.admin_network_mode === 'internal_only' && (
+              <div className="space-y-2">
+                <Label>{t('settings.networkCIDRsLabel')}</Label>
+                <textarea
+                  className="w-full min-h-[96px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
+                  value={cidrsText}
+                  onChange={(e) => setCidrsText(e.target.value)}
+                  placeholder={'127.0.0.1/32\n::1/128\n10.0.0.0/8\n192.168.0.0/16'}
+                />
+                <Alert variant="warning">{t('settings.networkInternalWarning')}</Alert>
+              </div>
+            )}
+
+            {settings.admin_network_mode === 'separate_port' && (
+              <div className="space-y-2">
+                <Label>{t('settings.networkSeparateAddrLabel')}</Label>
+                <Input
+                  className="font-mono text-xs"
+                  value={settings.admin_separate_addr}
+                  onChange={(e) => setSettings({ ...settings, admin_separate_addr: e.target.value })}
+                  placeholder="127.0.0.1:9090"
+                />
+                <p className="text-xs text-muted-foreground">{t('settings.networkSeparateAddrHelp')}</p>
+              </div>
+            )}
           </CardContent>
         </Card>
 

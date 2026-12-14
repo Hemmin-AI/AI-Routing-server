@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, Trash2 } from 'lucide-react';
+import { Eye, KeyRound, Trash2 } from 'lucide-react';
 import {
   api,
   APIError,
@@ -11,7 +11,7 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { formatCost } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -28,7 +28,9 @@ export function UsageLogsPage() {
   const [total, setTotal] = useState(0);
   const [keyFilter, setKeyFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
+  const [protocolFilter, setProtocolFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [byokFilter, setByokFilter] = useState('');
   const [error, setError] = useState('');
 
   const [bodyOpen, setBodyOpen] = useState(false);
@@ -45,7 +47,9 @@ export function UsageLogsPage() {
     const params = new URLSearchParams({ limit: '50', offset: '0' });
     if (keyFilter) params.set('api_key_id', keyFilter);
     if (modelFilter.trim()) params.set('model', modelFilter.trim());
+    if (protocolFilter) params.set('ingress_protocol', protocolFilter);
     if (statusFilter) params.set('status', statusFilter);
+    if (byokFilter) params.set('is_byok', byokFilter);
 
     try {
       const res = await api.myLogs(params);
@@ -54,7 +58,7 @@ export function UsageLogsPage() {
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Failed to load logs');
     }
-  }, [keyFilter, modelFilter, statusFilter]);
+  }, [keyFilter, modelFilter, protocolFilter, statusFilter, byokFilter]);
 
   useEffect(() => {
     loadLogs();
@@ -94,6 +98,43 @@ export function UsageLogsPage() {
 
       {error && <Alert variant="destructive">{error}</Alert>}
 
+      {keys.length > 0 && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-sm flex items-center gap-1.5">
+              <KeyRound className="h-4 w-4" />
+              {t('logs.keyDrilldownTitle')}
+            </CardTitle>
+            <CardDescription className="text-xs">{t('logs.keyDrilldownDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant={keyFilter === '' ? 'default' : 'outline'}
+              onClick={() => setKeyFilter('')}
+            >
+              {t('common.all')}
+            </Button>
+            {keys.map((k) => (
+              <Button
+                key={k.id}
+                size="sm"
+                variant={keyFilter === k.id ? 'default' : 'outline'}
+                onClick={() => setKeyFilter(k.id)}
+              >
+                <span>{k.name}</span>
+                <span className="font-mono text-[11px] opacity-75">({k.key_prefix}…)</span>
+                {k.status === 'revoked' && (
+                  <Badge variant="secondary" className="ml-1 text-[10px]">
+                    {t('common.revoked')}
+                  </Badge>
+                )}
+              </Button>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -101,25 +142,38 @@ export function UsageLogsPage() {
               {t('logs.requestLogsTab')} ({total})
             </CardTitle>
             <div className="flex flex-wrap items-center gap-2">
-              <Select className="w-48" value={keyFilter} onChange={(e) => setKeyFilter(e.target.value)}>
+              <Select className="w-44" value={keyFilter} onChange={(e) => setKeyFilter(e.target.value)}>
                 <option value="">{t('common.all')} ({t('logs.filterKey')})</option>
                 {keys.map((k) => (
                   <option key={k.id} value={k.id}>
-                    {k.name} ({k.key_prefix}…)
+                    {k.name} ({k.key_prefix}…){k.status === 'revoked' ? ` [${t('common.revoked')}]` : ''}
                   </option>
                 ))}
               </Select>
               <Input
-                className="w-44"
+                className="w-40"
                 placeholder={t('logs.filterModel')}
                 value={modelFilter}
                 onChange={(e) => setModelFilter(e.target.value)}
               />
-              <Select className="w-36" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <Select className="w-40" value={protocolFilter} onChange={(e) => setProtocolFilter(e.target.value)}>
+                <option value="">{t('common.all')} ({t('logs.protocol')})</option>
+                <option value="openai_chat">openai_chat</option>
+                <option value="openai_responses">openai_responses</option>
+                <option value="anthropic_messages">anthropic_messages</option>
+                <option value="gemini_native">gemini_native</option>
+                <option value="openai_embeddings">openai_embeddings</option>
+              </Select>
+              <Select className="w-32" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
                 <option value="">{t('common.all')}</option>
                 <option value="success">success</option>
                 <option value="error">error</option>
                 <option value="aborted">aborted</option>
+              </Select>
+              <Select className="w-32" value={byokFilter} onChange={(e) => setByokFilter(e.target.value)}>
+                <option value="">{t('common.all')} (BYOK)</option>
+                <option value="false">{t('logs.sharedOnly')}</option>
+                <option value="true">BYOK</option>
               </Select>
               <Button variant="outline" size="sm" onClick={loadLogs}>
                 {t('common.refresh')}
@@ -157,6 +211,11 @@ export function UsageLogsPage() {
                           1M
                         </Badge>
                       )}
+                      {l.is_byok && (
+                        <Badge variant="secondary" className="ml-1.5">
+                          BYOK
+                        </Badge>
+                      )}
                     </TableCell>
                     <TableCell className="text-xs">{l.ingress_protocol}</TableCell>
                     <TableCell className="text-xs">
@@ -166,7 +225,9 @@ export function UsageLogsPage() {
                       </span>
                     </TableCell>
                     <TableCell className="text-xs font-medium">
-                      {l.usage_status === 'unknown' ? (
+                      {l.is_byok ? (
+                        <Badge variant="outline">BYOK</Badge>
+                      ) : l.usage_status === 'unknown' ? (
                         <Badge variant="warning">{t('logs.unknown')}</Badge>
                       ) : (
                         formatCost(l.cost_nano_usd, display)

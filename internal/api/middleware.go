@@ -5,10 +5,15 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
 	"github.com/google/uuid"
 )
 
@@ -37,10 +42,20 @@ func SessionFromContext(ctx context.Context) (domain.Session, bool) {
 type Middleware struct {
 	authSvc       *auth.Service
 	secureCookies bool
+	settings      *repository.SettingsRepo
+	rateLimiter   storage.RateLimiter
+	adminNetMgr   *AdminNetworkManager
 }
 
 func NewMiddleware(authSvc *auth.Service, secureCookies bool) *Middleware {
 	return &Middleware{authSvc: authSvc, secureCookies: secureCookies}
+}
+
+func (m *Middleware) WithPhase3(settings *repository.SettingsRepo, rateLimiter storage.RateLimiter, adminNetMgr *AdminNetworkManager) *Middleware {
+	m.settings = settings
+	m.rateLimiter = rateLimiter
+	m.adminNetMgr = adminNetMgr
+	return m
 }
 
 // RequireSession validates the browser session cookie (never API keys)
@@ -89,6 +104,90 @@ func (m *Middleware) RequireCSRF(next http.Handler) http.Handler {
 	})
 }
 
+// RequireTOTPCompliance blocks protected web API routes when the administrator requires 2FA
+// for the user's role and the user has not yet enrolled TOTP, while allowing /me/profile and /me/2fa/*.
+func (m *Middleware) RequireTOTPCompliance(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if m.settings == nil || m.authSvc == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		p := r.URL.Path
+		if p == "/me/profile" || strings.HasPrefix(p, "/me/2fa/") || p == "/me/legal/consent" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		user, ok := UserFromContext(r.Context())
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		cfg, err := m.settings.GetTyped(r.Context())
+		if err != nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		st := m.authSvc.ComputeTOTPStatus(cfg, user)
+		if st.EnrollmentRequired {
+			writeJSONError(w, http.StatusForbidden, "totp_enrollment_required", "Two-factor authentication enrollment is required before continuing")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// EnforceAdminNetwork applies web-managed admin port separation and allowed CIDR filtering.
+func (m *Middleware) EnforceAdminNetwork(isMainListener bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if m.settings == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			cfg, err := m.settings.GetTyped(r.Context())
+			if err != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if isMainListener && cfg.AdminNetworkMode == domain.AdminNetworkSeparatePort && m.adminNetMgr != nil && m.adminNetMgr.IsSeparateActive() {
+				writeJSONError(w, http.StatusNotFound, "not_found", "Admin endpoints are served on the dedicated admin listener")
+				return
+			}
+			if cfg.AdminNetworkMode == domain.AdminNetworkInternalOnly {
+				clientIP := ExtractClientIP(r)
+				if !ipMatchesCIDRs(clientIP, cfg.AdminAllowedCIDRs) {
+					writeJSONError(w, http.StatusForbidden, "admin_network_restricted", "Admin access is restricted to allowed internal networks")
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RateLimitByIP throttles sensitive auth/query endpoints per remote IP address.
+func (m *Middleware) RateLimitByIP(bucket string, limit int, window time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if m.rateLimiter == nil || limit <= 0 {
+				next.ServeHTTP(w, r)
+				return
+			}
+			ip := ExtractClientIP(r)
+			ipKey := "unknown"
+			if ip != nil {
+				ipKey = ip.String()
+			}
+			allowed, err := m.rateLimiter.Allow(r.Context(), fmt.Sprintf("rl:%s:%s", bucket, ipKey), limit, window)
+			if err == nil && !allowed {
+				writeJSONError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Too many requests; please wait and try again")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func (m *Middleware) RequirePermission(perm string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +201,26 @@ func (m *Middleware) RequirePermission(perm string) func(http.Handler) http.Hand
 				return
 			}
 			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func (m *Middleware) RequireAnyPermission(perms ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			user, ok := UserFromContext(r.Context())
+			if !ok || user.PolicyGroup == nil {
+				writeJSONError(w, http.StatusUnauthorized, "unauthorized", "Session required")
+				return
+			}
+			for _, perm := range perms {
+				if domain.HasPermission(user.PolicyGroup.Permissions, perm) {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			writeJSONError(w, http.StatusForbidden, "forbidden", "Missing required permission")
+			return
 		})
 	}
 }
@@ -140,12 +259,24 @@ func mapDomainError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, domain.ErrNotFound):
 		writeJSONError(w, http.StatusNotFound, "not_found", "Resource not found")
+	case errors.Is(err, domain.ErrTOTPRequired):
+		writeJSONError(w, http.StatusUnauthorized, "totp_required", err.Error())
+	case errors.Is(err, domain.ErrTOTPEnrollmentRequired):
+		writeJSONError(w, http.StatusForbidden, "totp_enrollment_required", err.Error())
 	case errors.Is(err, domain.ErrUnauthorized):
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+	case errors.Is(err, domain.ErrDomainNotAllowed):
+		writeJSONError(w, http.StatusForbidden, "domain_not_allowed", err.Error())
+	case errors.Is(err, domain.ErrBYOKDisabled):
+		writeJSONError(w, http.StatusForbidden, "byok_disabled", err.Error())
 	case errors.Is(err, domain.ErrForbidden), errors.Is(err, domain.ErrPrivilegeEscalation):
 		writeJSONError(w, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, domain.ErrSignupDisabled):
 		writeJSONError(w, http.StatusForbidden, "signup_disabled", err.Error())
+	case errors.Is(err, domain.ErrInviteInvalid):
+		writeJSONError(w, http.StatusBadRequest, "invite_invalid", err.Error())
+	case errors.Is(err, domain.ErrEmailVerificationRequired):
+		writeJSONError(w, http.StatusBadRequest, "email_verification_required", err.Error())
 	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrLastAdminProtected), errors.Is(err, domain.ErrSystemGroupProtected):
 		writeJSONError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, domain.ErrValidation):

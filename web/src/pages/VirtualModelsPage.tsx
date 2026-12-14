@@ -137,7 +137,7 @@ export function VirtualModelsPage() {
                   <TableCell className="text-xs">
                     {(vm.targets || []).map((tg, idx) => (
                       <div key={idx}>
-                        #{tg.priority}: {tg.provider_name} / {tg.upstream_model_code}
+                        #{tg.priority} (w:{tg.weight}): {tg.provider_name} / {tg.upstream_model_code}
                       </div>
                     ))}
                   </TableCell>
@@ -211,10 +211,11 @@ export function VirtualModelsPage() {
                   + {t('models.addTarget')}
                 </Button>
               </div>
+              <p className="text-xs text-muted-foreground">{t('models.fallbackHelp')}</p>
               {targets.map((tg, idx) => (
-                <div key={idx} className="flex items-center gap-2">
+                <div key={idx} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                   <Select
-                    className="flex-1"
+                    className="flex-1 min-w-[160px]"
                     value={tg.upstream_model_id}
                     onChange={(e) => {
                       const next = [...targets];
@@ -231,10 +232,23 @@ export function VirtualModelsPage() {
                   <Input
                     type="number"
                     className="w-20"
+                    title="Priority (100=1st, 200=Fallback)"
                     value={tg.priority}
                     onChange={(e) => {
                       const next = [...targets];
                       next[idx] = { ...next[idx], priority: Number(e.target.value) || 100 };
+                      setTargets(next);
+                    }}
+                  />
+                  <Input
+                    type="number"
+                    className="w-20"
+                    title="Weight"
+                    min="1"
+                    value={tg.weight}
+                    onChange={(e) => {
+                      const next = [...targets];
+                      next[idx] = { ...next[idx], weight: Math.max(1, Number(e.target.value) || 100) };
                       setTargets(next);
                     }}
                   />

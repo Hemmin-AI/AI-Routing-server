@@ -5,6 +5,7 @@ import {
   type AuthStatusResponse,
   type EffectiveLoggingPolicy,
   type LegalConsentStatus,
+  type TOTPStatus,
   type User,
 } from '@/lib/api';
 import type { DisplaySettings } from '@/lib/currency';
@@ -16,6 +17,8 @@ interface AuthContextValue {
   display?: DisplaySettings;
   effectiveLogging?: EffectiveLoggingPolicy;
   legalConsent?: LegalConsentStatus;
+  totpStatus?: TOTPStatus;
+  byokEnabled: boolean;
   refreshProfile: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   hasPermission: (perm: string) => boolean;
@@ -34,6 +37,10 @@ const ADMIN_PERMS = [
   'admin.billing',
   'admin.logs.metadata',
   'admin.logs.body',
+  'admin.logs.scoped.metadata',
+  'admin.logs.scoped.body',
+  'admin.logs.delete',
+  'admin.logs.export',
 ];
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -43,6 +50,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [display, setDisplay] = useState<DisplaySettings | undefined>(undefined);
   const [effectiveLogging, setEffectiveLogging] = useState<EffectiveLoggingPolicy | undefined>(undefined);
   const [legalConsent, setLegalConsent] = useState<LegalConsentStatus | undefined>(undefined);
+  const [totpStatus, setTotpStatus] = useState<TOTPStatus | undefined>(undefined);
+  const [byokEnabled, setByokEnabled] = useState(false);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -61,11 +70,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setDisplay(p.display);
       setEffectiveLogging(p.effective_logging);
       setLegalConsent(p.legal_consent);
+      setTotpStatus(p.totp_status);
+      setByokEnabled(Boolean(p.byok_enabled));
     } catch {
       setUser(null);
       setCSRFToken('');
       setEffectiveLogging(undefined);
       setLegalConsent(undefined);
+      setTotpStatus(undefined);
+      setByokEnabled(false);
     }
   }, []);
 
@@ -98,6 +111,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setUser(null);
       setCSRFToken('');
+      setTotpStatus(undefined);
+      setByokEnabled(false);
       await refreshStatus();
     }
   }, [refreshStatus]);
@@ -111,6 +126,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         display,
         effectiveLogging,
         legalConsent,
+        totpStatus,
+        byokEnabled,
         refreshProfile,
         refreshStatus,
         hasPermission,

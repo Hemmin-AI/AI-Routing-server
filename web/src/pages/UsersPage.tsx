@@ -1,15 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Coins, KeyRound } from 'lucide-react';
-import { api, APIError, type APIKey, type BalanceLedgerEntry, type PolicyGroup, type User } from '@/lib/api';
+import { Check, Coins, Copy, KeyRound, Plus, ShieldOff, Ticket, Trash2, Users } from 'lucide-react';
+import {
+  api,
+  APIError,
+  type APIKey,
+  type BalanceLedgerEntry,
+  type InviteLink,
+  type PolicyGroup,
+  type User,
+} from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost, usdToNanoUSD } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -18,9 +27,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 export function UsersPage() {
   const { t } = useTranslation();
   const { display } = useAuth();
+  const [tab, setTab] = useState<'users' | 'invites'>('users');
   const [users, setUsers] = useState<User[]>([]);
   const [groups, setGroups] = useState<PolicyGroup[]>([]);
+  const [invites, setInvites] = useState<InviteLink[]>([]);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   const [topupUser, setTopupUser] = useState<User | null>(null);
   const [deltaTokens, setDeltaTokens] = useState('0');
@@ -31,11 +43,30 @@ export function UsersPage() {
   const [keysUser, setKeysUser] = useState<User | null>(null);
   const [userKeys, setUserKeys] = useState<APIKey[]>([]);
 
+  // Invite creation modal
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [invGroupID, setInvGroupID] = useState('');
+  const [invTokens, setInvTokens] = useState('0');
+  const [invUSD, setInvUSD] = useState('0');
+  const [invEmail, setInvEmail] = useState('');
+  const [invMemo, setInvMemo] = useState('');
+  const [invMaxUses, setInvMaxUses] = useState('1');
+  const [invExpireHours, setInvExpireHours] = useState('168');
+  const [invSendEmail, setInvSendEmail] = useState(false);
+  const [copiedCode, setCopiedCode] = useState('');
+
   const load = useCallback(async () => {
     try {
-      const [uRes, gRes] = await Promise.all([api.adminUsers(), api.adminPolicyGroups()]);
+      const [uRes, gRes, iRes] = await Promise.all([
+        api.adminUsers(),
+        api.adminPolicyGroups(),
+        api.adminInvites().catch(() => ({ invites: [] })),
+      ]);
       setUsers(uRes.users);
       setGroups(gRes.policy_groups);
+      setInvites(iRes.invites);
+      const def = gRes.policy_groups.find((g) => g.is_default_group) || gRes.policy_groups[0];
+      if (def) setInvGroupID((prev) => prev || def.id);
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Failed to load users');
     }
@@ -62,6 +93,18 @@ export function UsersPage() {
       await load();
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Update failed');
+    }
+  };
+
+  const handleReset2FA = async (u: User) => {
+    setError('');
+    setNotice('');
+    try {
+      await api.resetUser2FA(u.id);
+      setNotice(t('users.reset2faDone', { email: u.email }));
+      await load();
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Reset 2FA failed');
     }
   };
 
@@ -101,73 +144,228 @@ export function UsersPage() {
     setUserKeys(res.keys);
   };
 
+  const handleCreateInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.createInvite({
+        policy_group_id: invGroupID,
+        initial_topup_tokens: Math.max(0, Math.round(Number(invTokens) || 0)),
+        initial_topup_nano_usd: Math.max(0, usdToNanoUSD(Number(invUSD) || 0)),
+        invited_email: invEmail.trim(),
+        memo: invMemo.trim(),
+        max_uses: Math.max(0, Math.round(Number(invMaxUses) || 0)),
+        expires_in_hours: Math.max(0, Math.round(Number(invExpireHours) || 0)),
+        send_email: invSendEmail,
+      });
+      setInviteOpen(false);
+      setInvEmail('');
+      setInvMemo('');
+      setInvTokens('0');
+      setInvUSD('0');
+      setInvSendEmail(false);
+      if (res.email_error) {
+        setNotice(t('invites.createdWithEmailWarn', { error: res.email_error }));
+      } else if (res.email_sent) {
+        setNotice(t('invites.createdEmailSent'));
+      } else {
+        setNotice(t('invites.createdNotice'));
+      }
+      await load();
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Failed to create invite');
+    }
+  };
+
+  const copyInviteURL = async (code: string) => {
+    const url = `${window.location.origin}/?invite=${encodeURIComponent(code)}`;
+    await navigator.clipboard.writeText(url);
+    setCopiedCode(code);
+    setTimeout(() => setCopiedCode(''), 2000);
+  };
+
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold">{t('users.title')}</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold">{t('users.title')}</h1>
+        <div className="flex gap-2">
+          <Button variant={tab === 'users' ? 'default' : 'outline'} size="sm" onClick={() => setTab('users')}>
+            <Users className="h-4 w-4" />
+            {t('users.accountsTab')}
+          </Button>
+          <Button variant={tab === 'invites' ? 'default' : 'outline'} size="sm" onClick={() => setTab('invites')}>
+            <Ticket className="h-4 w-4" />
+            {t('invites.tabTitle')} ({invites.length})
+          </Button>
+        </div>
+      </div>
 
       {error && <Alert variant="destructive">{error}</Alert>}
+      {notice && <Alert variant="success">{notice}</Alert>}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('users.title')}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('common.email')}</TableHead>
-                <TableHead>{t('users.group')}</TableHead>
-                <TableHead>{t('dashboard.topupBalance')}</TableHead>
-                <TableHead>{t('users.accountState')}</TableHead>
-                <TableHead>{t('common.actions')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {users.map((u) => (
-                <TableRow key={u.id}>
-                  <TableCell>
-                    <div className="font-medium">{u.display_name}</div>
-                    <div className="text-xs text-muted-foreground">{u.email}</div>
-                  </TableCell>
-                  <TableCell>
-                    <Select
-                      className="w-44"
-                      value={u.policy_group_id}
-                      onChange={(e) => changeGroup(u, e.target.value)}
-                    >
-                      {groups.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {g.name}
-                        </option>
-                      ))}
-                    </Select>
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    <div>{formatCost(u.topup_nano_usd || 0, display)}</div>
-                    <div className="text-muted-foreground">{formatTokens(u.topup_tokens)} tok</div>
-                  </TableCell>
-                  <TableCell>
-                    <Button variant="ghost" size="sm" onClick={() => toggleActive(u)}>
-                      <Badge variant={u.is_active ? 'success' : 'destructive'}>
-                        {u.is_active ? t('common.active') : t('common.disabled')}
-                      </Badge>
-                    </Button>
-                  </TableCell>
-                  <TableCell className="flex gap-1.5">
-                    <Button variant="outline" size="sm" onClick={() => openTopup(u)}>
-                      <Coins className="h-3.5 w-3.5" />
-                      {t('users.topup')}
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => openKeys(u)}>
-                      <KeyRound className="h-3.5 w-3.5" />
-                    </Button>
-                  </TableCell>
+      {tab === 'users' ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('users.accountsTab')}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('common.email')}</TableHead>
+                  <TableHead>{t('users.group')}</TableHead>
+                  <TableHead>{t('dashboard.topupBalance')}</TableHead>
+                  <TableHead>2FA / SSO</TableHead>
+                  <TableHead>{t('users.accountState')}</TableHead>
+                  <TableHead>{t('common.actions')}</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+              </TableHeader>
+              <TableBody>
+                {users.map((u) => (
+                  <TableRow key={u.id}>
+                    <TableCell>
+                      <div className="font-medium">{u.display_name}</div>
+                      <div className="text-xs text-muted-foreground">{u.email}</div>
+                    </TableCell>
+                    <TableCell>
+                      <Select
+                        className="w-44"
+                        value={u.policy_group_id}
+                        onChange={(e) => changeGroup(u, e.target.value)}
+                      >
+                        {groups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <div>{formatCost(u.topup_nano_usd || 0, display)}</div>
+                      <div className="text-muted-foreground">{formatTokens(u.topup_tokens)} tok</div>
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {u.totp_enabled ? (
+                          <Badge variant="success">2FA</Badge>
+                        ) : (
+                          <Badge variant="outline">No 2FA</Badge>
+                        )}
+                        {u.external_idp && <Badge variant="secondary">{u.external_idp.toUpperCase()}</Badge>}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Button variant="ghost" size="sm" onClick={() => toggleActive(u)}>
+                        <Badge variant={u.is_active ? 'success' : 'destructive'}>
+                          {u.is_active ? t('common.active') : t('common.disabled')}
+                        </Badge>
+                      </Button>
+                    </TableCell>
+                    <TableCell className="flex flex-wrap gap-1.5">
+                      <Button variant="outline" size="sm" onClick={() => openTopup(u)}>
+                        <Coins className="h-3.5 w-3.5" />
+                        {t('users.topup')}
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={() => openKeys(u)} title={t('users.keys')}>
+                        <KeyRound className="h-3.5 w-3.5" />
+                      </Button>
+                      {u.totp_enabled && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleReset2FA(u)}
+                          title={t('users.reset2fa')}
+                        >
+                          <ShieldOff className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      ) : (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+            <div>
+              <CardTitle>{t('invites.title')}</CardTitle>
+              <CardDescription>{t('invites.desc')}</CardDescription>
+            </div>
+            <Button onClick={() => setInviteOpen(true)}>
+              <Plus className="h-4 w-4" />
+              {t('invites.create')}
+            </Button>
+          </CardHeader>
+          <CardContent>
+            {invites.length === 0 ? (
+              <div className="text-sm text-muted-foreground">{t('invites.empty')}</div>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('invites.codeCol')}</TableHead>
+                    <TableHead>{t('users.group')}</TableHead>
+                    <TableHead>{t('invites.initialCreditCol')}</TableHead>
+                    <TableHead>{t('invites.usageCol')}</TableHead>
+                    <TableHead>{t('invites.expiresCol')}</TableHead>
+                    <TableHead>{t('common.actions')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {invites.map((inv) => {
+                    const revoked = Boolean(inv.revoked_at);
+                    const exhausted = inv.max_uses > 0 && inv.used_count >= inv.max_uses;
+                    return (
+                      <TableRow key={inv.id}>
+                        <TableCell className="text-xs">
+                          <div className="font-mono font-medium">{inv.code}</div>
+                          {inv.invited_email && <div className="text-muted-foreground">{inv.invited_email}</div>}
+                          {inv.memo && <div className="text-muted-foreground">{inv.memo}</div>}
+                        </TableCell>
+                        <TableCell className="text-xs">{inv.policy_group_name || '-'}</TableCell>
+                        <TableCell className="text-xs">
+                          {formatTokens(inv.initial_topup_tokens)} tok · {formatCost(inv.initial_topup_nano_usd, display)}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {inv.used_count} / {inv.max_uses === 0 ? t('common.unlimited') : inv.max_uses}
+                          {revoked && <Badge variant="destructive" className="ml-1.5">{t('common.revoked')}</Badge>}
+                          {!revoked && exhausted && <Badge variant="secondary" className="ml-1.5">{t('invites.usedUp')}</Badge>}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {inv.expires_at ? formatDateTime(inv.expires_at) : t('common.unlimited')}
+                        </TableCell>
+                        <TableCell className="flex gap-1.5">
+                          {!revoked && !exhausted && (
+                            <Button variant="outline" size="sm" onClick={() => copyInviteURL(inv.code)}>
+                              {copiedCode === inv.code ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                              {copiedCode === inv.code ? t('common.copied') : t('invites.copyLink')}
+                            </Button>
+                          )}
+                          {!revoked && (
+                            <Button
+                              variant="destructive"
+                              size="sm"
+                              onClick={async () => {
+                                await api.revokeInvite(inv.id);
+                                await load();
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <Dialog open={Boolean(topupUser)} onOpenChange={(o) => !o && setTopupUser(null)}>
         <DialogContent>
@@ -252,6 +450,71 @@ export function UsersPage() {
               </div>
             ))}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('invites.create')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleCreateInvite} className="space-y-3">
+            <div>
+              <Label>{t('invites.preassignGroup')}</Label>
+              <Select value={invGroupID} onChange={(e) => setInvGroupID(e.target.value)}>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.slug})
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>{t('invites.initialTokens')}</Label>
+                <Input type="number" min="0" value={invTokens} onChange={(e) => setInvTokens(e.target.value)} />
+              </div>
+              <div>
+                <Label>{t('invites.initialUSD')}</Label>
+                <Input type="number" min="0" step="0.01" value={invUSD} onChange={(e) => setInvUSD(e.target.value)} />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>{t('invites.maxUses')}</Label>
+                <Input type="number" min="0" value={invMaxUses} onChange={(e) => setInvMaxUses(e.target.value)} />
+              </div>
+              <div>
+                <Label>{t('invites.expireHours')}</Label>
+                <Input type="number" min="0" value={invExpireHours} onChange={(e) => setInvExpireHours(e.target.value)} />
+              </div>
+            </div>
+            <div>
+              <Label>{t('invites.targetEmail')}</Label>
+              <Input
+                type="email"
+                value={invEmail}
+                onChange={(e) => setInvEmail(e.target.value)}
+                placeholder="employee@company.com"
+              />
+            </div>
+            <div>
+              <Label>{t('common.memo')}</Label>
+              <Input value={invMemo} onChange={(e) => setInvMemo(e.target.value)} placeholder="New hire onboarding" />
+            </div>
+            {invEmail.trim() && (
+              <div className="flex items-center gap-2">
+                <Switch checked={invSendEmail} onCheckedChange={setInvSendEmail} />
+                <Label className="text-xs">{t('invites.sendViaSMTP')}</Label>
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setInviteOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit">{t('common.create')}</Button>
+            </div>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

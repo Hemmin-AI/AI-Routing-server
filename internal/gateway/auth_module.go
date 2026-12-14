@@ -45,6 +45,11 @@ func (c customHeaderAuth) Apply(_ context.Context, req *http.Request) error {
 
 // NewProviderAuth creates the ProviderAuth strategy for a provider instance.
 func NewProviderAuth(pi domain.ProviderInstance, creds routing.DecryptedCredentials) ProviderAuth {
+	return NewProviderAuthWithKey(pi, creds, "")
+}
+
+// NewProviderAuthWithKey creates the ProviderAuth strategy using an optional rotated key from a key pool.
+func NewProviderAuthWithKey(pi domain.ProviderInstance, creds routing.DecryptedCredentials, overrideAPIKey string) ProviderAuth {
 	switch pi.AuthType {
 	case domain.AuthTypeNone:
 		return noAuth{}
@@ -60,19 +65,25 @@ func NewProviderAuth(pi domain.ProviderInstance, creds routing.DecryptedCredenti
 		return customHeaderAuth{headers: headers}
 
 	case domain.AuthTypeAPIKey:
+		apiKey := overrideAPIKey
+		if apiKey == "" {
+			if keys := creds.EffectiveAPIKeys(); len(keys) > 0 {
+				apiKey = keys[0]
+			}
+		}
 		if creds.HeaderName != "" {
-			return apiKeyAuth{headerName: creds.HeaderName, headerValue: creds.APIKey}
+			return apiKeyAuth{headerName: creds.HeaderName, headerValue: apiKey}
 		}
 		switch pi.AdapterType {
 		case domain.ProtocolAnthropicMessages:
-			return apiKeyAuth{headerName: "x-api-key", headerValue: creds.APIKey}
+			return apiKeyAuth{headerName: "x-api-key", headerValue: apiKey}
 		case domain.ProtocolGeminiNative, domain.ProtocolGeminiEmbeddings:
-			return apiKeyAuth{headerName: "x-goog-api-key", headerValue: creds.APIKey}
+			return apiKeyAuth{headerName: "x-goog-api-key", headerValue: apiKey}
 		default:
-			if creds.APIKey == "" {
+			if apiKey == "" {
 				return noAuth{}
 			}
-			return apiKeyAuth{headerName: "Authorization", headerValue: "Bearer " + creds.APIKey}
+			return apiKeyAuth{headerName: "Authorization", headerValue: "Bearer " + apiKey}
 		}
 
 	default:

@@ -21,14 +21,23 @@ func NewLogRepo(pool *pgxpool.Pool) *LogRepo {
 }
 
 type LogFilter struct {
-	UserID   *uuid.UUID
-	APIKeyID *uuid.UUID
-	Model    string
-	Status   string
-	From     *time.Time
-	To       *time.Time
-	Limit    int
-	Offset   int
+	UserID             *uuid.UUID
+	APIKeyID           *uuid.UUID
+	PolicyGroupID      *uuid.UUID
+	ProviderInstanceID *uuid.UUID
+	IngressProtocol    string
+	Model              string
+	Status             string
+	IsBYOK             *bool
+	IncludeSoftDeleted *bool // Admin only; ListUserLogs always excludes soft-deleted.
+	OnlySuccess        bool
+	MinCostNanoUSD     *int64
+	MaxCostNanoUSD     *int64
+	From               *time.Time
+	To                 *time.Time
+	Scope              *domain.AdminLogScope
+	Limit              int
+	Offset             int
 }
 
 // UserLogDTO strictly excludes provider_instance_id, provider_name, upstream_model_id, and admin fields.
@@ -42,6 +51,7 @@ type UserLogDTO struct {
 	RequestedModel  string     `json:"requested_model"`
 	Context1M       bool       `json:"context_1m"`
 	IsStreaming     bool       `json:"is_streaming"`
+	IsBYOK          bool       `json:"is_byok"`
 	Status          string     `json:"status"`
 	HTTPStatus      int        `json:"http_status"`
 	UsageStatus     string     `json:"usage_status"`
@@ -74,10 +84,11 @@ func (r *LogRepo) InsertRequestLog(ctx context.Context, l domain.RequestLog) err
 			context_1m, is_streaming, status, http_status, error_code, usage_status,
 			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
 			total_tokens, cost_nano_usd, pricing_version, latency_ms,
-			body_logged, body_log_reason, body_object_key, body_masked, body_expires_at
+			body_logged, body_log_reason, body_object_key, body_masked, body_expires_at,
+			is_byok, byok_key_id, fallback_attempts
 		) VALUES (
 			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-			$27,$28,$29,$30,$31
+			$27,$28,$29,$30,$31,$32,$33,$34
 		)
 	`, l.ID, l.RequestID, l.UserID, l.APIKeyID, l.IngressProtocol, l.EgressProtocol,
 		l.RequestedModel, l.VirtualModelName, l.ProviderInstanceID, l.ProviderName, l.UpstreamModelID,
@@ -85,6 +96,7 @@ func (r *LogRepo) InsertRequestLog(ctx context.Context, l domain.RequestLog) err
 		l.InputTokens, l.OutputTokens, l.CacheReadTokens, l.CacheWriteTokens, l.ReasoningTokens,
 		l.TotalTokens, l.CostNanoUSD, l.PricingVersion, l.LatencyMS,
 		l.BodyLogged, l.BodyLogReason, l.BodyObjectKey, l.BodyMasked, l.BodyExpiresAt,
+		l.IsBYOK, l.BYOKKeyID, l.FallbackAttempts,
 	)
 	return mapPGError(err)
 }
@@ -104,6 +116,9 @@ func (r *LogRepo) ListUserLogs(ctx context.Context, sessionUserID uuid.UUID, f L
 	}
 
 	f.UserID = &sessionUserID
+	f.PolicyGroupID = nil
+	f.ProviderInstanceID = nil
+	f.Scope = nil
 	whereSQL, args := buildLogWhereWithSoftDelete(f, true)
 
 	var total int64
@@ -116,10 +131,11 @@ func (r *LogRepo) ListUserLogs(ctx context.Context, sessionUserID uuid.UUID, f L
 	argsWithPage := append(args, limit, offset)
 	query := fmt.Sprintf(`
 		SELECT l.id, l.request_id, l.api_key_id, COALESCE(k.name, ''), COALESCE(k.key_prefix, ''),
-		       l.ingress_protocol, l.requested_model, l.context_1m, l.is_streaming,
+		       l.ingress_protocol, l.requested_model, l.context_1m, l.is_streaming, l.is_byok,
 		       l.status, l.http_status, l.usage_status,
 		       l.input_tokens, l.output_tokens, l.reasoning_tokens, l.total_tokens, l.cost_nano_usd,
-		       l.latency_ms, l.body_logged, l.body_masked, (l.body_expired_at IS NOT NULL), l.created_at
+		       l.latency_ms, l.body_logged, l.body_masked,
+		       (l.body_expired_at IS NOT NULL OR l.body_hard_deleted_at IS NOT NULL), l.created_at
 		FROM request_logs l
 		LEFT JOIN api_keys k ON k.id = l.api_key_id
 		%s
@@ -138,7 +154,7 @@ func (r *LogRepo) ListUserLogs(ctx context.Context, sessionUserID uuid.UUID, f L
 		var d UserLogDTO
 		if err := rows.Scan(
 			&d.ID, &d.RequestID, &d.APIKeyID, &d.APIKeyName, &d.APIKeyPrefix,
-			&d.Ingress, &d.RequestedModel, &d.Context1M, &d.IsStreaming,
+			&d.Ingress, &d.RequestedModel, &d.Context1M, &d.IsStreaming, &d.IsBYOK,
 			&d.Status, &d.HTTPStatus, &d.UsageStatus,
 			&d.InputTokens, &d.OutputTokens, &d.ReasoningTokens, &d.TotalTokens, &d.CostNanoUSD,
 			&d.LatencyMS, &d.BodyLogged, &d.BodyMasked, &d.BodyExpired, &d.CreatedAt,
@@ -154,12 +170,12 @@ func (r *LogRepo) GetUserLogForBody(ctx context.Context, logID, sessionUserID uu
 	var d domain.RequestLog
 	err := r.pool.QueryRow(ctx, `
 		SELECT id, request_id, user_id, ingress_protocol, requested_model,
-		       body_logged, body_object_key, body_masked, body_expired_at
+		       body_logged, body_object_key, body_masked, body_expired_at, body_hard_deleted_at
 		FROM request_logs
 		WHERE id = $1 AND user_id = $2 AND user_deleted_at IS NULL
 	`, logID, sessionUserID).Scan(
 		&d.ID, &d.RequestID, &d.UserID, &d.IngressProtocol, &d.RequestedModel,
-		&d.BodyLogged, &d.BodyObjectKey, &d.BodyMasked, &d.BodyExpiredAt,
+		&d.BodyLogged, &d.BodyObjectKey, &d.BodyMasked, &d.BodyExpiredAt, &d.BodyHardDeletedAt,
 	)
 	return d, mapPGError(err)
 }
@@ -180,8 +196,16 @@ func (r *LogRepo) SoftDeleteUserLog(ctx context.Context, logID, sessionUserID uu
 }
 
 func (r *LogRepo) GetAdminLogByID(ctx context.Context, logID uuid.UUID) (domain.RequestLog, error) {
+	return r.GetAdminLogByIDScoped(ctx, logID, domain.AdminLogScope{AllowAll: true})
+}
+
+func (r *LogRepo) GetAdminLogByIDScoped(ctx context.Context, logID uuid.UUID, scope domain.AdminLogScope) (domain.RequestLog, error) {
 	var d domain.RequestLog
-	err := r.pool.QueryRow(ctx, `
+	if !scope.AllowAll && len(scope.AllowedGroupIDs) == 0 {
+		return d, domain.ErrNotFound
+	}
+	var err error
+	baseSQL := `
 		SELECT l.id, l.request_id, l.user_id, COALESCE(u.email, ''),
 		       l.api_key_id, COALESCE(k.name, ''), COALESCE(k.key_prefix, ''),
 		       l.ingress_protocol, l.egress_protocol, l.requested_model, l.virtual_model_name,
@@ -189,31 +213,60 @@ func (r *LogRepo) GetAdminLogByID(ctx context.Context, logID uuid.UUID) (domain.
 		       l.context_1m, l.is_streaming, l.status, l.http_status, l.error_code, l.usage_status,
 		       l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_write_tokens, l.reasoning_tokens,
 		       l.total_tokens, l.cost_nano_usd, l.pricing_version, l.latency_ms,
-		       l.body_logged, l.body_log_reason, l.body_object_key, l.body_masked, l.body_expires_at, l.body_expired_at, l.user_deleted_at,
+		       l.body_logged, l.body_log_reason, l.body_object_key, l.body_masked,
+		       l.body_expires_at, l.body_expired_at, l.body_hard_deleted_at, l.user_deleted_at,
+		       l.is_byok, l.byok_key_id, l.fallback_attempts,
 		       l.created_at
 		FROM request_logs l
 		LEFT JOIN users u ON u.id = l.user_id
 		LEFT JOIN api_keys k ON k.id = l.api_key_id
-		WHERE l.id = $1
-	`, logID).Scan(
-		&d.ID, &d.RequestID, &d.UserID, &d.UserEmail,
-		&d.APIKeyID, &d.APIKeyName, &d.APIKeyPrefix,
-		&d.IngressProtocol, &d.EgressProtocol, &d.RequestedModel, &d.VirtualModelName,
-		&d.ProviderInstanceID, &d.ProviderName, &d.UpstreamModelID,
-		&d.Context1M, &d.IsStreaming, &d.Status, &d.HTTPStatus, &d.ErrorCode, &d.UsageStatus,
-		&d.InputTokens, &d.OutputTokens, &d.CacheReadTokens, &d.CacheWriteTokens, &d.ReasoningTokens,
-		&d.TotalTokens, &d.CostNanoUSD, &d.PricingVersion, &d.LatencyMS,
-		&d.BodyLogged, &d.BodyLogReason, &d.BodyObjectKey, &d.BodyMasked, &d.BodyExpiresAt, &d.BodyExpiredAt, &d.UserDeletedAt,
-		&d.CreatedAt,
-	)
+	`
+	if scope.AllowAll {
+		err = r.pool.QueryRow(ctx, baseSQL+" WHERE l.id = $1", logID).Scan(
+			&d.ID, &d.RequestID, &d.UserID, &d.UserEmail,
+			&d.APIKeyID, &d.APIKeyName, &d.APIKeyPrefix,
+			&d.IngressProtocol, &d.EgressProtocol, &d.RequestedModel, &d.VirtualModelName,
+			&d.ProviderInstanceID, &d.ProviderName, &d.UpstreamModelID,
+			&d.Context1M, &d.IsStreaming, &d.Status, &d.HTTPStatus, &d.ErrorCode, &d.UsageStatus,
+			&d.InputTokens, &d.OutputTokens, &d.CacheReadTokens, &d.CacheWriteTokens, &d.ReasoningTokens,
+			&d.TotalTokens, &d.CostNanoUSD, &d.PricingVersion, &d.LatencyMS,
+			&d.BodyLogged, &d.BodyLogReason, &d.BodyObjectKey, &d.BodyMasked,
+			&d.BodyExpiresAt, &d.BodyExpiredAt, &d.BodyHardDeletedAt, &d.UserDeletedAt,
+			&d.IsBYOK, &d.BYOKKeyID, &d.FallbackAttempts,
+			&d.CreatedAt,
+		)
+	} else {
+		err = r.pool.QueryRow(ctx, baseSQL+" WHERE l.id = $1 AND u.policy_group_id = ANY($2)", logID, scope.AllowedGroupIDs).Scan(
+			&d.ID, &d.RequestID, &d.UserID, &d.UserEmail,
+			&d.APIKeyID, &d.APIKeyName, &d.APIKeyPrefix,
+			&d.IngressProtocol, &d.EgressProtocol, &d.RequestedModel, &d.VirtualModelName,
+			&d.ProviderInstanceID, &d.ProviderName, &d.UpstreamModelID,
+			&d.Context1M, &d.IsStreaming, &d.Status, &d.HTTPStatus, &d.ErrorCode, &d.UsageStatus,
+			&d.InputTokens, &d.OutputTokens, &d.CacheReadTokens, &d.CacheWriteTokens, &d.ReasoningTokens,
+			&d.TotalTokens, &d.CostNanoUSD, &d.PricingVersion, &d.LatencyMS,
+			&d.BodyLogged, &d.BodyLogReason, &d.BodyObjectKey, &d.BodyMasked,
+			&d.BodyExpiresAt, &d.BodyExpiredAt, &d.BodyHardDeletedAt, &d.UserDeletedAt,
+			&d.IsBYOK, &d.BYOKKeyID, &d.FallbackAttempts,
+			&d.CreatedAt,
+		)
+	}
 	return d, mapPGError(err)
 }
 
 func (r *LogRepo) ListAdminLogs(ctx context.Context, f LogFilter) ([]domain.RequestLog, int64, error) {
-	whereSQL, args := buildLogWhere(f)
+	if f.Scope != nil && !f.Scope.AllowAll && len(f.Scope.AllowedGroupIDs) == 0 {
+		return []domain.RequestLog{}, 0, nil
+	}
+	excludeSoftDeleted := f.IncludeSoftDeleted != nil && !*f.IncludeSoftDeleted
+	whereSQL, args := buildLogWhereWithSoftDelete(f, excludeSoftDeleted)
 
 	var total int64
-	if err := r.pool.QueryRow(ctx, "SELECT COUNT(*) FROM request_logs l "+whereSQL, args...).Scan(&total); err != nil {
+	countSQL := `
+		SELECT COUNT(*)
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+	` + whereSQL
+	if err := r.pool.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
@@ -228,7 +281,9 @@ func (r *LogRepo) ListAdminLogs(ctx context.Context, f LogFilter) ([]domain.Requ
 		       l.context_1m, l.is_streaming, l.status, l.http_status, l.error_code, l.usage_status,
 		       l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_write_tokens, l.reasoning_tokens,
 		       l.total_tokens, l.cost_nano_usd, l.pricing_version, l.latency_ms,
-		       l.body_logged, l.body_log_reason, l.body_object_key, l.body_masked, l.body_expires_at, l.body_expired_at, l.user_deleted_at,
+		       l.body_logged, l.body_log_reason, l.body_object_key, l.body_masked,
+		       l.body_expires_at, l.body_expired_at, l.body_hard_deleted_at, l.user_deleted_at,
+		       l.is_byok, l.byok_key_id, l.fallback_attempts,
 		       l.created_at
 		FROM request_logs l
 		LEFT JOIN users u ON u.id = l.user_id
@@ -255,7 +310,9 @@ func (r *LogRepo) ListAdminLogs(ctx context.Context, f LogFilter) ([]domain.Requ
 			&d.Context1M, &d.IsStreaming, &d.Status, &d.HTTPStatus, &d.ErrorCode, &d.UsageStatus,
 			&d.InputTokens, &d.OutputTokens, &d.CacheReadTokens, &d.CacheWriteTokens, &d.ReasoningTokens,
 			&d.TotalTokens, &d.CostNanoUSD, &d.PricingVersion, &d.LatencyMS,
-			&d.BodyLogged, &d.BodyLogReason, &d.BodyObjectKey, &d.BodyMasked, &d.BodyExpiresAt, &d.BodyExpiredAt, &d.UserDeletedAt,
+			&d.BodyLogged, &d.BodyLogReason, &d.BodyObjectKey, &d.BodyMasked,
+			&d.BodyExpiresAt, &d.BodyExpiredAt, &d.BodyHardDeletedAt, &d.UserDeletedAt,
+			&d.IsBYOK, &d.BYOKKeyID, &d.FallbackAttempts,
 			&d.CreatedAt,
 		); err != nil {
 			return nil, 0, err
@@ -265,9 +322,148 @@ func (r *LogRepo) ListAdminLogs(ctx context.Context, f LogFilter) ([]domain.Requ
 	return items, total, rows.Err()
 }
 
+// ListLogsForExport returns recorded conversation logs eligible for JSONL dataset export.
+func (r *LogRepo) ListLogsForExport(ctx context.Context, f LogFilter, maxRows int) ([]domain.RequestLog, error) {
+	if maxRows <= 0 || maxRows > 10000 {
+		maxRows = 5000
+	}
+	if f.Scope != nil && !f.Scope.AllowAll && len(f.Scope.AllowedGroupIDs) == 0 {
+		return []domain.RequestLog{}, nil
+	}
+	excludeSoftDeleted := f.IncludeSoftDeleted != nil && !*f.IncludeSoftDeleted
+	whereSQL, args := buildLogWhereWithSoftDelete(f, excludeSoftDeleted)
+	if whereSQL == "" {
+		whereSQL = "WHERE l.body_logged = true AND l.body_object_key <> '' AND l.body_expired_at IS NULL AND l.body_hard_deleted_at IS NULL"
+	} else {
+		whereSQL += " AND l.body_logged = true AND l.body_object_key <> '' AND l.body_expired_at IS NULL AND l.body_hard_deleted_at IS NULL"
+	}
+	args = append(args, maxRows)
+	query := fmt.Sprintf(`
+		SELECT l.id, l.request_id, l.user_id, COALESCE(u.email, ''),
+		       l.api_key_id, COALESCE(k.name, ''), COALESCE(k.key_prefix, ''),
+		       l.ingress_protocol, l.egress_protocol, l.requested_model, l.virtual_model_name,
+		       l.provider_instance_id, l.provider_name, l.upstream_model_id,
+		       l.context_1m, l.is_streaming, l.status, l.http_status, l.error_code, l.usage_status,
+		       l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_write_tokens, l.reasoning_tokens,
+		       l.total_tokens, l.cost_nano_usd, l.pricing_version, l.latency_ms,
+		       l.body_logged, l.body_log_reason, l.body_object_key, l.body_masked,
+		       l.body_expires_at, l.body_expired_at, l.body_hard_deleted_at, l.user_deleted_at,
+		       l.is_byok, l.byok_key_id, l.fallback_attempts,
+		       l.created_at
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+		LEFT JOIN api_keys k ON k.id = l.api_key_id
+		%s
+		ORDER BY l.created_at ASC
+		LIMIT $%d
+	`, whereSQL, len(args))
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := []domain.RequestLog{}
+	for rows.Next() {
+		var d domain.RequestLog
+		if err := rows.Scan(
+			&d.ID, &d.RequestID, &d.UserID, &d.UserEmail,
+			&d.APIKeyID, &d.APIKeyName, &d.APIKeyPrefix,
+			&d.IngressProtocol, &d.EgressProtocol, &d.RequestedModel, &d.VirtualModelName,
+			&d.ProviderInstanceID, &d.ProviderName, &d.UpstreamModelID,
+			&d.Context1M, &d.IsStreaming, &d.Status, &d.HTTPStatus, &d.ErrorCode, &d.UsageStatus,
+			&d.InputTokens, &d.OutputTokens, &d.CacheReadTokens, &d.CacheWriteTokens, &d.ReasoningTokens,
+			&d.TotalTokens, &d.CostNanoUSD, &d.PricingVersion, &d.LatencyMS,
+			&d.BodyLogged, &d.BodyLogReason, &d.BodyObjectKey, &d.BodyMasked,
+			&d.BodyExpiresAt, &d.BodyExpiredAt, &d.BodyHardDeletedAt, &d.UserDeletedAt,
+			&d.IsBYOK, &d.BYOKKeyID, &d.FallbackAttempts,
+			&d.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, d)
+	}
+	return items, rows.Err()
+}
+
 type ExpiredBodyRef struct {
 	LogID     uuid.UUID
 	ObjectKey string
+}
+
+// HardDeleteBodies permanently clears conversation body pointers on request_logs while preserving
+// non-body token & cost settlement metadata, returning the object keys to purge from BodyStore.
+func (r *LogRepo) HardDeleteBodies(ctx context.Context, logIDs []uuid.UUID, scope domain.AdminLogScope) ([]ExpiredBodyRef, error) {
+	if len(logIDs) == 0 {
+		return nil, nil
+	}
+	if !scope.AllowAll && len(scope.AllowedGroupIDs) == 0 {
+		return nil, nil
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		rows interface {
+			Next() bool
+			Scan(dest ...any) error
+			Err() error
+			Close()
+		}
+	)
+	if scope.AllowAll {
+		rows, err = tx.Query(ctx, `
+			SELECT id, body_object_key
+			FROM request_logs
+			WHERE id = ANY($1) AND body_logged = true AND body_object_key <> ''
+			FOR UPDATE
+		`, logIDs)
+	} else {
+		rows, err = tx.Query(ctx, `
+			SELECT l.id, l.body_object_key
+			FROM request_logs l
+			JOIN users u ON u.id = l.user_id
+			WHERE l.id = ANY($1) AND u.policy_group_id = ANY($2)
+			  AND l.body_logged = true AND l.body_object_key <> ''
+			FOR UPDATE OF l
+		`, logIDs, scope.AllowedGroupIDs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var refs []ExpiredBodyRef
+	var matchedIDs []uuid.UUID
+	for rows.Next() {
+		var ref ExpiredBodyRef
+		if err := rows.Scan(&ref.LogID, &ref.ObjectKey); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		refs = append(refs, ref)
+		matchedIDs = append(matchedIDs, ref.LogID)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(matchedIDs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE request_logs
+			SET body_logged = false, body_object_key = '', body_hard_deleted_at = now()
+			WHERE id = ANY($1)
+		`, matchedIDs); err != nil {
+			return nil, mapPGError(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return refs, nil
 }
 
 func (r *LogRepo) ListExpiredBodyLogs(ctx context.Context, retentionDays int, limit int) ([]ExpiredBodyRef, error) {
@@ -290,6 +486,7 @@ func (r *LogRepo) ListExpiredBodyLogs(ctx context.Context, retentionDays int, li
 			FROM request_logs
 			WHERE body_logged = true
 			  AND body_expired_at IS NULL
+			  AND body_hard_deleted_at IS NULL
 			  AND (
 			      (body_expires_at IS NOT NULL AND body_expires_at <= now())
 			      OR created_at <= $1
@@ -303,6 +500,7 @@ func (r *LogRepo) ListExpiredBodyLogs(ctx context.Context, retentionDays int, li
 			FROM request_logs
 			WHERE body_logged = true
 			  AND body_expired_at IS NULL
+			  AND body_hard_deleted_at IS NULL
 			  AND body_expires_at IS NOT NULL
 			  AND body_expires_at <= now()
 			ORDER BY created_at ASC
@@ -339,7 +537,7 @@ func (r *LogRepo) CountActiveBodyLogs(ctx context.Context) (int64, error) {
 	err := r.pool.QueryRow(ctx, `
 		SELECT COUNT(*)
 		FROM request_logs
-		WHERE body_logged = true AND body_expired_at IS NULL
+		WHERE body_logged = true AND body_expired_at IS NULL AND body_hard_deleted_at IS NULL
 	`).Scan(&n)
 	return n, err
 }
@@ -354,6 +552,7 @@ func (r *LogRepo) CountExpiredBodyLogs(ctx context.Context, retentionDays int) (
 			FROM request_logs
 			WHERE body_logged = true
 			  AND body_expired_at IS NULL
+			  AND body_hard_deleted_at IS NULL
 			  AND (
 			      (body_expires_at IS NOT NULL AND body_expires_at <= now())
 			      OR created_at <= $1
@@ -365,6 +564,7 @@ func (r *LogRepo) CountExpiredBodyLogs(ctx context.Context, retentionDays int) (
 			FROM request_logs
 			WHERE body_logged = true
 			  AND body_expired_at IS NULL
+			  AND body_hard_deleted_at IS NULL
 			  AND body_expires_at IS NOT NULL
 			  AND body_expires_at <= now()
 		`).Scan(&n)
@@ -386,6 +586,24 @@ func (r *LogRepo) GetUsageSummary(ctx context.Context, userID *uuid.UUID, from, 
 		FROM request_logs l
 	`+whereSQL, args...).Scan(&s.TotalRequests, &s.TotalTokens, &s.TotalNanoUSD)
 	return s, err
+}
+
+func (r *LogRepo) GetUsageSummarySplit(ctx context.Context, userID *uuid.UUID) (shared UsageSummary, byok UsageSummary, err error) {
+	fFalse := false
+	fTrue := true
+	wShared, aShared := buildLogWhere(LogFilter{UserID: userID, IsBYOK: &fFalse})
+	if err = r.pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(l.total_tokens), 0), COALESCE(SUM(l.cost_nano_usd), 0)
+		FROM request_logs l
+	`+wShared, aShared...).Scan(&shared.TotalRequests, &shared.TotalTokens, &shared.TotalNanoUSD); err != nil {
+		return
+	}
+	wBYOK, aBYOK := buildLogWhere(LogFilter{UserID: userID, IsBYOK: &fTrue})
+	err = r.pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(l.total_tokens), 0), COALESCE(SUM(l.cost_nano_usd), 0)
+		FROM request_logs l
+	`+wBYOK, aBYOK...).Scan(&byok.TotalRequests, &byok.TotalTokens, &byok.TotalNanoUSD)
+	return
 }
 
 func (r *LogRepo) InsertAuditLog(ctx context.Context, actorID *uuid.UUID, action, targetType, targetID string, details map[string]any) error {
@@ -448,17 +666,48 @@ func buildLogWhereWithSoftDelete(f LogFilter, excludeSoftDeleted bool) (string, 
 	if excludeSoftDeleted {
 		clauses = append(clauses, "l.user_deleted_at IS NULL")
 	}
+	if f.Scope != nil && !f.Scope.AllowAll {
+		add("u.policy_group_id = ANY($%d)", f.Scope.AllowedGroupIDs)
+	}
 	if f.UserID != nil {
 		add("l.user_id = $%d", *f.UserID)
 	}
 	if f.APIKeyID != nil {
 		add("l.api_key_id = $%d", *f.APIKeyID)
 	}
-	if strings.TrimSpace(f.Model) != "" {
-		add("l.requested_model ILIKE $%d", "%"+strings.TrimSpace(f.Model)+"%")
+	if f.PolicyGroupID != nil {
+		add("u.policy_group_id = $%d", *f.PolicyGroupID)
 	}
-	if strings.TrimSpace(f.Status) != "" {
+	if f.ProviderInstanceID != nil {
+		add("l.provider_instance_id = $%d", *f.ProviderInstanceID)
+	}
+	if strings.TrimSpace(f.IngressProtocol) != "" {
+		add("l.ingress_protocol = $%d", strings.TrimSpace(f.IngressProtocol))
+	}
+	if strings.TrimSpace(f.Model) != "" {
+		m := "%" + strings.TrimSpace(f.Model) + "%"
+		args = append(args, m)
+		idx := len(args)
+		if excludeSoftDeleted && f.Scope == nil && f.IncludeSoftDeleted == nil {
+			// User portal search: never allow probing hidden upstream_model_id.
+			clauses = append(clauses, fmt.Sprintf("l.requested_model ILIKE $%d", idx))
+		} else {
+			clauses = append(clauses, fmt.Sprintf("(l.requested_model ILIKE $%d OR l.upstream_model_id ILIKE $%d)", idx, idx))
+		}
+	}
+	if f.OnlySuccess {
+		clauses = append(clauses, "l.status = 'success'")
+	} else if strings.TrimSpace(f.Status) != "" {
 		add("l.status = $%d", strings.TrimSpace(f.Status))
+	}
+	if f.IsBYOK != nil {
+		add("l.is_byok = $%d", *f.IsBYOK)
+	}
+	if f.MinCostNanoUSD != nil {
+		add("l.cost_nano_usd >= $%d", *f.MinCostNanoUSD)
+	}
+	if f.MaxCostNanoUSD != nil {
+		add("l.cost_nano_usd <= $%d", *f.MaxCostNanoUSD)
 	}
 	if f.From != nil {
 		add("l.created_at >= $%d", *f.From)

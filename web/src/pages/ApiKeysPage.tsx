@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, Plus, Trash2 } from 'lucide-react';
-import { api, APIError, type APIKey } from '@/lib/api';
+import { Check, Copy, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
+import { api, APIError, type APIKey, type UserProviderKey } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost, usdToNanoUSD } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
@@ -10,37 +10,82 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
+const BYOK_ADAPTERS = [
+  'openai_chat',
+  'openai_responses',
+  'anthropic_messages',
+  'gemini_native',
+  'openai_embeddings',
+  'gemini_embeddings',
+];
+
+const BYOK_DEFAULT_URLS: Record<string, string> = {
+  openai_chat: 'https://api.openai.com',
+  openai_responses: 'https://api.openai.com',
+  openai_embeddings: 'https://api.openai.com',
+  anthropic_messages: 'https://api.anthropic.com',
+  gemini_native: 'https://generativelanguage.googleapis.com',
+  gemini_embeddings: 'https://generativelanguage.googleapis.com',
+};
+
 export function ApiKeysPage() {
   const { t } = useTranslation();
-  const { display } = useAuth();
+  const { display, byokEnabled } = useAuth();
+  const [tab, setTab] = useState<'router' | 'byok'>('router');
   const [keys, setKeys] = useState<APIKey[]>([]);
+  const [byokKeys, setByokKeys] = useState<UserProviderKey[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  // Router key dialog
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const [forcedModel, setForcedModel] = useState('');
+  const [byokMode, setByokMode] = useState<'auto' | 'shared_only' | 'byok_only'>('auto');
   const [subMode, setSubMode] = useState<'none' | 'tokens' | 'usd'>('none');
   const [subValueStr, setSubValueStr] = useState('0');
   const [rawCreatedKey, setRawCreatedKey] = useState('');
   const [copied, setCopied] = useState(false);
 
+  // BYOK dialog
+  const [byokOpen, setByokOpen] = useState(false);
+  const [editingBYOK, setEditingBYOK] = useState<UserProviderKey | null>(null);
+  const [bName, setBName] = useState('');
+  const [bAdapter, setBAdapter] = useState('openai_chat');
+  const [bBaseURL, setBBaseURL] = useState('https://api.openai.com');
+  const [bAuthType, setBAuthType] = useState<'api_key' | 'custom_header'>('api_key');
+  const [bApiKey, setBApiKey] = useState('');
+  const [bHeaderName, setBHeaderName] = useState('');
+  const [bHeaderValue, setBHeaderValue] = useState('');
+  const [bModelsText, setBModelsText] = useState('');
+  const [bPrefer, setBPrefer] = useState(true);
+  const [bEnabled, setBEnabled] = useState(true);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.myKeys();
-      setKeys(res.keys);
+      const kRes = await api.myKeys();
+      setKeys(kRes.keys);
+      if (byokEnabled) {
+        try {
+          const bRes = await api.myBYOK();
+          setByokKeys(bRes.byok_keys);
+        } catch {
+          setByokKeys([]);
+        }
+      }
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Failed to load keys');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [byokEnabled]);
 
   useEffect(() => {
     load();
@@ -57,12 +102,14 @@ export function ApiKeysPage() {
       const res = await api.createMyKey({
         name,
         forced_model: forcedModel.trim(),
+        byok_mode: byokMode,
         sub_limit_mode: subMode,
         sub_limit_value: val,
       });
       setCreateOpen(false);
       setName('');
       setForcedModel('');
+      setByokMode('auto');
       setSubMode('none');
       setSubValueStr('0');
       setRawCreatedKey(res.raw_key);
@@ -82,6 +129,71 @@ export function ApiKeysPage() {
     }
   };
 
+  const openNewBYOK = () => {
+    setEditingBYOK(null);
+    setBName('');
+    setBAdapter('openai_chat');
+    setBBaseURL('https://api.openai.com');
+    setBAuthType('api_key');
+    setBApiKey('');
+    setBHeaderName('');
+    setBHeaderValue('');
+    setBModelsText('');
+    setBPrefer(true);
+    setBEnabled(true);
+    setByokOpen(true);
+  };
+
+  const openEditBYOK = (k: UserProviderKey) => {
+    setEditingBYOK(k);
+    setBName(k.name);
+    setBAdapter(k.adapter_type);
+    setBBaseURL(k.base_url);
+    setBAuthType(k.auth_type);
+    setBApiKey('');
+    setBHeaderName('');
+    setBHeaderValue('');
+    setBModelsText((k.allowed_models || []).join(', '));
+    setBPrefer(k.prefer_byok);
+    setBEnabled(k.enabled);
+    setByokOpen(true);
+  };
+
+  const handleSaveBYOK = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const allowedModels = bModelsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const payload: Record<string, unknown> = {
+      name: bName,
+      adapter_type: bAdapter,
+      base_url: bBaseURL,
+      auth_type: bAuthType,
+      allowed_models: allowedModels,
+      prefer_byok: bPrefer,
+      enabled: bEnabled,
+    };
+    if (bAuthType === 'api_key' && bApiKey.trim()) {
+      payload.api_key = bApiKey.trim();
+    } else if (bAuthType === 'custom_header' && (bHeaderName.trim() || bHeaderValue.trim())) {
+      payload.header_name = bHeaderName.trim();
+      payload.header_value = bHeaderValue.trim();
+    }
+    try {
+      if (editingBYOK) {
+        await api.updateBYOK(editingBYOK.id, payload);
+      } else {
+        await api.createBYOK(payload);
+      }
+      setByokOpen(false);
+      await load();
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Failed to save BYOK key');
+    }
+  };
+
   const copyRawKey = async () => {
     await navigator.clipboard.writeText(rawCreatedKey);
     setCopied(true);
@@ -89,88 +201,183 @@ export function ApiKeysPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">{t('keys.title')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('keys.desc')}</p>
         </div>
-        <Button onClick={() => setCreateOpen(true)}>
-          <Plus className="h-4 w-4" />
-          {t('keys.issue')}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant={tab === 'router' ? 'default' : 'outline'} size="sm" onClick={() => setTab('router')}>
+            <KeyRound className="h-4 w-4" />
+            {t('keys.routerKeysTab')}
+          </Button>
+          <Button variant={tab === 'byok' ? 'default' : 'outline'} size="sm" onClick={() => setTab('byok')}>
+            {t('byok.tabTitle')}
+          </Button>
+        </div>
       </div>
 
       {error && <Alert variant="destructive">{error}</Alert>}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('keys.title')}</CardTitle>
-          <CardDescription>{keys.length} keys</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {loading ? (
-            <div className="text-sm text-muted-foreground">{t('common.loading')}</div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('keys.keyName')}</TableHead>
-                  <TableHead>{t('keys.prefix')}</TableHead>
-                  <TableHead>{t('keys.forcedModel')}</TableHead>
-                  <TableHead>{t('common.status')}</TableHead>
-                  <TableHead>{t('keys.subLimitMode')}</TableHead>
-                  <TableHead>{t('keys.usage')}</TableHead>
-                  <TableHead>{t('common.lastUsed')}</TableHead>
-                  <TableHead>{t('common.actions')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {keys.map((k) => (
-                  <TableRow key={k.id}>
-                    <TableCell className="font-medium">{k.name}</TableCell>
-                    <TableCell className="font-mono text-xs">{k.key_prefix}…</TableCell>
-                    <TableCell className="text-xs">
-                      {k.forced_model ? (
-                        <Badge variant="outline" className="font-mono">
-                          {k.forced_model}
-                        </Badge>
-                      ) : (
-                        <span className="text-muted-foreground">{t('common.none')}</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={k.status === 'active' ? 'success' : 'secondary'}>
-                        {k.status === 'active' ? t('common.active') : t('common.revoked')}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      {k.sub_limit_mode === 'none'
-                        ? t('common.none')
-                        : k.sub_limit_mode === 'tokens'
-                          ? `${formatTokens(k.sub_limit_value)} tok`
-                          : formatCost(k.sub_limit_value, display)}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      {formatTokens(k.used_tokens)} tok · {formatCost(k.used_nano_usd, display)}
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
-                      {formatDateTime(k.last_used_at)}
-                    </TableCell>
-                    <TableCell>
-                      {k.status === 'active' && (
-                        <Button variant="destructive" size="sm" onClick={() => handleRevoke(k.id)}>
-                          <Trash2 className="h-3.5 w-3.5" />
-                          {t('common.revoke')}
-                        </Button>
-                      )}
-                    </TableCell>
+      {tab === 'router' ? (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+            <div>
+              <CardTitle>{t('keys.routerKeysTab')}</CardTitle>
+              <CardDescription>{keys.length} keys</CardDescription>
+            </div>
+            <Button onClick={() => setCreateOpen(true)}>
+              <Plus className="h-4 w-4" />
+              {t('keys.issue')}
+            </Button>
+          </CardHeader>
+          <CardContent>
+            {loading ? (
+              <div className="text-sm text-muted-foreground">{t('common.loading')}</div>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('keys.keyName')}</TableHead>
+                    <TableHead>{t('keys.prefix')}</TableHead>
+                    <TableHead>{t('keys.forcedModel')}</TableHead>
+                    <TableHead>{t('byok.modeLabel')}</TableHead>
+                    <TableHead>{t('common.status')}</TableHead>
+                    <TableHead>{t('keys.subLimitMode')}</TableHead>
+                    <TableHead>{t('keys.usage')}</TableHead>
+                    <TableHead>{t('common.lastUsed')}</TableHead>
+                    <TableHead>{t('common.actions')}</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+                </TableHeader>
+                <TableBody>
+                  {keys.map((k) => (
+                    <TableRow key={k.id}>
+                      <TableCell className="font-medium">{k.name}</TableCell>
+                      <TableCell className="font-mono text-xs">{k.key_prefix}…</TableCell>
+                      <TableCell className="text-xs">
+                        {k.forced_model ? (
+                          <Badge variant="outline" className="font-mono">
+                            {k.forced_model}
+                          </Badge>
+                        ) : (
+                          <span className="text-muted-foreground">{t('common.none')}</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        <Badge variant="outline">{t(`byok.mode_${k.byok_mode || 'auto'}`)}</Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={k.status === 'active' ? 'success' : 'secondary'}>
+                          {k.status === 'active' ? t('common.active') : t('common.revoked')}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {k.sub_limit_mode === 'none'
+                          ? t('common.none')
+                          : k.sub_limit_mode === 'tokens'
+                            ? `${formatTokens(k.sub_limit_value)} tok`
+                            : formatCost(k.sub_limit_value, display)}
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {formatTokens(k.used_tokens)} tok · {formatCost(k.used_nano_usd, display)}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {formatDateTime(k.last_used_at)}
+                      </TableCell>
+                      <TableCell>
+                        {k.status === 'active' && (
+                          <Button variant="destructive" size="sm" onClick={() => handleRevoke(k.id)}>
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {t('common.revoke')}
+                          </Button>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      ) : !byokEnabled ? (
+        <Alert variant="warning">{t('byok.disabledNotice')}</Alert>
+      ) : (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+            <div>
+              <CardTitle>{t('byok.title')}</CardTitle>
+              <CardDescription>{t('byok.desc')}</CardDescription>
+            </div>
+            <Button onClick={openNewBYOK}>
+              <Plus className="h-4 w-4" />
+              {t('byok.addKey')}
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <Alert>{t('byok.policyRuleNotice')}</Alert>
+            {byokKeys.length === 0 ? (
+              <div className="text-sm text-muted-foreground">{t('byok.empty')}</div>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('common.name')}</TableHead>
+                    <TableHead>{t('providers.adapterType')}</TableHead>
+                    <TableHead>{t('byok.modelsColumn')}</TableHead>
+                    <TableHead>{t('keys.prefix')}</TableHead>
+                    <TableHead>{t('byok.priorityColumn')}</TableHead>
+                    <TableHead>{t('common.status')}</TableHead>
+                    <TableHead>{t('common.actions')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {byokKeys.map((bk) => (
+                    <TableRow key={bk.id}>
+                      <TableCell className="font-medium">{bk.name}</TableCell>
+                      <TableCell>
+                        <Badge variant="outline">{bk.adapter_type}</Badge>
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        <div className="flex flex-wrap gap-1">
+                          {(bk.allowed_models || []).map((m) => (
+                            <Badge key={m} variant="secondary" className="font-mono text-[11px]">
+                              {m}
+                            </Badge>
+                          ))}
+                        </div>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">{bk.key_prefix} 🔒</TableCell>
+                      <TableCell className="text-xs">
+                        {bk.prefer_byok ? t('byok.preferYes') : t('byok.preferFallback')}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={bk.enabled ? 'success' : 'secondary'}>
+                          {bk.enabled ? t('common.enabled') : t('common.disabled')}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="flex gap-1.5">
+                        <Button variant="outline" size="sm" onClick={() => openEditBYOK(bk)}>
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={async () => {
+                            await api.deleteBYOK(bk.id);
+                            await load();
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
@@ -197,6 +404,17 @@ export function ApiKeysPage() {
               <p className="text-xs text-muted-foreground">{t('keys.forcedModelDesc')}</p>
             </div>
             <div className="space-y-1.5">
+              <Label>{t('byok.modeLabel')}</Label>
+              <Select
+                value={byokMode}
+                onChange={(e) => setByokMode(e.target.value as 'auto' | 'shared_only' | 'byok_only')}
+              >
+                <option value="auto">{t('byok.mode_auto')}</option>
+                <option value="shared_only">{t('byok.mode_shared_only')}</option>
+                <option value="byok_only">{t('byok.mode_byok_only')}</option>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
               <Label>{t('keys.subLimitMode')}</Label>
               <Select value={subMode} onChange={(e) => setSubMode(e.target.value as 'none' | 'tokens' | 'usd')}>
                 <option value="none">{t('common.none')}</option>
@@ -221,6 +439,108 @@ export function ApiKeysPage() {
                 {t('common.cancel')}
               </Button>
               <Button type="submit">{t('common.create')}</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={byokOpen} onOpenChange={setByokOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{editingBYOK ? t('byok.editKey') : t('byok.addKey')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleSaveBYOK} className="space-y-3">
+            <div>
+              <Label>{t('common.name')}</Label>
+              <Input required value={bName} onChange={(e) => setBName(e.target.value)} placeholder="My Personal OpenAI" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <Label>{t('providers.adapterType')}</Label>
+                <Select
+                  value={bAdapter}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setBAdapter(next);
+                    if (!editingBYOK && BYOK_DEFAULT_URLS[next]) {
+                      setBBaseURL(BYOK_DEFAULT_URLS[next]);
+                    }
+                  }}
+                >
+                  {BYOK_ADAPTERS.map((a) => (
+                    <option key={a} value={a}>
+                      {a}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <Label>{t('providers.authType')}</Label>
+                <Select
+                  value={bAuthType}
+                  onChange={(e) => setBAuthType(e.target.value as 'api_key' | 'custom_header')}
+                >
+                  <option value="api_key">api_key</option>
+                  <option value="custom_header">custom_header</option>
+                </Select>
+              </div>
+            </div>
+            <div>
+              <Label>{t('providers.baseUrl')}</Label>
+              <Input required value={bBaseURL} onChange={(e) => setBBaseURL(e.target.value)} />
+            </div>
+            {bAuthType === 'api_key' ? (
+              <div>
+                <Label>{t('providers.apiKeySecret')}</Label>
+                <Input
+                  type="password"
+                  required={!editingBYOK}
+                  value={bApiKey}
+                  onChange={(e) => setBApiKey(e.target.value)}
+                  placeholder={editingBYOK ? t('providers.keepSecretHint') : 'sk-...'}
+                />
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <Label>Header Name</Label>
+                  <Input value={bHeaderName} onChange={(e) => setBHeaderName(e.target.value)} placeholder="X-Api-Key" />
+                </div>
+                <div>
+                  <Label>Header Value</Label>
+                  <Input
+                    type="password"
+                    required={!editingBYOK}
+                    value={bHeaderValue}
+                    onChange={(e) => setBHeaderValue(e.target.value)}
+                    placeholder={editingBYOK ? t('providers.keepSecretHint') : 'secret'}
+                  />
+                </div>
+              </div>
+            )}
+            <div>
+              <Label>{t('byok.modelsInputLabel')}</Label>
+              <Input
+                required
+                value={bModelsText}
+                onChange={(e) => setBModelsText(e.target.value)}
+                placeholder="gpt-5, claude-sonnet-4-5"
+              />
+              <p className="text-xs text-muted-foreground mt-1">{t('byok.modelsInputHelp')}</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Switch checked={bPrefer} onCheckedChange={setBPrefer} />
+              <Label>{t('byok.preferSwitch')}</Label>
+            </div>
+            <div className="flex items-center gap-2">
+              <Switch checked={bEnabled} onCheckedChange={setBEnabled} />
+              <Label>{t('common.enabled')}</Label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setByokOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit">{t('common.save')}</Button>
             </div>
           </form>
         </DialogContent>

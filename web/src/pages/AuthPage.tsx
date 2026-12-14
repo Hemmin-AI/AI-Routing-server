@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { KeyRound, Mail, ShieldCheck, Ticket } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { api, APIError } from '@/lib/api';
+import { api, APIError, type InvitePreview } from '@/lib/api';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -16,27 +17,88 @@ export function AuthPage() {
   const selfSignupEnabled = status?.self_signup_enabled ?? true;
   const legalEnabled = Boolean(status?.legal_enabled);
   const requiredDocs = status?.required_documents || [];
+  const emailVerifyRequired = Boolean(status?.email_verification_required);
 
   const [mode, setMode] = useState<'login' | 'signup'>(initialized ? 'login' : 'signup');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
+  const [invitePreview, setInvitePreview] = useState<InvitePreview | null>(null);
+  const [verificationCode, setVerificationCode] = useState('');
+  const [codeSent, setCodeSent] = useState(false);
+  const [sendingCode, setSendingCode] = useState(false);
+
+  const [mfaToken, setMfaToken] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
+
   const [acceptedDocs, setAcceptedDocs] = useState<Record<string, boolean>>({});
   const [viewerOpen, setViewerOpen] = useState(false);
   const [viewerSlug, setViewerSlug] = useState<string | undefined>(undefined);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const effectiveMode = !initialized ? 'signup' : mode;
-  const canSignup = !initialized || selfSignupEnabled;
+  useEffect(() => {
+    const qs = new URLSearchParams(window.location.search);
+    const inv = qs.get('invite');
+    const ssoErr = qs.get('sso_error');
+    const mfa = qs.get('mfa_token');
+    if (ssoErr) {
+      setError(ssoErr);
+    }
+    if (mfa) {
+      setMfaToken(mfa);
+    }
+    if (inv) {
+      setInviteCode(inv);
+      setMode('signup');
+      api
+        .validateInvite(inv)
+        .then((res) => {
+          setInvitePreview(res);
+          if (res.invited_email) {
+            setEmail(res.invited_email);
+          }
+        })
+        .catch(() => {
+          setError(t('auth.inviteInvalid'));
+        });
+    }
+  }, [t]);
+
+  const hasValidInvite = Boolean(invitePreview?.valid);
+  const effectiveMode = !initialized || hasValidInvite ? 'signup' : mode;
+  const canSignup = !initialized || selfSignupEnabled || hasValidInvite;
   const needsSignupLegal = effectiveMode === 'signup' && initialized && legalEnabled && requiredDocs.length > 0;
   const allLegalAccepted = !needsSignupLegal || requiredDocs.every((d) => acceptedDocs[d.id]);
+
+  const handleSendCode = async () => {
+    setError('');
+    setSendingCode(true);
+    try {
+      await api.sendVerificationCode(email);
+      setCodeSent(true);
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Failed to send verification code');
+    } finally {
+      setSendingCode(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setSubmitting(true);
     try {
+      if (mfaToken) {
+        await api.verifyLogin2FA({ mfa_token: mfaToken, code: mfaCode.trim() });
+        setMfaToken('');
+        setMfaCode('');
+        window.history.replaceState({}, '', '/');
+        await Promise.all([refreshStatus(), refreshProfile()]);
+        return;
+      }
+
       if (effectiveMode === 'signup') {
         await api.signup({
           email,
@@ -46,11 +108,20 @@ export function AuthPage() {
             ? requiredDocs.filter((d) => acceptedDocs[d.id]).map((d) => d.id)
             : undefined,
           locale: i18n.language,
+          invite_code: inviteCode.trim() || undefined,
+          verification_code: verificationCode.trim() || undefined,
         });
+        window.history.replaceState({}, '', '/');
+        await Promise.all([refreshStatus(), refreshProfile()]);
       } else {
-        await api.login({ email, password });
+        const res = await api.login({ email, password });
+        if (res.mfa_required && res.mfa_token) {
+          setMfaToken(res.mfa_token);
+          setMfaCode('');
+          return;
+        }
+        await Promise.all([refreshStatus(), refreshProfile()]);
       }
-      await Promise.all([refreshStatus(), refreshProfile()]);
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Request failed');
     } finally {
@@ -86,118 +157,245 @@ export function AuthPage() {
           </Alert>
         )}
 
+        {hasValidInvite && invitePreview && (
+          <Alert variant="success">
+            <div className="flex items-center gap-1.5 font-semibold text-xs">
+              <Ticket className="h-4 w-4" />
+              {t('auth.inviteActiveTitle', { group: invitePreview.policy_group_name })}
+            </div>
+            <div className="text-xs mt-1">{t('auth.inviteActiveDesc')}</div>
+          </Alert>
+        )}
+
         <Card>
           <CardHeader>
-            <div className="flex gap-2 mb-2">
-              {initialized && (
-                <Button
-                  type="button"
-                  variant={effectiveMode === 'login' ? 'default' : 'outline'}
-                  size="sm"
-                  onClick={() => {
-                    setMode('login');
-                    setError('');
-                  }}
-                >
-                  {t('auth.login')}
-                </Button>
-              )}
-              {canSignup && (
-                <Button
-                  type="button"
-                  variant={effectiveMode === 'signup' ? 'default' : 'outline'}
-                  size="sm"
-                  onClick={() => {
-                    setMode('signup');
-                    setError('');
-                  }}
-                >
-                  {t('auth.signup')}
-                </Button>
-              )}
-            </div>
-            <CardTitle>{effectiveMode === 'signup' ? t('auth.signup') : t('auth.login')}</CardTitle>
-            {!canSignup && <CardDescription>{t('auth.signupDisabled')}</CardDescription>}
+            {!mfaToken && (
+              <div className="flex gap-2 mb-2">
+                {initialized && (
+                  <Button
+                    type="button"
+                    variant={effectiveMode === 'login' ? 'default' : 'outline'}
+                    size="sm"
+                    onClick={() => {
+                      setMode('login');
+                      setInvitePreview(null);
+                      setError('');
+                    }}
+                  >
+                    {t('auth.login')}
+                  </Button>
+                )}
+                {canSignup && (
+                  <Button
+                    type="button"
+                    variant={effectiveMode === 'signup' ? 'default' : 'outline'}
+                    size="sm"
+                    onClick={() => {
+                      setMode('signup');
+                      setError('');
+                    }}
+                  >
+                    {t('auth.signup')}
+                  </Button>
+                )}
+              </div>
+            )}
+            <CardTitle>
+              {mfaToken
+                ? t('totp.loginStepTitle')
+                : effectiveMode === 'signup'
+                  ? t('auth.signup')
+                  : t('auth.login')}
+            </CardTitle>
+            {!mfaToken && !canSignup && <CardDescription>{t('auth.signupDisabled')}</CardDescription>}
+            {mfaToken && <CardDescription>{t('totp.loginStepDesc')}</CardDescription>}
           </CardHeader>
 
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
               {error && <Alert variant="destructive">{error}</Alert>}
 
-              <div className="space-y-1.5">
-                <Label>{t('common.email')}</Label>
-                <Input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                />
-              </div>
+              {mfaToken ? (
+                <>
+                  <div className="space-y-1.5">
+                    <Label>{t('totp.codeOrRecovery')}</Label>
+                    <Input
+                      required
+                      autoFocus
+                      value={mfaCode}
+                      onChange={(e) => setMfaCode(e.target.value)}
+                      placeholder="123456 or ABCD-1234"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="flex-1"
+                      onClick={() => {
+                        setMfaToken('');
+                        setMfaCode('');
+                        setError('');
+                      }}
+                    >
+                      {t('common.cancel')}
+                    </Button>
+                    <Button type="submit" className="flex-1" disabled={submitting}>
+                      <ShieldCheck className="h-4 w-4" />
+                      {submitting ? t('common.loading') : t('totp.verifyLogin')}
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="space-y-1.5">
+                    <Label>{t('common.email')}</Label>
+                    <Input
+                      type="email"
+                      required
+                      readOnly={Boolean(invitePreview?.invited_email)}
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                    />
+                    {effectiveMode === 'signup' &&
+                      initialized &&
+                      status?.domain_restriction_enabled &&
+                      (status.allowed_email_domains?.length ?? 0) > 0 && (
+                        <p className="text-xs text-muted-foreground">
+                          {t('auth.allowedDomainsHint', {
+                            domains: status.allowed_email_domains!.join(', '),
+                          })}
+                        </p>
+                      )}
+                  </div>
 
-              {effectiveMode === 'signup' && (
-                <div className="space-y-1.5">
-                  <Label>{t('auth.displayName')}</Label>
-                  <Input
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Alex"
-                  />
-                </div>
-              )}
+                  {effectiveMode === 'signup' && (
+                    <div className="space-y-1.5">
+                      <Label>{t('auth.displayName')}</Label>
+                      <Input
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        placeholder="Alex"
+                      />
+                    </div>
+                  )}
 
-              <div className="space-y-1.5">
-                <Label>{t('common.password')}</Label>
-                <Input
-                  type="password"
-                  required
-                  minLength={effectiveMode === 'signup' ? 8 : 1}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-                {effectiveMode === 'signup' && (
-                  <p className="text-xs text-muted-foreground">{t('auth.passwordMin')}</p>
-                )}
-              </div>
+                  <div className="space-y-1.5">
+                    <Label>{t('common.password')}</Label>
+                    <Input
+                      type="password"
+                      required
+                      minLength={effectiveMode === 'signup' ? 8 : 1}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                    {effectiveMode === 'signup' && (
+                      <p className="text-xs text-muted-foreground">{t('auth.passwordMin')}</p>
+                    )}
+                  </div>
 
-              {needsSignupLegal && (
-                <div className="space-y-2 rounded-md border p-3 bg-muted/30">
-                  <div className="text-xs font-semibold">{t('legal.signupConsentHeader')}</div>
-                  {requiredDocs.map((d) => {
-                    const tr = pickLegalTranslation(d, i18n.language);
-                    return (
-                      <div key={d.id} className="flex items-center justify-between gap-2 text-xs">
-                        <label className="flex items-center gap-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(acceptedDocs[d.id])}
-                            onChange={(e) =>
-                              setAcceptedDocs((prev) => ({ ...prev, [d.id]: e.target.checked }))
-                            }
-                          />
-                          <span>
-                            [{t('legal.required')}] {tr.title} (v{d.version})
-                          </span>
-                        </label>
-                        <button
+                  {effectiveMode === 'signup' && initialized && !hasValidInvite && emailVerifyRequired && (
+                    <div className="space-y-1.5 rounded-md border p-3 bg-muted/30">
+                      <Label className="text-xs">{t('auth.emailVerifyCodeLabel')}</Label>
+                      <div className="flex gap-2">
+                        <Input
+                          required
+                          value={verificationCode}
+                          onChange={(e) => setVerificationCode(e.target.value)}
+                          placeholder="123456"
+                        />
+                        <Button
                           type="button"
-                          className="underline text-primary shrink-0"
+                          variant="outline"
+                          size="sm"
+                          disabled={!email || sendingCode}
+                          onClick={handleSendCode}
+                        >
+                          <Mail className="h-3.5 w-3.5" />
+                          {t('auth.sendCode')}
+                        </Button>
+                      </div>
+                      {codeSent && <p className="text-xs text-emerald-600">{t('auth.codeSentNotice')}</p>}
+                    </div>
+                  )}
+
+                  {needsSignupLegal && (
+                    <div className="space-y-2 rounded-md border p-3 bg-muted/30">
+                      <div className="text-xs font-semibold">{t('legal.signupConsentHeader')}</div>
+                      {requiredDocs.map((d) => {
+                        const tr = pickLegalTranslation(d, i18n.language);
+                        return (
+                          <div key={d.id} className="flex items-center justify-between gap-2 text-xs">
+                            <label className="flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(acceptedDocs[d.id])}
+                                onChange={(e) =>
+                                  setAcceptedDocs((prev) => ({ ...prev, [d.id]: e.target.checked }))
+                                }
+                              />
+                              <span>
+                                [{t('legal.required')}] {tr.title} (v{d.version})
+                              </span>
+                            </label>
+                            <button
+                              type="button"
+                              className="underline text-primary shrink-0"
+                              onClick={() => {
+                                setViewerSlug(d.slug);
+                                setViewerOpen(true);
+                              }}
+                            >
+                              {t('legal.viewDoc')}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <Button type="submit" className="w-full" disabled={submitting || !allLegalAccepted}>
+                    {submitting
+                      ? t('common.loading')
+                      : effectiveMode === 'signup'
+                        ? t('auth.signup')
+                        : t('auth.login')}
+                  </Button>
+
+                  {initialized && (status?.oidc_enabled || status?.saml_enabled) && (
+                    <div className="space-y-2 border-t pt-3">
+                      <div className="text-center text-xs text-muted-foreground">{t('auth.ssoDivider')}</div>
+                      {status?.oidc_enabled && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="w-full"
                           onClick={() => {
-                            setViewerSlug(d.slug);
-                            setViewerOpen(true);
+                            window.location.href = '/api/auth/sso/oidc/start';
                           }}
                         >
-                          {t('legal.viewDoc')}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+                          <KeyRound className="h-4 w-4" />
+                          {t('auth.loginWithOIDC', { provider: status.oidc_provider_name || 'SSO' })}
+                        </Button>
+                      )}
+                      {status?.saml_enabled && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="w-full"
+                          onClick={() => {
+                            window.location.href = '/api/auth/sso/saml/start';
+                          }}
+                        >
+                          <ShieldCheck className="h-4 w-4" />
+                          {t('auth.loginWithSAML', { provider: status.saml_provider_name || 'SAML' })}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
-
-              <Button type="submit" className="w-full" disabled={submitting || !allLegalAccepted}>
-                {submitting ? t('common.loading') : effectiveMode === 'signup' ? t('auth.signup') : t('auth.login')}
-              </Button>
             </form>
           </CardContent>
         </Card>

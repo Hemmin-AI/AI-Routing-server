@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api, APIError, type AdminSummaryResponse, type PolicyGroup } from '@/lib/api';
+import { ShieldCheck } from 'lucide-react';
+import { api, APIError, type AdminSummaryResponse, type PolicyGroup, type UsageTotals } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost, type DisplaySettings } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
@@ -9,7 +10,9 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
+import { Button } from '@/components/ui/button';
 import { QuickStartChecklist, type ChecklistStep } from '@/components/QuickStartChecklist';
+import { TotpModal } from '@/components/TotpModal';
 
 interface UsagePayload {
   policy_group: PolicyGroup;
@@ -20,17 +23,20 @@ interface UsagePayload {
   topup_tokens: number;
   topup_nano_usd: number;
   allowed_models: string[];
+  shared_usage?: UsageTotals;
+  byok_usage?: UsageTotals;
   display: DisplaySettings;
 }
 
 export function DashboardPage() {
   const { t } = useTranslation();
-  const { user, isAdmin, effectiveLogging, refreshProfile } = useAuth();
+  const { user, isAdmin, effectiveLogging, totpStatus, refreshProfile } = useAuth();
   const [data, setData] = useState<UsagePayload | null>(null);
   const [adminSummary, setAdminSummary] = useState<AdminSummaryResponse | null>(null);
   const [activeKeyCount, setActiveKeyCount] = useState(0);
   const [usageBlocked, setUsageBlocked] = useState(false);
   const [savingPref, setSavingPref] = useState(false);
+  const [totpOpen, setTotpOpen] = useState(false);
 
   useEffect(() => {
     api
@@ -208,8 +214,19 @@ export function DashboardPage() {
                     : `${formatCost(data.period_used_nano_usd, data.display)} / ${formatCost(g.quota_limit, data.display)}`}
               </CardTitle>
             </CardHeader>
-            <CardContent className="text-xs text-muted-foreground">
-              {formatTokens(data.period_used_tokens)} {t('common.tokens')} · {formatCost(data.period_used_nano_usd, data.display)}
+            <CardContent className="text-xs text-muted-foreground space-y-0.5">
+              <div>
+                {formatTokens(data.period_used_tokens)} {t('common.tokens')} ·{' '}
+                {formatCost(data.period_used_nano_usd, data.display)}
+              </div>
+              {data.byok_usage && data.byok_usage.total_requests > 0 && (
+                <div className="text-primary">
+                  {t('byok.usageSummary', {
+                    reqs: data.byok_usage.total_requests,
+                    tokens: formatTokens(data.byok_usage.total_tokens),
+                  })}
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -223,6 +240,30 @@ export function DashboardPage() {
             </CardContent>
           </Card>
         </div>
+      )}
+
+      {totpStatus?.system_enabled && (
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-primary" />
+                  {t('totp.title')}
+                </CardTitle>
+                <CardDescription>{t('totp.desc')}</CardDescription>
+              </div>
+              <div className="flex items-center gap-2">
+                <Badge variant={totpStatus.user_enabled ? 'success' : 'secondary'}>
+                  {totpStatus.user_enabled ? t('common.enabled') : t('common.disabled')}
+                </Badge>
+                <Button variant="outline" size="sm" onClick={() => setTotpOpen(true)}>
+                  {totpStatus.user_enabled ? t('totp.manage') : t('totp.setupButton')}
+                </Button>
+              </div>
+            </div>
+          </CardHeader>
+        </Card>
       )}
 
       {effectiveLogging && (
@@ -327,6 +368,8 @@ export function DashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      <TotpModal open={totpOpen} onOpenChange={setTotpOpen} />
     </div>
   );
 }

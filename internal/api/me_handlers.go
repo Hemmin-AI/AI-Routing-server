@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
@@ -12,6 +14,8 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -26,12 +30,22 @@ type MeHandlers struct {
 	users       *repository.UserRepo
 	legal       *repository.LegalRepo
 	recorder    *logging.Recorder
+	byok        *repository.BYOKRepo
+	cipher      storage.KeyCipher
+	resolver    *routing.Resolver
 }
 
 func (h *MeHandlers) WithPhase2(users *repository.UserRepo, legalRepo *repository.LegalRepo, recorder *logging.Recorder) *MeHandlers {
 	h.users = users
 	h.legal = legalRepo
 	h.recorder = recorder
+	return h
+}
+
+func (h *MeHandlers) WithPhase3(byok *repository.BYOKRepo, cipher storage.KeyCipher, resolver *routing.Resolver) *MeHandlers {
+	h.byok = byok
+	h.cipher = cipher
+	h.resolver = resolver
 	return h
 }
 
@@ -63,6 +77,7 @@ func (h *MeHandlers) Profile(w http.ResponseWriter, r *http.Request) {
 	}
 	effLog := logging.Evaluate(cfg, *user.PolicyGroup, user)
 	consentStatus := h.computeLegalConsentStatus(r.Context(), cfg, user)
+	totpStatus := h.authSvc.ComputeTOTPStatus(cfg, user)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":              user,
@@ -70,6 +85,8 @@ func (h *MeHandlers) Profile(w http.ResponseWriter, r *http.Request) {
 		"display":           buildDisplaySettings(cfg),
 		"effective_logging": effLog,
 		"legal_consent":     consentStatus,
+		"totp_status":       totpStatus,
+		"byok_enabled":      cfg.BYOKEnabled && domain.HasPermission(user.PolicyGroup.Permissions, domain.PermSelfBYOK),
 	})
 }
 
@@ -119,6 +136,301 @@ func (h *MeHandlers) computeLegalConsentStatus(ctx context.Context, cfg domain.S
 		return st
 	}
 	return st
+}
+
+// TOTP 2FA Self-Service
+
+func (h *MeHandlers) SetupTOTP(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	secret, otpauthURL, err := h.authSvc.BeginTOTPSetup(r.Context(), user)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"secret":      secret,
+		"otpauth_url": otpauthURL,
+	})
+}
+
+func (h *MeHandlers) VerifyTOTP(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
+		return
+	}
+	codes, err := h.authSvc.ConfirmTOTPSetup(r.Context(), user, req.Code)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"recovery_codes": codes,
+	})
+}
+
+func (h *MeHandlers) DisableTOTP(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	var req struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
+		return
+	}
+	if err := h.authSvc.DisableUserTOTP(r.Context(), user, req.Password, req.Code); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// Personal Provider Keys (BYOK) — strictly scoped to session user
+
+func (h *MeHandlers) ensureBYOKEnabled(ctx context.Context, user domain.User) error {
+	if h.byok == nil || h.cipher == nil {
+		return domain.ErrBYOKDisabled
+	}
+	cfg, err := h.settings.GetTyped(ctx)
+	if err != nil {
+		return err
+	}
+	if !cfg.BYOKEnabled {
+		return domain.ErrBYOKDisabled
+	}
+	if user.PolicyGroup == nil || !domain.HasPermission(user.PolicyGroup.Permissions, domain.PermSelfBYOK) {
+		return domain.ErrForbidden
+	}
+	return nil
+}
+
+func (h *MeHandlers) ListBYOK(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	if err := h.ensureBYOKEnabled(r.Context(), user); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	items, err := h.byok.ListByUser(r.Context(), user.ID)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"byok_keys": items})
+}
+
+type byokKeyRequest struct {
+	Name          string   `json:"name"`
+	AdapterType   string   `json:"adapter_type"`
+	BaseURL       string   `json:"base_url"`
+	AuthType      string   `json:"auth_type"`
+	APIKey        string   `json:"api_key"`
+	HeaderName    string   `json:"header_name"`
+	HeaderValue   string   `json:"header_value"`
+	AllowedModels []string `json:"allowed_models"`
+	PreferBYOK    bool     `json:"prefer_byok"`
+	Enabled       bool     `json:"enabled"`
+}
+
+func (h *MeHandlers) CreateBYOK(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	if err := h.ensureBYOKEnabled(r.Context(), user); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	var req byokKeyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
+		return
+	}
+	if err := validateBYOKRequest(req, true); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	authType := req.AuthType
+	if authType == "" {
+		authType = domain.AuthTypeAPIKey
+	}
+	creds := routing.DecryptedCredentials{
+		APIKey:      strings.TrimSpace(req.APIKey),
+		HeaderName:  strings.TrimSpace(req.HeaderName),
+		HeaderValue: strings.TrimSpace(req.HeaderValue),
+	}
+	rawCreds, _ := json.Marshal(creds)
+	enc, err := h.cipher.Encrypt(rawCreds)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	prefix := maskSecretPrefix(creds.APIKey)
+	if authType == domain.AuthTypeCustomHeader {
+		prefix = creds.HeaderName
+	}
+
+	created, err := h.byok.Create(r.Context(), domain.UserProviderKey{
+		UserID:               user.ID,
+		Name:                 strings.TrimSpace(req.Name),
+		AdapterType:          req.AdapterType,
+		BaseURL:              strings.TrimSpace(req.BaseURL),
+		AuthType:             authType,
+		KeyPrefix:            prefix,
+		EncryptedCredentials: enc,
+		AllowedModels:        cleanStringSlice(req.AllowedModels),
+		PreferBYOK:           req.PreferBYOK,
+		Enabled:              req.Enabled,
+	})
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (h *MeHandlers) UpdateBYOK(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	if err := h.ensureBYOKEnabled(r.Context(), user); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	id, ok := parseUUID(chi.URLParam(r, "id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Resource not found")
+		return
+	}
+	var req byokKeyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
+		return
+	}
+	if err := validateBYOKRequest(req, false); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	authType := req.AuthType
+	if authType == "" {
+		authType = domain.AuthTypeAPIKey
+	}
+
+	replaceCreds := false
+	enc := ""
+	prefix := ""
+	if strings.TrimSpace(req.APIKey) != "" || strings.TrimSpace(req.HeaderValue) != "" {
+		creds := routing.DecryptedCredentials{
+			APIKey:      strings.TrimSpace(req.APIKey),
+			HeaderName:  strings.TrimSpace(req.HeaderName),
+			HeaderValue: strings.TrimSpace(req.HeaderValue),
+		}
+		rawCreds, _ := json.Marshal(creds)
+		var err error
+		enc, err = h.cipher.Encrypt(rawCreds)
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		replaceCreds = true
+		prefix = maskSecretPrefix(creds.APIKey)
+		if authType == domain.AuthTypeCustomHeader {
+			prefix = creds.HeaderName
+		}
+	}
+
+	updated, err := h.byok.UpdateForUser(r.Context(), domain.UserProviderKey{
+		ID:                   id,
+		UserID:               user.ID,
+		Name:                 strings.TrimSpace(req.Name),
+		AdapterType:          req.AdapterType,
+		BaseURL:              strings.TrimSpace(req.BaseURL),
+		AuthType:             authType,
+		KeyPrefix:            prefix,
+		EncryptedCredentials: enc,
+		AllowedModels:        cleanStringSlice(req.AllowedModels),
+		PreferBYOK:           req.PreferBYOK,
+		Enabled:              req.Enabled,
+	}, replaceCreds)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (h *MeHandlers) DeleteBYOK(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	if err := h.ensureBYOKEnabled(r.Context(), user); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	id, ok := parseUUID(chi.URLParam(r, "id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Resource not found")
+		return
+	}
+	if err := h.byok.DeleteForUser(r.Context(), id, user.ID); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func validateBYOKRequest(req byokKeyRequest, requireSecret bool) error {
+	if strings.TrimSpace(req.Name) == "" {
+		return domain.ErrValidation
+	}
+	if !domain.ValidAdapterType(req.AdapterType) {
+		return domain.ErrValidation
+	}
+	u, err := url.Parse(strings.TrimSpace(req.BaseURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return domain.ErrValidation
+	}
+	authType := req.AuthType
+	if authType == "" {
+		authType = domain.AuthTypeAPIKey
+	}
+	if authType != domain.AuthTypeAPIKey && authType != domain.AuthTypeCustomHeader {
+		return domain.ErrValidation
+	}
+	if requireSecret {
+		if authType == domain.AuthTypeAPIKey && strings.TrimSpace(req.APIKey) == "" {
+			return domain.ErrValidation
+		}
+		if authType == domain.AuthTypeCustomHeader && (strings.TrimSpace(req.HeaderName) == "" || strings.TrimSpace(req.HeaderValue) == "") {
+			return domain.ErrValidation
+		}
+	}
+	return nil
+}
+
+func maskSecretPrefix(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) <= 8 {
+		if len(raw) <= 3 {
+			return "***"
+		}
+		return raw[:3] + "…"
+	}
+	return raw[:8] + "…"
+}
+
+func cleanStringSlice(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := map[string]struct{}{}
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
 }
 
 func (h *MeHandlers) UpdatePreferences(w http.ResponseWriter, r *http.Request) {
@@ -224,6 +536,7 @@ func (h *MeHandlers) CreateKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name          string `json:"name"`
 		ForcedModel   string `json:"forced_model"`
+		BYOKMode      string `json:"byok_mode"`
 		SubLimitMode  string `json:"sub_limit_mode"`
 		SubLimitValue int64  `json:"sub_limit_value"`
 	}
@@ -231,7 +544,7 @@ func (h *MeHandlers) CreateKey(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
 		return
 	}
-	key, rawKey, err := h.authSvc.CreateAPIKeyWithOptions(r.Context(), user.ID, req.Name, req.ForcedModel, req.SubLimitMode, req.SubLimitValue)
+	key, rawKey, err := h.authSvc.CreateAPIKeyWithBYOK(r.Context(), user.ID, req.Name, req.ForcedModel, req.BYOKMode, req.SubLimitMode, req.SubLimitValue)
 	if err != nil {
 		mapDomainError(w, err)
 		return
@@ -251,6 +564,7 @@ func (h *MeHandlers) UpdateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		ForcedModel   string `json:"forced_model"`
+		BYOKMode      string `json:"byok_mode"`
 		SubLimitMode  string `json:"sub_limit_mode"`
 		SubLimitValue int64  `json:"sub_limit_value"`
 	}
@@ -258,7 +572,7 @@ func (h *MeHandlers) UpdateKey(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
 		return
 	}
-	updated, err := h.authSvc.UpdateAPIKeyOptions(r.Context(), keyID, user.ID, req.ForcedModel, req.SubLimitMode, req.SubLimitValue)
+	updated, err := h.authSvc.UpdateAPIKeyOptionsWithBYOK(r.Context(), keyID, user.ID, req.ForcedModel, req.BYOKMode, req.SubLimitMode, req.SubLimitValue)
 	if err != nil {
 		mapDomainError(w, err)
 		return
@@ -312,15 +626,27 @@ func (h *MeHandlers) Usage(w http.ResponseWriter, r *http.Request) {
 		mapDomainError(w, err)
 		return
 	}
-	allowedModels, err := h.providers.ListAllowedVirtualModelsForGroup(r.Context(), *user.PolicyGroup)
-	if err != nil {
-		mapDomainError(w, err)
-		return
+	var modelNames []string
+	if h.resolver != nil {
+		modelNames, err = h.resolver.ListAllowedModelsForUser(r.Context(), user, nil)
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+	} else {
+		allowedModels, err := h.providers.ListAllowedVirtualModelsForGroup(r.Context(), *user.PolicyGroup)
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		modelNames = make([]string, 0, len(allowedModels))
+		for _, m := range allowedModels {
+			modelNames = append(modelNames, m.Name)
+		}
 	}
-	modelNames := make([]string, 0, len(allowedModels))
-	for _, m := range allowedModels {
-		modelNames = append(modelNames, m.Name)
-	}
+
+	uid := user.ID
+	sharedUsage, byokUsage, _ := h.logs.GetUsageSummarySplit(r.Context(), &uid)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"policy_group":           user.PolicyGroup,
@@ -334,6 +660,8 @@ func (h *MeHandlers) Usage(w http.ResponseWriter, r *http.Request) {
 		"topup_nano_usd":         bal.TopupNanoUSD,
 		"ledger":                 ledger,
 		"allowed_models":         modelNames,
+		"shared_usage":           sharedUsage,
+		"byok_usage":             byokUsage,
 		"display":                buildDisplaySettings(cfg),
 	})
 }
@@ -352,10 +680,11 @@ func (h *MeHandlers) Logs(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	filter := repository.LogFilter{
-		Model:  q.Get("model"),
-		Status: q.Get("status"),
-		Limit:  parseIntQuery(q.Get("limit"), 50),
-		Offset: parseIntQuery(q.Get("offset"), 0),
+		Model:           q.Get("model"),
+		Status:          q.Get("status"),
+		IngressProtocol: q.Get("ingress_protocol"),
+		Limit:           parseIntQuery(q.Get("limit"), 50),
+		Offset:          parseIntQuery(q.Get("offset"), 0),
 	}
 	if rawKeyID := q.Get("api_key_id"); rawKeyID != "" {
 		id, ok := parseUUID(rawKeyID)
@@ -364,6 +693,10 @@ func (h *MeHandlers) Logs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		filter.APIKeyID = &id
+	}
+	if rawBYOK := strings.TrimSpace(q.Get("is_byok")); rawBYOK == "true" || rawBYOK == "false" {
+		b := rawBYOK == "true"
+		filter.IsBYOK = &b
 	}
 	if from := parseTimeQuery(q.Get("from")); from != nil {
 		filter.From = from
@@ -480,11 +813,13 @@ func parseTimeQuery(raw string) *time.Time {
 	if raw == "" {
 		return nil
 	}
-	t, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return nil
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return &t
 	}
-	return &t
+	if t, err := time.Parse("2006-01-02", raw); err == nil {
+		return &t
+	}
+	return nil
 }
 
 var _ = uuid.Nil

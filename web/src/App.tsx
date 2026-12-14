@@ -14,6 +14,7 @@ import { SystemSettingsPage } from '@/pages/SystemSettingsPage';
 import { AdminLogsPage } from '@/pages/AdminLogsPage';
 import { LoggingPolicyPage } from '@/pages/LoggingPolicyPage';
 import { LegalDocumentsPage } from '@/pages/LegalDocumentsPage';
+import { AuthSecurityPage } from '@/pages/AuthSecurityPage';
 
 function AppRoutes() {
   const { loading, user, isAdmin } = useAuth();
@@ -43,6 +44,7 @@ function AppRoutes() {
             <Route path="/admin/logs" element={<AdminLogsPage />} />
             <Route path="/admin/logging" element={<LoggingPolicyPage />} />
             <Route path="/admin/legal" element={<LegalDocumentsPage />} />
+            <Route path="/admin/auth" element={<AuthSecurityPage />} />
             <Route path="/admin/settings" element={<SystemSettingsPage />} />
           </>
         )}

@@ -1,15 +1,19 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/crypto"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/legal"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
@@ -21,25 +25,42 @@ import (
 )
 
 type AdminHandlers struct {
-	settings  *repository.SettingsRepo
-	providers *repository.ProviderRepo
-	groups    *repository.PolicyGroupRepo
-	users     *repository.UserRepo
-	keys      *repository.APIKeyRepo
-	billing   *billing.Service
-	billRepo  *repository.BillingRepo
-	logs      *repository.LogRepo
-	refresher *billing.ExchangeRateRefresher
-	cipher    storage.KeyCipher
-	legal     *repository.LegalRepo
-	recorder  *logging.Recorder
-	retention *logging.RetentionWorker
+	settings    *repository.SettingsRepo
+	providers   *repository.ProviderRepo
+	groups      *repository.PolicyGroupRepo
+	users       *repository.UserRepo
+	keys        *repository.APIKeyRepo
+	billing     *billing.Service
+	billRepo    *repository.BillingRepo
+	logs        *repository.LogRepo
+	refresher   *billing.ExchangeRateRefresher
+	cipher      storage.KeyCipher
+	legal       *repository.LegalRepo
+	recorder    *logging.Recorder
+	retention   *logging.RetentionWorker
+	phase3Auth  *repository.Phase3AuthRepo
+	authSvc     *auth.Service
+	bodyStore   storage.BodyStore
+	adminNetMgr *AdminNetworkManager
 }
 
 func (h *AdminHandlers) WithPhase2(legalRepo *repository.LegalRepo, recorder *logging.Recorder, retention *logging.RetentionWorker) *AdminHandlers {
 	h.legal = legalRepo
 	h.recorder = recorder
 	h.retention = retention
+	return h
+}
+
+func (h *AdminHandlers) WithPhase3(
+	phase3Auth *repository.Phase3AuthRepo,
+	authSvc *auth.Service,
+	bodyStore storage.BodyStore,
+	adminNetMgr *AdminNetworkManager,
+) *AdminHandlers {
+	h.phase3Auth = phase3Auth
+	h.authSvc = authSvc
+	h.bodyStore = bodyStore
+	h.adminNetMgr = adminNetMgr
 	return h
 }
 
@@ -81,26 +102,36 @@ func (h *AdminHandlers) GetSettings(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandlers) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	actor, _ := UserFromContext(r.Context())
 	var req struct {
-		SelfSignupEnabled      *bool                  `json:"self_signup_enabled"`
-		DisplayCurrency        *string                `json:"display_currency"`
-		ExchangeRateMode       *string                `json:"exchange_rate_mode"`
-		FixedExchangeRate      *string                `json:"fixed_exchange_rate"`
-		Timezone               *string                `json:"timezone"`
-		Anthropic1MBetaHeader  *string                `json:"anthropic_1m_beta_header"`
-		LogForceEnabled        *bool                  `json:"log_force_enabled"`
-		LogUserOptInAllowed    *bool                  `json:"log_user_opt_in_allowed"`
-		LogSelfViewAllowed     *bool                  `json:"log_self_view_allowed"`
-		LogSelfDeleteAllowed   *bool                  `json:"log_self_delete_allowed"`
-		LogSelfUsageAllowed    *bool                  `json:"log_self_usage_allowed"`
-		LogRetentionDays       *int                   `json:"log_retention_days"`
-		MaskingEnabled         *bool                  `json:"masking_enabled"`
-		MaskingPresets         *domain.MaskingPresets `json:"masking_presets"`
-		MaskingCustomRules     *[]domain.MaskingRule  `json:"masking_custom_rules"`
-		LegalEnabled           *bool                  `json:"legal_enabled"`
-		ResponsesStateTTLHours *int                   `json:"responses_state_ttl_hours"`
+		SelfSignupEnabled         *bool                  `json:"self_signup_enabled"`
+		DisplayCurrency           *string                `json:"display_currency"`
+		ExchangeRateMode          *string                `json:"exchange_rate_mode"`
+		FixedExchangeRate         *string                `json:"fixed_exchange_rate"`
+		Timezone                  *string                `json:"timezone"`
+		Anthropic1MBetaHeader     *string                `json:"anthropic_1m_beta_header"`
+		LogForceEnabled           *bool                  `json:"log_force_enabled"`
+		LogUserOptInAllowed       *bool                  `json:"log_user_opt_in_allowed"`
+		LogSelfViewAllowed        *bool                  `json:"log_self_view_allowed"`
+		LogSelfDeleteAllowed      *bool                  `json:"log_self_delete_allowed"`
+		LogSelfUsageAllowed       *bool                  `json:"log_self_usage_allowed"`
+		LogRetentionDays          *int                   `json:"log_retention_days"`
+		MaskingEnabled            *bool                  `json:"masking_enabled"`
+		MaskingPresets            *domain.MaskingPresets `json:"masking_presets"`
+		MaskingCustomRules        *[]domain.MaskingRule  `json:"masking_custom_rules"`
+		LegalEnabled              *bool                  `json:"legal_enabled"`
+		ResponsesStateTTLHours    *int                   `json:"responses_state_ttl_hours"`
+		BYOKEnabled               *bool                  `json:"byok_enabled"`
+		AdminNetworkMode          *string                `json:"admin_network_mode"`
+		AdminSeparateAddr         *string                `json:"admin_separate_addr"`
+		AdminAllowedCIDRs         *[]string              `json:"admin_allowed_cidrs"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+
+	currentCfg, err := h.settings.GetTyped(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
 		return
 	}
 
@@ -191,6 +222,42 @@ func (h *AdminHandlers) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		updates["responses_state_ttl_hours"] = *req.ResponsesStateTTLHours
 	}
+	if req.BYOKEnabled != nil {
+		updates["byok_enabled"] = *req.BYOKEnabled
+	}
+
+	// Admin network separation settings
+	nextNetMode := currentCfg.AdminNetworkMode
+	nextSepAddr := currentCfg.AdminSeparateAddr
+	if req.AdminNetworkMode != nil {
+		m := strings.TrimSpace(*req.AdminNetworkMode)
+		if m != domain.AdminNetworkSamePort && m != domain.AdminNetworkInternalOnly && m != domain.AdminNetworkSeparatePort {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid admin_network_mode")
+			return
+		}
+		nextNetMode = m
+		updates["admin_network_mode"] = m
+	}
+	if req.AdminSeparateAddr != nil {
+		nextSepAddr = strings.TrimSpace(*req.AdminSeparateAddr)
+		updates["admin_separate_addr"] = nextSepAddr
+	}
+	if req.AdminAllowedCIDRs != nil {
+		cleaned, cerr := ValidateCIDRList(*req.AdminAllowedCIDRs)
+		if cerr != nil {
+			mapDomainError(w, cerr)
+			return
+		}
+		updates["admin_allowed_cidrs"] = cleaned
+	}
+
+	// Apply dynamic separate listener BEFORE persisting so an unbindable port never locks out admin.
+	if (req.AdminNetworkMode != nil || req.AdminSeparateAddr != nil) && h.adminNetMgr != nil {
+		if err := h.adminNetMgr.Apply(r.Context(), nextNetMode, nextSepAddr); err != nil {
+			mapDomainError(w, err)
+			return
+		}
+	}
 
 	if err := h.settings.SetMany(r.Context(), updates); err != nil {
 		mapDomainError(w, err)
@@ -204,6 +271,289 @@ func (h *AdminHandlers) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, cfg)
+}
+
+// Phase 3 Auth, Domain, 2FA, BYOK, SMTP, OIDC & SAML web-managed config
+
+func (h *AdminHandlers) UpdateAuthConfig(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	current, err := h.settings.GetTyped(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+
+	var req struct {
+		SelfSignupEnabled         *bool              `json:"self_signup_enabled"`
+		BYOKEnabled               *bool              `json:"byok_enabled"`
+		DomainRestrictionEnabled  *bool              `json:"domain_restriction_enabled"`
+		AllowedEmailDomains       *[]string          `json:"allowed_email_domains"`
+		EmailVerificationRequired *bool              `json:"email_verification_required"`
+		TOTPEnabled               *bool              `json:"totp_enabled"`
+		TOTPAdminPolicy           *string            `json:"totp_admin_policy"`
+		TOTPUserPolicy            *string            `json:"totp_user_policy"`
+		SMTPEnabled               *bool              `json:"smtp_enabled"`
+		SMTPConfig                *domain.SMTPConfig `json:"smtp_config"`
+		SMTPPassword              *string            `json:"smtp_password"`
+		OIDCEnabled               *bool              `json:"oidc_enabled"`
+		OIDCConfig                *domain.OIDCConfig `json:"oidc_config"`
+		OIDCClientSecret          *string            `json:"oidc_client_secret"`
+		SAMLEnabled               *bool              `json:"saml_enabled"`
+		SAMLConfig                *domain.SAMLConfig `json:"saml_config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+
+	updates := map[string]any{}
+	auditSummary := map[string]any{}
+
+	if req.SelfSignupEnabled != nil {
+		updates["self_signup_enabled"] = *req.SelfSignupEnabled
+		auditSummary["self_signup_enabled"] = *req.SelfSignupEnabled
+	}
+	if req.BYOKEnabled != nil {
+		updates["byok_enabled"] = *req.BYOKEnabled
+		auditSummary["byok_enabled"] = *req.BYOKEnabled
+	}
+	if req.DomainRestrictionEnabled != nil {
+		updates["domain_restriction_enabled"] = *req.DomainRestrictionEnabled
+		auditSummary["domain_restriction_enabled"] = *req.DomainRestrictionEnabled
+	}
+	if req.AllowedEmailDomains != nil {
+		cleaned := make([]string, 0, len(*req.AllowedEmailDomains))
+		for _, d := range *req.AllowedEmailDomains {
+			d = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(d), "@"))
+			if d != "" {
+				cleaned = append(cleaned, d)
+			}
+		}
+		updates["allowed_email_domains"] = cleaned
+		auditSummary["allowed_email_domains_count"] = len(cleaned)
+	}
+
+	nextSMTPEnabled := current.SMTPEnabled
+	if req.SMTPEnabled != nil {
+		nextSMTPEnabled = *req.SMTPEnabled
+		updates["smtp_enabled"] = nextSMTPEnabled
+		auditSummary["smtp_enabled"] = nextSMTPEnabled
+	}
+	nextEmailVerify := current.EmailVerificationRequired
+	if req.EmailVerificationRequired != nil {
+		nextEmailVerify = *req.EmailVerificationRequired
+	}
+	if nextEmailVerify && !nextSMTPEnabled {
+		writeJSONError(w, http.StatusBadRequest, "smtp_required", "SMTP mail server must be enabled before requiring email verification")
+		return
+	}
+	if req.EmailVerificationRequired != nil {
+		updates["email_verification_required"] = nextEmailVerify
+		auditSummary["email_verification_required"] = nextEmailVerify
+	}
+
+	if req.TOTPEnabled != nil {
+		updates["totp_enabled"] = *req.TOTPEnabled
+		auditSummary["totp_enabled"] = *req.TOTPEnabled
+	}
+	if req.TOTPAdminPolicy != nil {
+		p := strings.TrimSpace(*req.TOTPAdminPolicy)
+		if p != "optional" && p != "required" {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "totp_admin_policy must be 'optional' or 'required'")
+			return
+		}
+		updates["totp_admin_policy"] = p
+		auditSummary["totp_admin_policy"] = p
+	}
+	if req.TOTPUserPolicy != nil {
+		p := strings.TrimSpace(*req.TOTPUserPolicy)
+		if p != "optional" && p != "required" {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "totp_user_policy must be 'optional' or 'required'")
+			return
+		}
+		updates["totp_user_policy"] = p
+		auditSummary["totp_user_policy"] = p
+	}
+
+	if req.SMTPConfig != nil {
+		c := *req.SMTPConfig
+		if c.Port <= 0 {
+			c.Port = 587
+		}
+		if c.TLSMode != "starttls" && c.TLSMode != "implicit_tls" && c.TLSMode != "none" {
+			c.TLSMode = "starttls"
+		}
+		updates["smtp_config"] = c
+		auditSummary["smtp_host"] = c.Host
+	}
+	if req.SMTPPassword != nil && strings.TrimSpace(*req.SMTPPassword) != "" {
+		enc, err := h.cipher.Encrypt([]byte(*req.SMTPPassword))
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		updates["smtp_password_enc"] = enc
+		auditSummary["smtp_password_updated"] = true
+	}
+
+	if req.OIDCEnabled != nil {
+		updates["oidc_enabled"] = *req.OIDCEnabled
+		auditSummary["oidc_enabled"] = *req.OIDCEnabled
+	}
+	if req.OIDCConfig != nil {
+		c := *req.OIDCConfig
+		if strings.TrimSpace(c.ProviderName) == "" {
+			c.ProviderName = "SSO"
+		}
+		if strings.TrimSpace(c.Scopes) == "" {
+			c.Scopes = "openid email profile"
+		}
+		updates["oidc_config"] = c
+		auditSummary["oidc_issuer_url"] = c.IssuerURL
+	}
+	if req.OIDCClientSecret != nil && strings.TrimSpace(*req.OIDCClientSecret) != "" {
+		enc, err := h.cipher.Encrypt([]byte(*req.OIDCClientSecret))
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		updates["oidc_client_secret_enc"] = enc
+		auditSummary["oidc_secret_updated"] = true
+	}
+
+	if req.SAMLEnabled != nil {
+		updates["saml_enabled"] = *req.SAMLEnabled
+		auditSummary["saml_enabled"] = *req.SAMLEnabled
+	}
+	if req.SAMLConfig != nil {
+		c := *req.SAMLConfig
+		if strings.TrimSpace(c.ProviderName) == "" {
+			c.ProviderName = "SAML SSO"
+		}
+		// Auto-extract EntityID, SSO URL, and X.509 certificate when IdP metadata XML is pasted
+		if strings.TrimSpace(c.IdPMetadataXML) != "" && (strings.TrimSpace(c.IdPEntityID) == "" || strings.TrimSpace(c.IdPSSOURL) == "" || strings.TrimSpace(c.IdPCertPEM) == "") {
+			if eid, ssoURL, certPEM, perr := auth.ParseSAMLIdPMetadata(c.IdPMetadataXML); perr == nil {
+				if strings.TrimSpace(c.IdPEntityID) == "" {
+					c.IdPEntityID = eid
+				}
+				if strings.TrimSpace(c.IdPSSOURL) == "" {
+					c.IdPSSOURL = ssoURL
+				}
+				if strings.TrimSpace(c.IdPCertPEM) == "" {
+					c.IdPCertPEM = certPEM
+				}
+			}
+		}
+		updates["saml_config"] = c
+		auditSummary["saml_idp_entity_id"] = c.IdPEntityID
+	}
+
+	if err := h.settings.SetMany(r.Context(), updates); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "auth_config.update", "system_settings", "auth", auditSummary)
+
+	cfg, err := h.settings.GetTyped(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (h *AdminHandlers) TestSMTP(w http.ResponseWriter, r *http.Request) {
+	cfg, err := h.settings.GetTyped(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	var req struct {
+		ToEmail      string             `json:"to_email"`
+		SMTPConfig   *domain.SMTPConfig `json:"smtp_config"`
+		SMTPPassword string             `json:"smtp_password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+	smtpCfg := cfg.SMTPConfig
+	if req.SMTPConfig != nil {
+		smtpCfg = *req.SMTPConfig
+	}
+	pass := req.SMTPPassword
+	if pass == "" && h.authSvc != nil {
+		pass, _ = h.authSvc.DecryptSMTPPassword(cfg)
+	}
+	if err := auth.SendSMTPMail(
+		r.Context(),
+		smtpCfg,
+		pass,
+		req.ToEmail,
+		"[AI-Routing-server] SMTP Connection Test",
+		"This is a test message from AI-Routing-server confirming your SMTP configuration works.",
+	); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "to_email": req.ToEmail})
+}
+
+func (h *AdminHandlers) TestOIDC(w http.ResponseWriter, r *http.Request) {
+	cfg, err := h.settings.GetTyped(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	var req struct {
+		OIDCConfig *domain.OIDCConfig `json:"oidc_config"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	oidcCfg := cfg.OIDCConfig
+	if req.OIDCConfig != nil {
+		oidcCfg = *req.OIDCConfig
+	}
+	disc, err := auth.DiscoverOIDC(r.Context(), oidcCfg)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	jwksCount := 0
+	if disc.JWKSURI != "" {
+		keys, kerr := auth.FetchJWKS(r.Context(), disc.JWKSURI)
+		if kerr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "JWKS fetch failed: " + kerr.Error(), "discovery": disc})
+			return
+		}
+		jwksCount = len(keys)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"discovery":  disc,
+		"jwks_count": jwksCount,
+	})
+}
+
+func (h *AdminHandlers) TestSAML(w http.ResponseWriter, r *http.Request) {
+	cfg, err := h.settings.GetTyped(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	var req struct {
+		SAMLConfig *domain.SAMLConfig `json:"saml_config"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	samlCfg := cfg.SAMLConfig
+	if req.SAMLConfig != nil {
+		samlCfg = *req.SAMLConfig
+	}
+	res := auth.TestSAMLConfig(samlCfg)
+	status := http.StatusOK
+	if !res.Valid {
+		status = http.StatusBadRequest
+	}
+	writeJSON(w, status, res)
 }
 
 func (h *AdminHandlers) TestMasking(w http.ResponseWriter, r *http.Request) {
@@ -295,11 +645,29 @@ func (h *AdminHandlers) RefreshExchangeRate(w http.ResponseWriter, r *http.Reque
 
 // Providers
 
+func (h *AdminHandlers) enrichProviderHints(p *domain.ProviderInstance) {
+	if p == nil || p.EncryptedCredentials == "" || h.cipher == nil {
+		return
+	}
+	raw, err := h.cipher.Decrypt(p.EncryptedCredentials)
+	if err != nil {
+		return
+	}
+	var creds routing.DecryptedCredentials
+	if err := json.Unmarshal(raw, &creds); err != nil {
+		return
+	}
+	p.KeyCount, p.KeyPoolHints = routing.SummarizeCredentials(creds)
+}
+
 func (h *AdminHandlers) ListProviders(w http.ResponseWriter, r *http.Request) {
 	items, err := h.providers.ListProviders(r.Context())
 	if err != nil {
 		mapDomainError(w, err)
 		return
+	}
+	for i := range items {
+		h.enrichProviderHints(&items[i])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"providers": items})
 }
@@ -312,6 +680,21 @@ type providerRequest struct {
 	Credentials  *routing.DecryptedCredentials `json:"credentials"`
 	ExtraHeaders map[string]string             `json:"extra_headers"`
 	Enabled      bool                          `json:"enabled"`
+}
+
+func hasSubmittedProviderCreds(c *routing.DecryptedCredentials) bool {
+	if c == nil {
+		return false
+	}
+	if strings.TrimSpace(c.APIKey) != "" || strings.TrimSpace(c.HeaderValue) != "" || len(c.Extra) > 0 {
+		return true
+	}
+	for _, entry := range c.APIKeys {
+		if strings.TrimSpace(entry.APIKey) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *AdminHandlers) CreateProvider(w http.ResponseWriter, r *http.Request) {
@@ -327,7 +710,7 @@ func (h *AdminHandlers) CreateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 
 	encCreds := ""
-	if req.Credentials != nil && req.AuthType != domain.AuthTypeNone {
+	if req.AuthType != domain.AuthTypeNone && hasSubmittedProviderCreds(req.Credentials) {
 		raw, _ := json.Marshal(req.Credentials)
 		enc, err := h.cipher.Encrypt(raw)
 		if err != nil {
@@ -350,7 +733,12 @@ func (h *AdminHandlers) CreateProvider(w http.ResponseWriter, r *http.Request) {
 		mapDomainError(w, err)
 		return
 	}
-	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "provider.create", "provider_instance", created.ID.String(), map[string]any{"name": created.Name, "adapter_type": created.AdapterType})
+	h.enrichProviderHints(&created)
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "provider.create", "provider_instance", created.ID.String(), map[string]any{
+		"name":         created.Name,
+		"adapter_type": created.AdapterType,
+		"key_count":    created.KeyCount,
+	})
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -376,7 +764,7 @@ func (h *AdminHandlers) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	if req.AuthType == domain.AuthTypeNone {
 		replaceCreds = true
 		encCreds = ""
-	} else if req.Credentials != nil && (req.Credentials.APIKey != "" || req.Credentials.HeaderValue != "" || len(req.Credentials.Extra) > 0) {
+	} else if hasSubmittedProviderCreds(req.Credentials) {
 		raw, _ := json.Marshal(req.Credentials)
 		enc, err := h.cipher.Encrypt(raw)
 		if err != nil {
@@ -401,7 +789,12 @@ func (h *AdminHandlers) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		mapDomainError(w, err)
 		return
 	}
-	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "provider.update", "provider_instance", updated.ID.String(), map[string]any{"name": updated.Name, "replace_credentials": replaceCreds})
+	h.enrichProviderHints(&updated)
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "provider.update", "provider_instance", updated.ID.String(), map[string]any{
+		"name":                updated.Name,
+		"replace_credentials": replaceCreds,
+		"key_count":           updated.KeyCount,
+	})
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -569,7 +962,11 @@ func (h *AdminHandlers) DeleteVirtualModel(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// Policy Groups
+// Policy Groups & Templates
+
+func (h *AdminHandlers) PolicyGroupTemplates(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"templates": repository.DefaultPolicyGroupTemplates()})
+}
 
 func (h *AdminHandlers) ListPolicyGroups(w http.ResponseWriter, r *http.Request) {
 	items, err := h.groups.List(r.Context())
@@ -587,7 +984,7 @@ func (h *AdminHandlers) CreatePolicyGroup(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
 		return
 	}
-	if err := validatePolicyGroup(g, actor.PolicyGroup.Permissions); err != nil {
+	if err := validatePolicyGroup(g, *actor.PolicyGroup); err != nil {
 		mapDomainError(w, err)
 		return
 	}
@@ -613,7 +1010,7 @@ func (h *AdminHandlers) UpdatePolicyGroup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	g.ID = id
-	if err := validatePolicyGroup(g, actor.PolicyGroup.Permissions); err != nil {
+	if err := validatePolicyGroup(g, *actor.PolicyGroup); err != nil {
 		mapDomainError(w, err)
 		return
 	}
@@ -623,10 +1020,11 @@ func (h *AdminHandlers) UpdatePolicyGroup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "policy_group.update", "policy_group", updated.ID.String(), map[string]any{
-		"name":        updated.Name,
-		"quota_mode":  updated.QuotaMode,
-		"quota_limit": updated.QuotaLimit,
-		"reset_cycle": updated.ResetCycle,
+		"name":               updated.Name,
+		"quota_mode":         updated.QuotaMode,
+		"quota_limit":        updated.QuotaLimit,
+		"reset_cycle":        updated.ResetCycle,
+		"log_view_group_cnt": len(updated.LogViewGroupIDs),
 	})
 	writeJSON(w, http.StatusOK, updated)
 }
@@ -646,7 +1044,7 @@ func (h *AdminHandlers) DeletePolicyGroup(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func validatePolicyGroup(g domain.PolicyGroup, callerPerms []string) error {
+func validatePolicyGroup(g domain.PolicyGroup, callerGroup domain.PolicyGroup) error {
 	if strings.TrimSpace(g.Name) == "" {
 		return fmt.Errorf("%w: group name is required", domain.ErrValidation)
 	}
@@ -654,14 +1052,21 @@ func validatePolicyGroup(g domain.PolicyGroup, callerPerms []string) error {
 		return fmt.Errorf("%w: limits cannot be negative", domain.ErrValidation)
 	}
 	for _, p := range g.Permissions {
-		if !domain.HasPermission(callerPerms, p) {
+		if !domain.HasPermission(callerGroup.Permissions, p) {
 			return fmt.Errorf("%w: %s", domain.ErrPrivilegeEscalation, p)
+		}
+	}
+	if len(g.LogViewGroupIDs) > 0 && !domain.HasPermission(callerGroup.Permissions, domain.PermAdminLogsMetadata) {
+		for _, targetGID := range g.LogViewGroupIDs {
+			if !slices.Contains(callerGroup.LogViewGroupIDs, targetGID) {
+				return fmt.Errorf("%w: cannot grant log viewing scope for group %s", domain.ErrPrivilegeEscalation, targetGID)
+			}
 		}
 	}
 	return nil
 }
 
-// Users & Balances
+// Users, 2FA Reset, Invites & Balances
 
 func (h *AdminHandlers) ListUsers(w http.ResponseWriter, r *http.Request) {
 	items, err := h.users.List(r.Context())
@@ -701,6 +1106,15 @@ func (h *AdminHandlers) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
 		return
 	}
+	// Prevent non-wildcard admin from assigning users into wildcard admin group
+	if targetGroup, gerr := h.groups.GetByID(r.Context(), req.PolicyGroupID); gerr == nil {
+		for _, p := range targetGroup.Permissions {
+			if !domain.HasPermission(actor.PolicyGroup.Permissions, p) {
+				mapDomainError(w, fmt.Errorf("%w: cannot assign group holding %s", domain.ErrPrivilegeEscalation, p))
+				return
+			}
+		}
+	}
 	updated, err := h.users.UpdatePolicyGroupAndActive(r.Context(), id, req.PolicyGroupID, req.IsActive)
 	if err != nil {
 		mapDomainError(w, err)
@@ -711,6 +1125,159 @@ func (h *AdminHandlers) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		"is_active":       updated.IsActive,
 	})
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (h *AdminHandlers) ResetUser2FA(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	id, ok := parseUUID(chi.URLParam(r, "id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "User not found")
+		return
+	}
+	if err := h.users.DisableTOTP(r.Context(), id); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "user.admin_reset_2fa", "user", id.String(), nil)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *AdminHandlers) ListInvites(w http.ResponseWriter, r *http.Request) {
+	if h.phase3Auth == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"invites": []domain.InviteLink{}})
+		return
+	}
+	items, err := h.phase3Auth.ListInvites(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"invites": items})
+}
+
+func (h *AdminHandlers) CreateInvite(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	if h.phase3Auth == nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal_error", "Invite repository not configured")
+		return
+	}
+	var req struct {
+		PolicyGroupID       uuid.UUID `json:"policy_group_id"`
+		InitialTopupTokens  int64     `json:"initial_topup_tokens"`
+		InitialTopupNanoUSD int64     `json:"initial_topup_nano_usd"`
+		InvitedEmail        string    `json:"invited_email"`
+		Memo                string    `json:"memo"`
+		MaxUses             int       `json:"max_uses"`
+		ExpiresInHours      int       `json:"expires_in_hours"`
+		SendEmail           bool      `json:"send_email"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+	if req.InitialTopupTokens < 0 || req.InitialTopupNanoUSD < 0 || req.MaxUses < 0 {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "Negative values are not allowed")
+		return
+	}
+	if req.PolicyGroupID == uuid.Nil {
+		def, err := h.groups.GetBySlug(r.Context(), "user")
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		req.PolicyGroupID = def.ID
+	}
+	targetGroup, err := h.groups.GetByID(r.Context(), req.PolicyGroupID)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	for _, p := range targetGroup.Permissions {
+		if !domain.HasPermission(actor.PolicyGroup.Permissions, p) {
+			mapDomainError(w, fmt.Errorf("%w: cannot create invite for group holding %s", domain.ErrPrivilegeEscalation, p))
+			return
+		}
+	}
+	if req.MaxUses == 0 && strings.TrimSpace(req.InvitedEmail) != "" {
+		req.MaxUses = 1
+	}
+
+	code, _, _, err := crypto.GenerateRandomToken("inv_", 18)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	var expiresAt *time.Time
+	if req.ExpiresInHours > 0 {
+		t := time.Now().UTC().Add(time.Duration(req.ExpiresInHours) * time.Hour)
+		expiresAt = &t
+	}
+
+	actorID := actor.ID
+	created, err := h.phase3Auth.CreateInvite(r.Context(), domain.InviteLink{
+		Code:                code,
+		CreatedBy:           &actorID,
+		PolicyGroupID:       req.PolicyGroupID,
+		InitialTopupTokens:  req.InitialTopupTokens,
+		InitialTopupNanoUSD: req.InitialTopupNanoUSD,
+		InvitedEmail:        strings.TrimSpace(req.InvitedEmail),
+		Memo:                strings.TrimSpace(req.Memo),
+		MaxUses:             req.MaxUses,
+		ExpiresAt:           expiresAt,
+	})
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+
+	emailSent := false
+	emailErr := ""
+	if req.SendEmail && created.InvitedEmail != "" && h.authSvc != nil {
+		cfg, _ := h.settings.GetTyped(r.Context())
+		if cfg.SMTPEnabled {
+			pass, _ := h.authSvc.DecryptSMTPPassword(cfg)
+			inviteURL := requestOrigin(r) + "/?invite=" + url.QueryEscape(created.Code)
+			body := fmt.Sprintf("AI-Routing-server 초대가 도착했습니다.\n아래 링크에서 가입을 완료하세요:\n%s\n\nYou have been invited to AI-Routing-server. Sign up here:\n%s", inviteURL, inviteURL)
+			if serr := auth.SendSMTPMail(r.Context(), cfg.SMTPConfig, pass, created.InvitedEmail, "[AI-Routing-server] Invitation", body); serr != nil {
+				emailErr = serr.Error()
+			} else {
+				emailSent = true
+			}
+		} else {
+			emailErr = "SMTP is not enabled"
+		}
+	}
+
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "invite.create", "invite_link", created.ID.String(), map[string]any{
+		"policy_group_id": created.PolicyGroupID.String(),
+		"max_uses":        created.MaxUses,
+		"invited_email":   created.InvitedEmail,
+		"email_sent":      emailSent,
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"invite":      created,
+		"email_sent":  emailSent,
+		"email_error": emailErr,
+	})
+}
+
+func (h *AdminHandlers) RevokeInvite(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	if h.phase3Auth == nil {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Invite not found")
+		return
+	}
+	id, ok := parseUUID(chi.URLParam(r, "id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Invite not found")
+		return
+	}
+	if err := h.phase3Auth.RevokeInvite(r.Context(), id); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "invite.revoke", "invite_link", id.String(), nil)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (h *AdminHandlers) TopUpUser(w http.ResponseWriter, r *http.Request) {
@@ -780,7 +1347,33 @@ func (h *AdminHandlers) RevokeUserKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// Usage, Logs & Audit
+// Usage, Scoped Log Explorer, Hard Delete, Dataset Export & Audit
+
+func metadataScopeForActor(actor domain.User) domain.AdminLogScope {
+	if actor.PolicyGroup == nil {
+		return domain.AdminLogScope{}
+	}
+	if domain.HasPermission(actor.PolicyGroup.Permissions, domain.PermAdminLogsMetadata) {
+		return domain.AdminLogScope{AllowAll: true}
+	}
+	return domain.AdminLogScope{
+		AllowAll:        false,
+		AllowedGroupIDs: actor.PolicyGroup.LogViewGroupIDs,
+	}
+}
+
+func bodyScopeForActor(actor domain.User) domain.AdminLogScope {
+	if actor.PolicyGroup == nil {
+		return domain.AdminLogScope{}
+	}
+	if domain.HasPermission(actor.PolicyGroup.Permissions, domain.PermAdminLogsBody) {
+		return domain.AdminLogScope{AllowAll: true}
+	}
+	return domain.AdminLogScope{
+		AllowAll:        false,
+		AllowedGroupIDs: actor.PolicyGroup.LogViewGroupIDs,
+	}
+}
 
 func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 	summary, err := h.logs.GetUsageSummary(r.Context(), nil, nil, nil)
@@ -788,6 +1381,7 @@ func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 		mapDomainError(w, err)
 		return
 	}
+	sharedUsage, byokUsage, _ := h.logs.GetUsageSummarySplit(r.Context(), nil)
 	cfg, _ := h.settings.GetTyped(r.Context())
 	users, _ := h.users.List(r.Context())
 	providers, _ := h.providers.ListProviders(r.Context())
@@ -802,6 +1396,8 @@ func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"summary":                        summary,
+		"shared_usage":                   sharedUsage,
+		"byok_usage":                     byokUsage,
 		"user_count":                     len(users),
 		"provider_count":                 len(providers),
 		"upstream_model_count":           len(upstreams),
@@ -812,13 +1408,74 @@ func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// LogAccounts returns accounts, visible policy groups, and providers within the caller's AdminLogScope
+// so scoped group auditors can drill down Account -> Key -> Record without requiring admin.users.
+func (h *AdminHandlers) LogAccounts(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	scope := metadataScopeForActor(actor)
+	users, err := h.users.ListScopedForLogs(r.Context(), scope)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	allGroups, _ := h.groups.List(r.Context())
+	visibleGroups := []domain.PolicyGroup{}
+	for _, g := range allGroups {
+		if scope.AllowAll || slices.Contains(scope.AllowedGroupIDs, g.ID) {
+			visibleGroups = append(visibleGroups, g)
+		}
+	}
+	provs, _ := h.providers.ListProviders(r.Context())
+	type provOpt struct {
+		ID   uuid.UUID `json:"id"`
+		Name string    `json:"name"`
+	}
+	provOpts := make([]provOpt, 0, len(provs))
+	for _, p := range provs {
+		provOpts = append(provOpts, provOpt{ID: p.ID, Name: p.Name})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scope_all":     scope.AllowAll,
+		"users":         users,
+		"policy_groups": visibleGroups,
+		"providers":     provOpts,
+	})
+}
+
+func (h *AdminHandlers) LogAccountKeys(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	scope := metadataScopeForActor(actor)
+	uid, ok := parseUUID(chi.URLParam(r, "id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "User not found")
+		return
+	}
+	if !scope.AllowAll {
+		target, err := h.users.GetWithGroupByID(r.Context(), uid)
+		if err != nil || !slices.Contains(scope.AllowedGroupIDs, target.PolicyGroupID) {
+			writeJSONError(w, http.StatusNotFound, "not_found", "User not found")
+			return
+		}
+	}
+	keys, err := h.keys.ListByUser(r.Context(), uid)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"keys": keys})
+}
+
 func (h *AdminHandlers) Logs(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	scope := metadataScopeForActor(actor)
 	q := r.URL.Query()
 	filter := repository.LogFilter{
-		Model:  q.Get("model"),
-		Status: q.Get("status"),
-		Limit:  parseIntQuery(q.Get("limit"), 50),
-		Offset: parseIntQuery(q.Get("offset"), 0),
+		Model:           q.Get("model"),
+		Status:          q.Get("status"),
+		IngressProtocol: q.Get("ingress_protocol"),
+		Scope:           &scope,
+		Limit:           parseIntQuery(q.Get("limit"), 50),
+		Offset:          parseIntQuery(q.Get("offset"), 0),
 	}
 	if rawUID := q.Get("user_id"); rawUID != "" {
 		uid, ok := parseUUID(rawUID)
@@ -836,6 +1493,42 @@ func (h *AdminHandlers) Logs(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.APIKeyID = &kid
 	}
+	if rawGID := q.Get("policy_group_id"); rawGID != "" {
+		gid, ok := parseUUID(rawGID)
+		if !ok {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid policy_group_id")
+			return
+		}
+		filter.PolicyGroupID = &gid
+	}
+	if rawPID := q.Get("provider_instance_id"); rawPID != "" {
+		pid, ok := parseUUID(rawPID)
+		if !ok {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid provider_instance_id")
+			return
+		}
+		filter.ProviderInstanceID = &pid
+	}
+	if rawBYOK := strings.TrimSpace(q.Get("is_byok")); rawBYOK == "true" || rawBYOK == "false" {
+		b := rawBYOK == "true"
+		filter.IsBYOK = &b
+	}
+	if rawIncDel := strings.TrimSpace(q.Get("include_soft_deleted")); rawIncDel == "false" {
+		b := false
+		filter.IncludeSoftDeleted = &b
+	}
+	if rawMin := strings.TrimSpace(q.Get("min_cost_usd")); rawMin != "" {
+		if v, err := strconv.ParseFloat(rawMin, 64); err == nil && v >= 0 {
+			nano := int64(v * float64(domain.NanoUSDPerUSD))
+			filter.MinCostNanoUSD = &nano
+		}
+	}
+	if rawMax := strings.TrimSpace(q.Get("max_cost_usd")); rawMax != "" {
+		if v, err := strconv.ParseFloat(rawMax, 64); err == nil && v >= 0 {
+			nano := int64(v * float64(domain.NanoUSDPerUSD))
+			filter.MaxCostNanoUSD = &nano
+		}
+	}
 	if from := parseTimeQuery(q.Get("from")); from != nil {
 		filter.From = from
 	}
@@ -849,8 +1542,9 @@ func (h *AdminHandlers) Logs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"logs":  items,
-		"total": total,
+		"logs":      items,
+		"total":     total,
+		"scope_all": scope.AllowAll,
 	})
 }
 
@@ -866,12 +1560,13 @@ func (h *AdminHandlers) AuditLogs(w http.ResponseWriter, r *http.Request) {
 
 func (h *AdminHandlers) AdminLogBody(w http.ResponseWriter, r *http.Request) {
 	actor, _ := UserFromContext(r.Context())
+	scope := bodyScopeForActor(actor)
 	logID, ok := parseUUID(chi.URLParam(r, "id"))
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "not_found", "Log not found")
 		return
 	}
-	meta, err := h.logs.GetAdminLogByID(r.Context(), logID)
+	meta, err := h.logs.GetAdminLogByIDScoped(r.Context(), logID, scope)
 	if err != nil {
 		mapDomainError(w, err)
 		return
@@ -889,11 +1584,150 @@ func (h *AdminHandlers) AdminLogBody(w http.ResponseWriter, r *http.Request) {
 		"request_id":     meta.RequestID,
 		"target_user_id": meta.UserID.String(),
 		"user_deleted":   meta.UserDeletedAt != nil,
+		"scoped_access":  !scope.AllowAll,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"log":  meta,
 		"body": payload,
 	})
+}
+
+// HardDeleteLogs permanently purges conversation bodies from BodyStore & request_logs while preserving billing metadata.
+func (h *AdminHandlers) HardDeleteLogs(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	var req struct {
+		LogIDs []uuid.UUID `json:"log_ids"`
+		Reason string      `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+	if len(req.LogIDs) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "log_ids is required")
+		return
+	}
+
+	scope := metadataScopeForActor(actor)
+	if domain.HasPermission(actor.PolicyGroup.Permissions, domain.PermAdminLogsDelete) && !scope.AllowAll && len(scope.AllowedGroupIDs) == 0 {
+		scope.AllowAll = true
+	}
+
+	refs, err := h.logs.HardDeleteBodies(r.Context(), req.LogIDs, scope)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	deleted := 0
+	for _, ref := range refs {
+		if h.bodyStore != nil && ref.ObjectKey != "" {
+			_ = h.bodyStore.Delete(r.Context(), ref.ObjectKey)
+		}
+		deleted++
+	}
+	// Audit log intentionally records ONLY count and reason memo (docs/conversation-logging.md).
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "log.admin_body_hard_delete", "conversation_bodies", "batch", map[string]any{
+		"deleted_count": deleted,
+		"reason":        strings.TrimSpace(req.Reason),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted_count": deleted,
+	})
+}
+
+// ExportLogs exports recorded conversations to SFT messages_jsonl or raw_trace_jsonl with optional masking re-application.
+func (h *AdminHandlers) ExportLogs(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	var req struct {
+		Format             string `json:"format"`
+		From               string `json:"from"`
+		To                 string `json:"to"`
+		Model              string `json:"model"`
+		UserID             string `json:"user_id"`
+		PolicyGroupID      string `json:"policy_group_id"`
+		APIKeyID           string `json:"api_key_id"`
+		OnlySuccess        bool   `json:"only_success"`
+		ExcludeSoftDeleted bool   `json:"exclude_soft_deleted"`
+		ReapplyMasking     bool   `json:"reapply_masking"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+	if req.Format == "" {
+		req.Format = "messages_jsonl"
+	}
+
+	scope := metadataScopeForActor(actor)
+	if domain.HasPermission(actor.PolicyGroup.Permissions, domain.PermAdminLogsExport) && !scope.AllowAll && len(scope.AllowedGroupIDs) == 0 {
+		scope.AllowAll = true
+	}
+
+	incSoftDel := !req.ExcludeSoftDeleted
+	filter := repository.LogFilter{
+		Model:              req.Model,
+		OnlySuccess:        req.OnlySuccess,
+		IncludeSoftDeleted: &incSoftDel,
+		Scope:              &scope,
+	}
+	if req.UserID != "" {
+		if uid, ok := parseUUID(req.UserID); ok {
+			filter.UserID = &uid
+		}
+	}
+	if req.PolicyGroupID != "" {
+		if gid, ok := parseUUID(req.PolicyGroupID); ok {
+			filter.PolicyGroupID = &gid
+		}
+	}
+	if req.APIKeyID != "" {
+		if kid, ok := parseUUID(req.APIKeyID); ok {
+			filter.APIKeyID = &kid
+		}
+	}
+	if from := parseTimeQuery(req.From); from != nil {
+		filter.From = from
+	}
+	if to := parseTimeQuery(req.To); to != nil {
+		filter.To = to
+	}
+
+	logs, err := h.logs.ListLogsForExport(r.Context(), filter, 5000)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	cfg, err := h.settings.GetTyped(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+
+	var buf bytes.Buffer
+	count, err := logging.ExportJSONL(r.Context(), &buf, cfg, logs, h.recorder, logging.ExportOptions{
+		Format:         req.Format,
+		ReapplyMasking: req.ReapplyMasking,
+	})
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "log.dataset_export", "conversation_bodies", req.Format, map[string]any{
+		"format":               req.Format,
+		"exported_count":       count,
+		"only_success":         req.OnlySuccess,
+		"exclude_soft_deleted": req.ExcludeSoftDeleted,
+		"reapply_masking":      req.ReapplyMasking,
+		"model_filter":         req.Model,
+	})
+
+	filename := fmt.Sprintf("ai-routing-%s-%s.jsonl", req.Format, time.Now().UTC().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("X-Export-Count", strconv.Itoa(count))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
 }
 
 // Legal Documents
@@ -1004,5 +1838,3 @@ func (h *AdminHandlers) DeleteLegalDocument(w http.ResponseWriter, r *http.Reque
 	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "legal.delete", "legal_document", id.String(), nil)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
-var _ = time.Now

@@ -64,6 +64,11 @@ func (r *PolicyGroupRepo) List(ctx context.Context) ([]domain.PolicyGroup, error
 			return nil, err
 		}
 		groups[i].AllowedModelIDs = ids
+		scopeIDs, err := r.GetLogViewGroupIDs(ctx, groups[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		groups[i].LogViewGroupIDs = scopeIDs
 	}
 	return groups, nil
 }
@@ -108,7 +113,33 @@ func (r *PolicyGroupRepo) getOne(ctx context.Context, q DBTX, where string, arg 
 		return g, err
 	}
 	g.AllowedModelIDs = ids
+	scopeIDs, err := r.getLogViewGroupIDsTx(ctx, q, g.ID)
+	if err != nil {
+		return g, err
+	}
+	g.LogViewGroupIDs = scopeIDs
 	return g, nil
+}
+
+func (r *PolicyGroupRepo) GetLogViewGroupIDs(ctx context.Context, groupID uuid.UUID) ([]uuid.UUID, error) {
+	return r.getLogViewGroupIDsTx(ctx, r.pool, groupID)
+}
+
+func (r *PolicyGroupRepo) getLogViewGroupIDsTx(ctx context.Context, q DBTX, groupID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.Query(ctx, "SELECT target_group_id FROM policy_group_log_scopes WHERE policy_group_id = $1", groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (r *PolicyGroupRepo) GetAllowedModelIDs(ctx context.Context, groupID uuid.UUID) ([]uuid.UUID, error) {
@@ -169,6 +200,9 @@ func (r *PolicyGroupRepo) Create(ctx context.Context, g domain.PolicyGroup) (dom
 	if err := replaceGroupModels(ctx, tx, g.ID, g.AllowedModelIDs); err != nil {
 		return g, err
 	}
+	if err := replaceGroupLogScopes(ctx, tx, g.ID, g.LogViewGroupIDs); err != nil {
+		return g, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return g, err
 	}
@@ -219,6 +253,9 @@ func (r *PolicyGroupRepo) Update(ctx context.Context, g domain.PolicyGroup) (dom
 	if err := replaceGroupModels(ctx, tx, g.ID, g.AllowedModelIDs); err != nil {
 		return g, err
 	}
+	if err := replaceGroupLogScopes(ctx, tx, g.ID, g.LogViewGroupIDs); err != nil {
+		return g, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return g, err
 	}
@@ -265,4 +302,74 @@ func replaceGroupModels(ctx context.Context, tx DBTX, groupID uuid.UUID, modelID
 		}
 	}
 	return nil
+}
+
+func replaceGroupLogScopes(ctx context.Context, tx DBTX, groupID uuid.UUID, targetGroupIDs []uuid.UUID) error {
+	if _, err := tx.Exec(ctx, "DELETE FROM policy_group_log_scopes WHERE policy_group_id = $1", groupID); err != nil {
+		return err
+	}
+	for _, tid := range targetGroupIDs {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO policy_group_log_scopes (policy_group_id, target_group_id)
+			VALUES ($1, $2) ON CONFLICT DO NOTHING
+		`, groupID, tid); err != nil {
+			return mapPGError(err)
+		}
+	}
+	return nil
+}
+
+// DefaultPolicyGroupTemplates returns ready-to-use enterprise role presets (docs/policy-groups.md).
+func DefaultPolicyGroupTemplates() []domain.PolicyGroupTemplate {
+	return []domain.PolicyGroupTemplate{
+		{
+			Slug:        "ops-admin",
+			Name:        "운영 관리자",
+			Description: "시스템 설정·프로바이더·모델·사용자·비용 관리 권한 (대화 본문 열람 제외)",
+			QuotaMode:   domain.QuotaModeUnlimited,
+			QuotaLimit:  0,
+			ResetCycle:  domain.ResetCycleNever,
+			Permissions: []string{
+				domain.PermSelfKeys,
+				domain.PermSelfUsage,
+				domain.PermSelfBYOK,
+				domain.PermAdminSettings,
+				domain.PermAdminProviders,
+				domain.PermAdminModels,
+				domain.PermAdminUsers,
+				domain.PermAdminGroups,
+				domain.PermAdminBilling,
+				domain.PermAdminLogsMetadata,
+			},
+		},
+		{
+			Slug:        "auditor",
+			Name:        "전사 감사자",
+			Description: "전체 사용자 요청 메타데이터·대화 본문 열람 및 데이터셋 내보내기 전용 권한",
+			QuotaMode:   domain.QuotaModeTokens,
+			QuotaLimit:  0,
+			ResetCycle:  domain.ResetCycleMonthlyDay,
+			Permissions: []string{
+				domain.PermSelfKeys,
+				domain.PermSelfUsage,
+				domain.PermAdminLogsMetadata,
+				domain.PermAdminLogsBody,
+				domain.PermAdminLogsExport,
+			},
+		},
+		{
+			Slug:        "team-auditor",
+			Name:        "지정 그룹 감사자",
+			Description: "관리자가 지정한 특정 정책 그룹 소속 사용자의 기록과 대화 본문만 열람",
+			QuotaMode:   domain.QuotaModeTokens,
+			QuotaLimit:  0,
+			ResetCycle:  domain.ResetCycleMonthlyDay,
+			Permissions: []string{
+				domain.PermSelfKeys,
+				domain.PermSelfUsage,
+				domain.PermAdminLogsScopedMetadata,
+				domain.PermAdminLogsScopedBody,
+			},
+		},
+	}
 }

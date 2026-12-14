@@ -3,20 +3,89 @@ package routing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
+	"sync"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
+	"github.com/google/uuid"
 )
 
+type KeyPoolEntry struct {
+	ID     string `json:"id,omitempty"`
+	Label  string `json:"label,omitempty"`
+	APIKey string `json:"api_key"`
+}
+
 type DecryptedCredentials struct {
-	APIKey      string            `json:"api_key"`
-	HeaderName  string            `json:"header_name"`
-	HeaderValue string            `json:"header_value"`
+	APIKey      string            `json:"api_key,omitempty"`
+	APIKeys     []KeyPoolEntry    `json:"api_keys,omitempty"`
+	HeaderName  string            `json:"header_name,omitempty"`
+	HeaderValue string            `json:"header_value,omitempty"`
 	Extra       map[string]string `json:"extra,omitempty"`
+}
+
+// EffectiveAPIKeys returns all configured non-empty API keys in pool order (falling back to single APIKey).
+func (c DecryptedCredentials) EffectiveAPIKeys() []string {
+	var out []string
+	for _, entry := range c.APIKeys {
+		if k := strings.TrimSpace(entry.APIKey); k != "" {
+			out = append(out, k)
+		}
+	}
+	if len(out) == 0 {
+		if k := strings.TrimSpace(c.APIKey); k != "" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// SummarizeCredentials returns the number of API keys and non-sensitive masked hints for UI display.
+func SummarizeCredentials(creds DecryptedCredentials) (int, []string) {
+	if len(creds.APIKeys) > 0 {
+		hints := make([]string, 0, len(creds.APIKeys))
+		count := 0
+		for i, e := range creds.APIKeys {
+			k := strings.TrimSpace(e.APIKey)
+			if k == "" {
+				continue
+			}
+			count++
+			prefix := maskKeyPrefix(k)
+			label := strings.TrimSpace(e.Label)
+			if label == "" {
+				label = fmt.Sprintf("Key #%d", i+1)
+			}
+			hints = append(hints, fmt.Sprintf("%s (%s)", label, prefix))
+		}
+		if count > 0 {
+			return count, hints
+		}
+	}
+	if k := strings.TrimSpace(creds.APIKey); k != "" {
+		return 1, []string{maskKeyPrefix(k)}
+	}
+	if strings.TrimSpace(creds.HeaderValue) != "" {
+		return 1, []string{strings.TrimSpace(creds.HeaderName)}
+	}
+	return 0, nil
+}
+
+func maskKeyPrefix(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) <= 8 {
+		if len(raw) <= 3 {
+			return "***"
+		}
+		return raw[:3] + "…"
+	}
+	return raw[:8] + "…"
 }
 
 type ResolvedTarget struct {
@@ -24,28 +93,200 @@ type ResolvedTarget struct {
 	UpstreamModel    domain.UpstreamModel
 	ProviderInstance domain.ProviderInstance
 	Credentials      DecryptedCredentials
+	KeyPool          []string
 	Context1M        bool
+	IsBYOK           bool
+	BYOKKeyID        *uuid.UUID
 }
 
 type Resolver struct {
-	providers *repository.ProviderRepo
-	cipher    storage.KeyCipher
+	providers  *repository.ProviderRepo
+	cipher     storage.KeyCipher
+	byok       *repository.BYOKRepo
+	settings   *repository.SettingsRepo
+	rrMu       sync.Mutex
+	rrCounters map[string]uint64
 }
 
 func NewResolver(providers *repository.ProviderRepo, cipher storage.KeyCipher) *Resolver {
-	return &Resolver{providers: providers, cipher: cipher}
+	return &Resolver{
+		providers:  providers,
+		cipher:     cipher,
+		rrCounters: map[string]uint64{},
+	}
+}
+
+func (r *Resolver) WithBYOK(byok *repository.BYOKRepo, settings *repository.SettingsRepo) *Resolver {
+	r.byok = byok
+	r.settings = settings
+	return r
+}
+
+func (r *Resolver) nextCounter(key string) uint64 {
+	r.rrMu.Lock()
+	defer r.rrMu.Unlock()
+	if r.rrCounters == nil {
+		r.rrCounters = map[string]uint64{}
+	}
+	v := r.rrCounters[key]
+	r.rrCounters[key] = v + 1
+	return v
+}
+
+func (r *Resolver) rotateKeyPool(providerKey string, keys []string) []string {
+	if len(keys) <= 1 {
+		return append([]string(nil), keys...)
+	}
+	start := int(r.nextCounter("keypool:"+providerKey) % uint64(len(keys)))
+	rotated := make([]string, 0, len(keys))
+	for i := 0; i < len(keys); i++ {
+		rotated = append(rotated, keys[(start+i)%len(keys)])
+	}
+	return rotated
 }
 
 func (r *Resolver) ListAllowedModels(ctx context.Context, group domain.PolicyGroup) ([]domain.VirtualModel, error) {
 	return r.providers.ListAllowedVirtualModelsForGroup(ctx, group)
 }
 
+// ListAllowedModelsForUser returns model names permitted for the user's policy group plus
+// the user's own enabled BYOK models (respecting system byok_enabled, self.byok, and optional API key byok_mode).
+func (r *Resolver) ListAllowedModelsForUser(ctx context.Context, user domain.User, key *domain.APIKey) ([]string, error) {
+	seen := map[string]struct{}{}
+	out := []string{}
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || containsWildcard(name) {
+			return
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+
+	byokMode := domain.BYOKModeAuto
+	if key != nil && key.BYOKMode != "" {
+		byokMode = key.BYOKMode
+	}
+
+	if byokMode != domain.BYOKModeOnly && user.PolicyGroup != nil {
+		vms, err := r.providers.ListAllowedVirtualModelsForGroup(ctx, *user.PolicyGroup)
+		if err != nil {
+			return nil, err
+		}
+		for _, vm := range vms {
+			add(vm.Name)
+		}
+	}
+
+	if byokMode != domain.BYOKModeSharedOnly && r.canUseBYOK(ctx, user) {
+		bkeys, err := r.byok.ListByUser(ctx, user.ID)
+		if err == nil {
+			for _, bk := range bkeys {
+				if !bk.Enabled {
+					continue
+				}
+				for _, m := range bk.AllowedModels {
+					add(m)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *Resolver) canUseBYOK(ctx context.Context, user domain.User) bool {
+	if r.byok == nil || user.PolicyGroup == nil {
+		return false
+	}
+	if !domain.HasPermission(user.PolicyGroup.Permissions, domain.PermSelfBYOK) {
+		return false
+	}
+	if r.settings != nil {
+		cfg, err := r.settings.GetTyped(ctx)
+		if err != nil || !cfg.BYOKEnabled {
+			return false
+		}
+	}
+	return true
+}
+
 // Resolve translates a client-requested model string (with optional "[1m]" suffix or glob alias)
-// into the highest-priority enabled upstream model target allowed for the user's policy group.
+// into the highest-priority enabled shared upstream model target allowed for the user's policy group.
 func (r *Resolver) Resolve(ctx context.Context, group domain.PolicyGroup, requestedModel string) (ResolvedTarget, error) {
-	allVMs, err := r.providers.ListVirtualModels(ctx)
+	candidates, err := r.ResolveSharedCandidates(ctx, group, requestedModel)
 	if err != nil {
 		return ResolvedTarget{}, err
+	}
+	return candidates[0], nil
+}
+
+// ResolveCandidates returns the ordered list of execution candidates (combining user BYOK keys
+// and shared virtual model targets with weighted load-balancing and priority-ordered Fallback).
+func (r *Resolver) ResolveCandidates(
+	ctx context.Context,
+	user domain.User,
+	key domain.APIKey,
+	requestedModel string,
+) ([]ResolvedTarget, error) {
+	if user.PolicyGroup == nil {
+		return nil, domain.ErrModelNotAllowed
+	}
+	byokMode := key.BYOKMode
+	if byokMode == "" {
+		byokMode = domain.BYOKModeAuto
+	}
+
+	var preferBYOK, fallbackBYOK []ResolvedTarget
+	if byokMode != domain.BYOKModeSharedOnly && r.canUseBYOK(ctx, user) {
+		pList, fList, err := r.resolveBYOKCandidates(ctx, user.ID, requestedModel)
+		if err == nil {
+			preferBYOK = pList
+			fallbackBYOK = fList
+		}
+	}
+
+	if byokMode == domain.BYOKModeOnly {
+		all := append(preferBYOK, fallbackBYOK...)
+		if len(all) == 0 {
+			if !r.canUseBYOK(ctx, user) {
+				return nil, domain.ErrBYOKDisabled
+			}
+			return nil, domain.ErrModelNotFound
+		}
+		return all, nil
+	}
+
+	shared, sharedErr := r.ResolveSharedCandidates(ctx, *user.PolicyGroup, requestedModel)
+	if byokMode == domain.BYOKModeSharedOnly {
+		if sharedErr != nil {
+			return nil, sharedErr
+		}
+		return shared, nil
+	}
+
+	// Auto mode: prefer_byok=true first -> shared virtual model targets -> prefer_byok=false BYOK
+	combined := make([]ResolvedTarget, 0, len(preferBYOK)+len(shared)+len(fallbackBYOK))
+	combined = append(combined, preferBYOK...)
+	combined = append(combined, shared...)
+	combined = append(combined, fallbackBYOK...)
+	if len(combined) == 0 {
+		if sharedErr != nil {
+			return nil, sharedErr
+		}
+		return nil, domain.ErrModelNotFound
+	}
+	return combined, nil
+}
+
+// ResolveSharedCandidates returns all enabled shared upstream targets for a virtual model,
+// ordered by priority ascending with weighted round-robin ordering within equal priority tiers.
+func (r *Resolver) ResolveSharedCandidates(ctx context.Context, group domain.PolicyGroup, requestedModel string) ([]ResolvedTarget, error) {
+	allVMs, err := r.providers.ListVirtualModels(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	// 1. Explicit match (exact name or alias/glob) using full requestedModel takes highest precedence.
@@ -62,23 +303,20 @@ func (r *Resolver) Resolve(ctx context.Context, group domain.PolicyGroup, reques
 		}
 	}
 	if !ok {
-		return ResolvedTarget{}, domain.ErrModelNotFound
+		return nil, domain.ErrModelNotFound
 	}
 
 	if !group.AllowAllModels && !slices.Contains(group.AllowedModelIDs, vm.ID) {
-		return ResolvedTarget{}, domain.ErrModelNotAllowed
+		return nil, domain.ErrModelNotAllowed
 	}
 
 	if len(vm.Targets) == 0 {
-		return ResolvedTarget{}, domain.ErrNoHealthyTarget
+		return nil, domain.ErrNoHealthyTarget
 	}
 
-	targets := append([]domain.VirtualModelTarget(nil), vm.Targets...)
-	sort.SliceStable(targets, func(i, j int) bool {
-		return targets[i].Priority < targets[j].Priority
-	})
-
-	for _, t := range targets {
+	orderedTargets := r.orderTargetsByPriorityAndWeight(vm.ID.String(), vm.Targets)
+	candidates := make([]ResolvedTarget, 0, len(orderedTargets))
+	for _, t := range orderedTargets {
 		if !t.Enabled {
 			continue
 		}
@@ -90,28 +328,168 @@ func (r *Resolver) Resolve(ctx context.Context, group domain.PolicyGroup, reques
 		if err != nil || !pi.Enabled {
 			continue
 		}
-		creds, err := r.decryptCredentials(pi)
+		creds, err := r.decryptCredentials(pi.EncryptedCredentials)
 		if err != nil {
-			return ResolvedTarget{}, fmt.Errorf("decrypt credentials for provider %s: %w", pi.Name, err)
+			return nil, fmt.Errorf("decrypt credentials for provider %s: %w", pi.Name, err)
 		}
-		return ResolvedTarget{
+		candidates = append(candidates, ResolvedTarget{
 			VirtualModel:     vm,
 			UpstreamModel:    um,
 			ProviderInstance: pi,
 			Credentials:      creds,
+			KeyPool:          r.rotateKeyPool(pi.ID.String(), creds.EffectiveAPIKeys()),
 			Context1M:        context1M,
-		}, nil
+			IsBYOK:           false,
+		})
 	}
 
-	return ResolvedTarget{}, domain.ErrNoHealthyTarget
+	if len(candidates) == 0 {
+		return nil, domain.ErrNoHealthyTarget
+	}
+	return candidates, nil
 }
 
-func (r *Resolver) decryptCredentials(pi domain.ProviderInstance) (DecryptedCredentials, error) {
+func (r *Resolver) resolveBYOKCandidates(ctx context.Context, userID uuid.UUID, requestedModel string) (prefer []ResolvedTarget, fallback []ResolvedTarget, err error) {
+	keys, err := r.byok.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	base, has1M := ParseModelSuffix(requestedModel)
+	for _, bk := range keys {
+		if !bk.Enabled {
+			continue
+		}
+		matched, use1M := matchBYOKModels(bk.AllowedModels, requestedModel, base, has1M)
+		if !matched {
+			continue
+		}
+		creds, derr := r.decryptCredentials(bk.EncryptedCredentials)
+		if derr != nil {
+			continue
+		}
+		upstreamCode := requestedModel
+		if use1M {
+			upstreamCode = base
+		}
+		bkID := bk.ID
+		cand := ResolvedTarget{
+			VirtualModel: domain.VirtualModel{
+				Name:                     requestedModel,
+				UnsupportedFeaturePolicy: domain.UnsupportedPolicyError,
+				Enabled:                  true,
+			},
+			UpstreamModel: domain.UpstreamModel{
+				ProviderInstanceID: bk.ID,
+				ProviderName:       "BYOK:" + bk.Name,
+				AdapterType:        bk.AdapterType,
+				UpstreamModelID:    upstreamCode,
+				DisplayName:        upstreamCode,
+				PricingVersion:     1,
+				Enabled:            true,
+			},
+			ProviderInstance: domain.ProviderInstance{
+				ID:          bk.ID,
+				Name:        "BYOK:" + bk.Name,
+				AdapterType: bk.AdapterType,
+				BaseURL:     bk.BaseURL,
+				AuthType:    bk.AuthType,
+				Enabled:     true,
+			},
+			Credentials: creds,
+			KeyPool:     r.rotateKeyPool("byok:"+bk.ID.String(), creds.EffectiveAPIKeys()),
+			Context1M:   use1M,
+			IsBYOK:      true,
+			BYOKKeyID:   &bkID,
+		}
+		if bk.PreferBYOK {
+			prefer = append(prefer, cand)
+		} else {
+			fallback = append(fallback, cand)
+		}
+	}
+	return prefer, fallback, nil
+}
+
+func matchBYOKModels(allowed []string, requested, base string, has1M bool) (matched bool, context1M bool) {
+	for _, m := range allowed {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		if m == requested || (containsWildcard(m) && MatchModelPattern(m, requested)) {
+			return true, false
+		}
+	}
+	if has1M {
+		for _, m := range allowed {
+			m = strings.TrimSpace(m)
+			if m == "" {
+				continue
+			}
+			if m == base || (containsWildcard(m) && MatchModelPattern(m, base)) {
+				return true, true
+			}
+		}
+	}
+	return false, false
+}
+
+func (r *Resolver) orderTargetsByPriorityAndWeight(vmKey string, raw []domain.VirtualModelTarget) []domain.VirtualModelTarget {
+	targets := append([]domain.VirtualModelTarget(nil), raw...)
+	sort.SliceStable(targets, func(i, j int) bool {
+		return targets[i].Priority < targets[j].Priority
+	})
+
+	out := make([]domain.VirtualModelTarget, 0, len(targets))
+	for i := 0; i < len(targets); {
+		j := i + 1
+		for j < len(targets) && targets[j].Priority == targets[i].Priority {
+			j++
+		}
+		tier := targets[i:j]
+		if len(tier) == 1 {
+			out = append(out, tier[0])
+		} else {
+			totalWeight := 0
+			for _, t := range tier {
+				w := t.Weight
+				if w <= 0 {
+					w = 1
+				}
+				totalWeight += w
+			}
+			slot := int(r.nextCounter(fmt.Sprintf("vm:%s:prio:%d", vmKey, tier[0].Priority)) % uint64(totalWeight))
+			primaryIdx := 0
+			acc := 0
+			for idx, t := range tier {
+				w := t.Weight
+				if w <= 0 {
+					w = 1
+				}
+				acc += w
+				if slot < acc {
+					primaryIdx = idx
+					break
+				}
+			}
+			for k := 0; k < len(tier); k++ {
+				out = append(out, tier[(primaryIdx+k)%len(tier)])
+			}
+		}
+		i = j
+	}
+	return out
+}
+
+func (r *Resolver) decryptCredentials(encrypted string) (DecryptedCredentials, error) {
 	var creds DecryptedCredentials
-	if pi.EncryptedCredentials == "" {
+	if encrypted == "" {
 		return creds, nil
 	}
-	raw, err := r.cipher.Decrypt(pi.EncryptedCredentials)
+	if r.cipher == nil {
+		return creds, errors.New("cipher not configured")
+	}
+	raw, err := r.cipher.Decrypt(encrypted)
 	if err != nil {
 		return creds, err
 	}

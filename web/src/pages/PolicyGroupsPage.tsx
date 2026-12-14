@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
-import { api, APIError, type PolicyGroup, type VirtualModel } from '@/lib/api';
+import { Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { api, APIError, type PolicyGroup, type PolicyGroupTemplate, type VirtualModel } from '@/lib/api';
 import { formatCost, nanoUSDToUSD, usdToNanoUSD } from '@/lib/currency';
 import { useAuth } from '@/context/AuthContext';
 import { formatTokens } from '@/lib/utils';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -19,6 +19,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 const ALL_PERMISSIONS = [
   'self.keys',
   'self.usage',
+  'self.byok',
   'admin.settings',
   'admin.providers',
   'admin.models',
@@ -27,6 +28,10 @@ const ALL_PERMISSIONS = [
   'admin.billing',
   'admin.logs.metadata',
   'admin.logs.body',
+  'admin.logs.scoped.metadata',
+  'admin.logs.scoped.body',
+  'admin.logs.delete',
+  'admin.logs.export',
 ];
 
 type TriState = 'inherit' | 'true' | 'false';
@@ -48,6 +53,7 @@ export function PolicyGroupsPage() {
   const { t } = useTranslation();
   const { display } = useAuth();
   const [groups, setGroups] = useState<PolicyGroup[]>([]);
+  const [templates, setTemplates] = useState<PolicyGroupTemplate[]>([]);
   const [models, setModels] = useState<VirtualModel[]>([]);
   const [error, setError] = useState('');
 
@@ -65,7 +71,8 @@ export function PolicyGroupsPage() {
   const [rpmLimit, setRpmLimit] = useState(0);
   const [allowAllModels, setAllowAllModels] = useState(true);
   const [allowedModelIDs, setAllowedModelIDs] = useState<string[]>([]);
-  const [permissions, setPermissions] = useState<string[]>(['self.keys', 'self.usage']);
+  const [permissions, setPermissions] = useState<string[]>(['self.keys', 'self.usage', 'self.byok']);
+  const [logViewGroupIDs, setLogViewGroupIDs] = useState<string[]>([]);
   const [logForceOv, setLogForceOv] = useState<TriState>('inherit');
   const [logUserChoiceOv, setLogUserChoiceOv] = useState<TriState>('inherit');
   const [logSelfViewOv, setLogSelfViewOv] = useState<TriState>('inherit');
@@ -74,9 +81,14 @@ export function PolicyGroupsPage() {
 
   const load = useCallback(async () => {
     try {
-      const [gRes, mRes] = await Promise.all([api.adminPolicyGroups(), api.adminVirtualModels()]);
+      const [gRes, mRes, tRes] = await Promise.all([
+        api.adminPolicyGroups(),
+        api.adminVirtualModels(),
+        api.adminPolicyGroupTemplates().catch(() => ({ templates: [] })),
+      ]);
       setGroups(gRes.policy_groups);
       setModels(mRes.virtual_models);
+      setTemplates(tRes.templates);
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Failed to load policy groups');
     }
@@ -100,7 +112,32 @@ export function PolicyGroupsPage() {
     setRpmLimit(0);
     setAllowAllModels(true);
     setAllowedModelIDs([]);
-    setPermissions(['self.keys', 'self.usage']);
+    setPermissions(['self.keys', 'self.usage', 'self.byok']);
+    setLogViewGroupIDs([]);
+    setLogForceOv('inherit');
+    setLogUserChoiceOv('inherit');
+    setLogSelfViewOv('inherit');
+    setLogSelfDeleteOv('inherit');
+    setLogSelfUsageOv('inherit');
+    setOpen(true);
+  };
+
+  const openFromTemplate = (tpl: PolicyGroupTemplate) => {
+    setEditing(null);
+    setStep(0);
+    setSlug(tpl.slug);
+    setName(tpl.name);
+    setDescription(tpl.description);
+    setQuotaMode(tpl.quota_mode);
+    setQuotaInput(String(tpl.quota_limit));
+    setResetCycle(tpl.reset_cycle);
+    setResetDay(1);
+    setResetInterval(30);
+    setRpmLimit(0);
+    setAllowAllModels(true);
+    setAllowedModelIDs([]);
+    setPermissions(tpl.permissions);
+    setLogViewGroupIDs([]);
     setLogForceOv('inherit');
     setLogUserChoiceOv('inherit');
     setLogSelfViewOv('inherit');
@@ -124,6 +161,7 @@ export function PolicyGroupsPage() {
     setAllowAllModels(g.allow_all_models);
     setAllowedModelIDs(g.allowed_model_ids || []);
     setPermissions(g.permissions || []);
+    setLogViewGroupIDs(g.log_view_group_ids || []);
     setLogForceOv(toTri(g.log_force_override));
     setLogUserChoiceOv(toTri(g.log_user_choice_override));
     setLogSelfViewOv(toTri(g.log_self_view_override));
@@ -159,6 +197,7 @@ export function PolicyGroupsPage() {
       allow_all_models: allowAllModels,
       allowed_model_ids: allowAllModels ? [] : allowedModelIDs,
       permissions,
+      log_view_group_ids: logViewGroupIDs,
       log_force_override: fromTri(logForceOv),
       log_user_choice_override: fromTri(logUserChoiceOv),
       log_self_view_override: fromTri(logSelfViewOv),
@@ -186,6 +225,13 @@ export function PolicyGroupsPage() {
     setAllowedModelIDs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
+  const toggleScopeGroup = (id: string) => {
+    setLogViewGroupIDs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const hasScopedLogPerm =
+    permissions.includes('admin.logs.scoped.metadata') || permissions.includes('admin.logs.scoped.body');
+
   const stepLabels: Array<{ idx: GroupStep; label: string }> = [
     { idx: 0, label: t('groups.stepBasic') },
     { idx: 1, label: t('groups.stepQuotaModels') },
@@ -204,6 +250,26 @@ export function PolicyGroupsPage() {
 
       {error && <Alert variant="destructive">{error}</Alert>}
 
+      {templates.length > 0 && (
+        <Card className="bg-muted/20">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-sm flex items-center gap-1.5">
+              <Sparkles className="h-4 w-4 text-primary" />
+              {t('groups.templatesTitle')}
+            </CardTitle>
+            <CardDescription className="text-xs">{t('groups.templatesDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            {templates.map((tpl) => (
+              <Button key={tpl.slug} variant="outline" size="sm" onClick={() => openFromTemplate(tpl)}>
+                <Plus className="h-3.5 w-3.5" />
+                {tpl.name} ({tpl.slug})
+              </Button>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle>{t('groups.listTitle')}</CardTitle>
@@ -216,6 +282,7 @@ export function PolicyGroupsPage() {
                 <TableHead>{t('groups.quotaMode')}</TableHead>
                 <TableHead>{t('groups.resetCycle')}</TableHead>
                 <TableHead>Models</TableHead>
+                <TableHead>{t('groups.logScopeCol')}</TableHead>
                 <TableHead>{t('common.actions')}</TableHead>
               </TableRow>
             </TableHeader>
@@ -238,6 +305,17 @@ export function PolicyGroupsPage() {
                   <TableCell className="text-xs">{g.reset_cycle}</TableCell>
                   <TableCell className="text-xs">
                     {g.allow_all_models ? t('common.all') : `${(g.allowed_model_ids || []).length} models`}
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    {g.permissions.includes('*') || g.permissions.includes('admin.logs.metadata') ? (
+                      <Badge variant="outline">{t('groups.logScopeAll')}</Badge>
+                    ) : (g.log_view_group_ids || []).length > 0 ? (
+                      <Badge variant="secondary">
+                        {t('groups.logScopeGroups', { count: g.log_view_group_ids.length })}
+                      </Badge>
+                    ) : (
+                      <span className="text-muted-foreground">-</span>
+                    )}
                   </TableCell>
                   <TableCell className="flex gap-1.5">
                     <Button variant="outline" size="sm" onClick={() => openEdit(g)}>
@@ -444,13 +522,32 @@ export function PolicyGroupsPage() {
                 </div>
 
                 {!editing?.is_admin_group && (
-                  <div className="space-y-1.5 border rounded p-2.5">
+                  <div className="space-y-2 border rounded p-2.5">
                     <Label className="text-xs font-semibold">{t('groups.permissions')}</Label>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                       {ALL_PERMISSIONS.map((p) => (
                         <label key={p} className="flex items-center gap-1.5 text-xs cursor-pointer">
                           <input type="checkbox" checked={permissions.includes(p)} onChange={() => togglePerm(p)} />
-                          {p}
+                          <span className="font-mono text-[11px]">{p}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {!editing?.is_admin_group && hasScopedLogPerm && (
+                  <div className="space-y-1.5 border rounded p-2.5 bg-muted/30">
+                    <Label className="text-xs font-semibold">{t('groups.scopedTargetGroupsTitle')}</Label>
+                    <p className="text-[11px] text-muted-foreground">{t('groups.scopedTargetGroupsDesc')}</p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {groups.map((targetG) => (
+                        <label key={targetG.id} className="flex items-center gap-1.5 text-xs cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={logViewGroupIDs.includes(targetG.id)}
+                            onChange={() => toggleScopeGroup(targetG.id)}
+                          />
+                          {targetG.name} ({targetG.slug})
                         </label>
                       ))}
                     </div>

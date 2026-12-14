@@ -3,12 +3,15 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
@@ -17,6 +20,7 @@ type AuthHandlers struct {
 	secureCookies bool
 	legal         *repository.LegalRepo
 	settings      *repository.SettingsRepo
+	phase3        *repository.Phase3AuthRepo
 }
 
 func NewAuthHandlers(authSvc *auth.Service, secureCookies bool) *AuthHandlers {
@@ -26,6 +30,11 @@ func NewAuthHandlers(authSvc *auth.Service, secureCookies bool) *AuthHandlers {
 func (h *AuthHandlers) WithPhase2(legalRepo *repository.LegalRepo, settings *repository.SettingsRepo) *AuthHandlers {
 	h.legal = legalRepo
 	h.settings = settings
+	return h
+}
+
+func (h *AuthHandlers) WithPhase3(phase3 *repository.Phase3AuthRepo) *AuthHandlers {
+	h.phase3 = phase3
 	return h
 }
 
@@ -61,6 +70,43 @@ func (h *AuthHandlers) Status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
+func (h *AuthHandlers) ValidateInvite(w http.ResponseWriter, r *http.Request) {
+	if h.phase3 == nil {
+		writeJSONError(w, http.StatusNotFound, "invite_invalid", "Invite not found")
+		return
+	}
+	code := strings.TrimSpace(chi.URLParam(r, "code"))
+	inv, err := h.phase3.GetValidInviteByCode(r.Context(), code)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"valid":                  true,
+		"code":                   inv.Code,
+		"policy_group_name":      inv.PolicyGroupName,
+		"invited_email":          inv.InvitedEmail,
+		"initial_topup_tokens":   inv.InitialTopupTokens,
+		"initial_topup_nano_usd": inv.InitialTopupNanoUSD,
+		"expires_at":             inv.ExpiresAt,
+	})
+}
+
+func (h *AuthHandlers) SendVerificationCode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request payload")
+		return
+	}
+	if err := h.authSvc.SendSignupVerificationCode(r.Context(), req.Email); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (h *AuthHandlers) Signup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email               string      `json:"email"`
@@ -68,12 +114,22 @@ func (h *AuthHandlers) Signup(w http.ResponseWriter, r *http.Request) {
 		Password            string      `json:"password"`
 		AcceptedDocumentIDs []uuid.UUID `json:"accepted_document_ids"`
 		Locale              string      `json:"locale"`
+		InviteCode          string      `json:"invite_code"`
+		VerificationCode    string      `json:"verification_code"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request payload")
 		return
 	}
-	bundle, err := h.authSvc.SignupWithOptions(r.Context(), req.Email, req.DisplayName, req.Password, req.AcceptedDocumentIDs, req.Locale)
+	bundle, err := h.authSvc.SignupPhase3(r.Context(), auth.SignupInput{
+		Email:               req.Email,
+		DisplayName:         req.DisplayName,
+		Password:            req.Password,
+		AcceptedDocumentIDs: req.AcceptedDocumentIDs,
+		Locale:              req.Locale,
+		InviteCode:          req.InviteCode,
+		VerificationCode:    req.VerificationCode,
+	})
 	if err != nil {
 		mapDomainError(w, err)
 		return
@@ -94,7 +150,35 @@ func (h *AuthHandlers) Login(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request payload")
 		return
 	}
-	bundle, err := h.authSvc.Login(r.Context(), req.Email, req.Password)
+	res, err := h.authSvc.LoginWith2FA(r.Context(), req.Email, req.Password)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	if res.MFARequired {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"mfa_required": true,
+			"mfa_token":    res.MFAToken,
+		})
+		return
+	}
+	h.setSessionCookie(w, res.Bundle.SessionToken, res.Bundle.ExpiresAt)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":       res.Bundle.User,
+		"csrf_token": res.Bundle.CSRFToken,
+	})
+}
+
+func (h *AuthHandlers) VerifyLogin2FA(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MFAToken string `json:"mfa_token"`
+		Code     string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request payload")
+		return
+	}
+	bundle, err := h.authSvc.VerifyLogin2FA(r.Context(), req.MFAToken, req.Code)
 	if err != nil {
 		mapDomainError(w, err)
 		return
@@ -104,6 +188,91 @@ func (h *AuthHandlers) Login(w http.ResponseWriter, r *http.Request) {
 		"user":       bundle.User,
 		"csrf_token": bundle.CSRFToken,
 	})
+}
+
+// OIDC SSO endpoints
+
+func (h *AuthHandlers) OIDCStart(w http.ResponseWriter, r *http.Request) {
+	targetURL, err := h.authSvc.StartOIDCLogin(r.Context(), requestOrigin(r))
+	if err != nil {
+		http.Redirect(w, r, "/?sso_error="+url.QueryEscape(err.Error()), http.StatusFound)
+		return
+	}
+	http.Redirect(w, r, targetURL, http.StatusFound)
+}
+
+func (h *AuthHandlers) OIDCCallback(w http.ResponseWriter, r *http.Request) {
+	if errParam := strings.TrimSpace(r.URL.Query().Get("error")); errParam != "" {
+		desc := strings.TrimSpace(r.URL.Query().Get("error_description"))
+		msg := errParam
+		if desc != "" {
+			msg += ": " + desc
+		}
+		http.Redirect(w, r, "/?sso_error="+url.QueryEscape(msg), http.StatusFound)
+		return
+	}
+	state := r.URL.Query().Get("state")
+	code := r.URL.Query().Get("code")
+	res, err := h.authSvc.CompleteOIDCCallback(r.Context(), state, code)
+	if err != nil {
+		http.Redirect(w, r, "/?sso_error="+url.QueryEscape(err.Error()), http.StatusFound)
+		return
+	}
+	if res.MFARequired {
+		http.Redirect(w, r, "/?mfa_token="+url.QueryEscape(res.MFAToken), http.StatusFound)
+		return
+	}
+	h.setSessionCookie(w, res.Bundle.SessionToken, res.Bundle.ExpiresAt)
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// SAML 2.0 SSO endpoints
+
+func (h *AuthHandlers) SAMLMetadata(w http.ResponseWriter, r *http.Request) {
+	xmlDoc, err := h.authSvc.BuildSAMLMetadata(r.Context(), requestOrigin(r))
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/samlmetadata+xml; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(xmlDoc))
+}
+
+func (h *AuthHandlers) SAMLStart(w http.ResponseWriter, r *http.Request) {
+	targetURL, err := h.authSvc.StartSAMLLogin(r.Context(), requestOrigin(r))
+	if err != nil {
+		http.Redirect(w, r, "/?sso_error="+url.QueryEscape(err.Error()), http.StatusFound)
+		return
+	}
+	http.Redirect(w, r, targetURL, http.StatusFound)
+}
+
+func (h *AuthHandlers) SAMLACS(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_form", "Failed to parse SAML ACS form payload")
+		return
+	}
+	samlResp := r.PostFormValue("SAMLResponse")
+	if strings.TrimSpace(samlResp) == "" {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "SAMLResponse is required")
+		return
+	}
+	res, err := h.authSvc.CompleteSAMLACS(r.Context(), samlResp, requestOrigin(r))
+	if err != nil {
+		if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json") {
+			mapDomainError(w, err)
+			return
+		}
+		http.Redirect(w, r, "/?sso_error="+url.QueryEscape(err.Error()), http.StatusFound)
+		return
+	}
+	if res.MFARequired {
+		http.Redirect(w, r, "/?mfa_token="+url.QueryEscape(res.MFAToken), http.StatusFound)
+		return
+	}
+	h.setSessionCookie(w, res.Bundle.SessionToken, res.Bundle.ExpiresAt)
+	http.Redirect(w, r, "/", http.StatusFound)
 }
 
 func (h *AuthHandlers) Logout(w http.ResponseWriter, r *http.Request) {
@@ -133,4 +302,19 @@ func (h *AuthHandlers) setSessionCookie(w http.ResponseWriter, token string, exp
 		SameSite: http.SameSiteLaxMode,
 		Secure:   h.secureCookies,
 	})
+}
+
+func requestOrigin(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	host := r.Host
+	if xfHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfHost != "" {
+		host = xfHost
+	}
+	if host == "" {
+		host = "127.0.0.1:8080"
+	}
+	return scheme + "://" + host
 }

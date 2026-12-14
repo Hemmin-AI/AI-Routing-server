@@ -9,6 +9,7 @@ import {
   FileText,
   KeyRound,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Moon,
@@ -24,6 +25,7 @@ import { Button } from '@/components/ui/button';
 import { LegalConsentModal } from '@/components/LegalConsentModal';
 import { OnboardingModal } from '@/components/OnboardingModal';
 import { LegalViewerModal } from '@/components/LegalViewerModal';
+import { TotpModal } from '@/components/TotpModal';
 import { cn } from '@/lib/utils';
 
 interface NavItem {
@@ -35,7 +37,7 @@ interface NavItem {
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const { t, i18n } = useTranslation();
-  const { user, status, effectiveLogging, legalConsent, isAdmin, hasPermission, logout } = useAuth();
+  const { user, status, effectiveLogging, legalConsent, totpStatus, isAdmin, hasPermission, logout } = useAuth();
   const location = useLocation();
   const [dark, setDark] = useState(() => localStorage.getItem('air_theme') === 'dark');
   const [legalViewerOpen, setLegalViewerOpen] = useState(false);
@@ -56,14 +58,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
     localStorage.setItem('air_lang', next);
   };
 
+  const canViewAdminLogs = hasPermission('admin.logs.metadata') || hasPermission('admin.logs.scoped.metadata');
+
   const userNav: NavItem[] = [
     { to: '/', label: t('nav.dashboard'), icon: LayoutDashboard, show: true },
-    { to: '/keys', label: t('nav.apiKeys'), icon: KeyRound, show: hasPermission('self.keys') },
+    { to: '/keys', label: t('nav.apiKeys'), icon: KeyRound, show: hasPermission('self.keys') || hasPermission('self.byok') },
     { to: '/logs', label: t('nav.usageLogs'), icon: Activity, show: hasPermission('self.usage') },
   ].filter((x) => x.show);
 
   const adminOpsNav: NavItem[] = [
-    { to: '/admin', label: t('nav.adminOverview'), icon: LayoutDashboard, show: hasPermission('admin.logs.metadata') || isAdmin },
+    { to: '/admin', label: t('nav.adminOverview'), icon: LayoutDashboard, show: canViewAdminLogs || isAdmin },
     { to: '/admin/providers', label: t('nav.providers'), icon: Cpu, show: hasPermission('admin.providers') || hasPermission('admin.models') },
     { to: '/admin/models', label: t('nav.virtualModels'), icon: Bot, show: hasPermission('admin.models') },
     { to: '/admin/groups', label: t('nav.policyGroups'), icon: Shield, show: hasPermission('admin.groups') },
@@ -71,12 +75,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
   ].filter((x) => x.show);
 
   const adminPrivacyNav: NavItem[] = [
-    { to: '/admin/logs', label: t('nav.adminLogs'), icon: ScrollText, show: hasPermission('admin.logs.metadata') },
+    { to: '/admin/logs', label: t('nav.adminLogs'), icon: ScrollText, show: canViewAdminLogs },
     { to: '/admin/logging', label: t('nav.loggingPolicy'), icon: Database, show: hasPermission('admin.settings') },
     { to: '/admin/legal', label: t('nav.legalDocs'), icon: FileText, show: hasPermission('admin.settings') },
   ].filter((x) => x.show);
 
   const adminSystemNav: NavItem[] = [
+    { to: '/admin/auth', label: t('nav.authSecurity'), icon: Lock, show: hasPermission('admin.settings') },
     { to: '/admin/settings', label: t('nav.settings'), icon: Settings, show: hasPermission('admin.settings') },
   ].filter((x) => x.show);
 
@@ -214,6 +219,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </main>
       <LegalConsentModal />
       <OnboardingModal />
+      <TotpModal open={Boolean(totpStatus?.enrollment_required)} onOpenChange={() => {}} mandatory />
       <LegalViewerModal
         open={legalViewerOpen}
         onOpenChange={setLegalViewerOpen}

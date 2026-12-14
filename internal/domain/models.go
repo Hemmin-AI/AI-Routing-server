@@ -66,21 +66,34 @@ const (
 
 	UnsupportedPolicyError = "error"
 	UnsupportedPolicyStrip = "strip"
+
+	BYOKModeAuto       = "auto"
+	BYOKModeSharedOnly = "shared_only"
+	BYOKModeOnly       = "byok_only"
+
+	AdminNetworkSamePort     = "same_port"
+	AdminNetworkInternalOnly = "internal_only"
+	AdminNetworkSeparatePort = "separate_port"
 )
 
 // Permission identifiers.
 const (
-	PermAll               = "*"
-	PermSelfKeys          = "self.keys"
-	PermSelfUsage         = "self.usage"
-	PermAdminSettings     = "admin.settings"
-	PermAdminProviders    = "admin.providers"
-	PermAdminModels       = "admin.models"
-	PermAdminUsers        = "admin.users"
-	PermAdminGroups       = "admin.groups"
-	PermAdminBilling      = "admin.billing"
-	PermAdminLogsMetadata = "admin.logs.metadata"
-	PermAdminLogsBody     = "admin.logs.body"
+	PermAll                     = "*"
+	PermSelfKeys                = "self.keys"
+	PermSelfUsage               = "self.usage"
+	PermSelfBYOK                = "self.byok"
+	PermAdminSettings           = "admin.settings"
+	PermAdminProviders          = "admin.providers"
+	PermAdminModels             = "admin.models"
+	PermAdminUsers              = "admin.users"
+	PermAdminGroups             = "admin.groups"
+	PermAdminBilling            = "admin.billing"
+	PermAdminLogsMetadata       = "admin.logs.metadata"
+	PermAdminLogsBody           = "admin.logs.body"
+	PermAdminLogsScopedMetadata = "admin.logs.scoped.metadata"
+	PermAdminLogsScopedBody     = "admin.logs.scoped.body"
+	PermAdminLogsDelete         = "admin.logs.delete"
+	PermAdminLogsExport         = "admin.logs.export"
 )
 
 var AllAdminPermissions = []string{
@@ -92,6 +105,10 @@ var AllAdminPermissions = []string{
 	PermAdminBilling,
 	PermAdminLogsMetadata,
 	PermAdminLogsBody,
+	PermAdminLogsScopedMetadata,
+	PermAdminLogsScopedBody,
+	PermAdminLogsDelete,
+	PermAdminLogsExport,
 }
 
 // HasPermission returns true when perms includes "*" or the required permission.
@@ -132,6 +149,41 @@ type MaskingRule struct {
 	Enabled     bool   `json:"enabled"`
 }
 
+type SMTPConfig struct {
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	TLSMode     string `json:"tls_mode"` // starttls | implicit_tls | none
+	Username    string `json:"username"`
+	FromAddress string `json:"from_address"`
+	FromName    string `json:"from_name"`
+}
+
+type OIDCConfig struct {
+	ProviderName          string `json:"provider_name"`
+	IssuerURL             string `json:"issuer_url"`
+	ClientID              string `json:"client_id"`
+	Scopes                string `json:"scopes"`
+	RedirectURL           string `json:"redirect_url"`
+	AutoCreateUsers       bool   `json:"auto_create_users"`
+	AuthorizationEndpoint string `json:"authorization_endpoint"`
+	TokenEndpoint         string `json:"token_endpoint"`
+	UserInfoEndpoint      string `json:"userinfo_endpoint"`
+	JWKSURI               string `json:"jwks_uri"`
+}
+
+type SAMLConfig struct {
+	ProviderName    string `json:"provider_name"`
+	SPEntityID      string `json:"sp_entity_id"`
+	ACSURL          string `json:"acs_url"`
+	IdPMetadataXML  string `json:"idp_metadata_xml"`
+	IdPEntityID     string `json:"idp_entity_id"`
+	IdPSSOURL       string `json:"idp_sso_url"`
+	IdPCertPEM      string `json:"idp_cert_pem"`
+	AttrEmail       string `json:"attr_email"`
+	AttrName        string `json:"attr_name"`
+	AutoCreateUsers bool   `json:"auto_create_users"`
+}
+
 type SystemSettings struct {
 	SelfSignupEnabled         bool           `json:"self_signup_enabled"`
 	DisplayCurrency           string         `json:"display_currency"`
@@ -153,6 +205,27 @@ type SystemSettings struct {
 	MaskingCustomRules        []MaskingRule  `json:"masking_custom_rules"`
 	LegalEnabled              bool           `json:"legal_enabled"`
 	ResponsesStateTTLHours    int            `json:"responses_state_ttl_hours"`
+	// Phase 3 settings
+	BYOKEnabled               bool       `json:"byok_enabled"`
+	TOTPEnabled               bool       `json:"totp_enabled"`
+	TOTPAdminPolicy           string     `json:"totp_admin_policy"`
+	TOTPUserPolicy            string     `json:"totp_user_policy"`
+	DomainRestrictionEnabled  bool       `json:"domain_restriction_enabled"`
+	AllowedEmailDomains       []string   `json:"allowed_email_domains"`
+	EmailVerificationRequired bool       `json:"email_verification_required"`
+	SMTPEnabled               bool       `json:"smtp_enabled"`
+	SMTPConfig                SMTPConfig `json:"smtp_config"`
+	SMTPHasPassword           bool       `json:"smtp_has_password"`
+	SMTPPasswordEnc           string     `json:"-"`
+	OIDCEnabled               bool       `json:"oidc_enabled"`
+	OIDCConfig                OIDCConfig `json:"oidc_config"`
+	OIDCHasClientSecret       bool       `json:"oidc_has_client_secret"`
+	OIDCClientSecretEnc       string     `json:"-"`
+	SAMLEnabled               bool       `json:"saml_enabled"`
+	SAMLConfig                SAMLConfig `json:"saml_config"`
+	AdminNetworkMode          string     `json:"admin_network_mode"`
+	AdminSeparateAddr         string     `json:"admin_separate_addr"`
+	AdminAllowedCIDRs         []string   `json:"admin_allowed_cidrs"`
 }
 
 type PolicyGroup struct {
@@ -173,6 +246,7 @@ type PolicyGroup struct {
 	RPMLimit              int         `json:"rpm_limit"`
 	TPMLimit              int         `json:"tpm_limit"`
 	Permissions           []string    `json:"permissions"`
+	LogViewGroupIDs       []uuid.UUID `json:"log_view_group_ids"`
 	LogForceOverride      *bool       `json:"log_force_override"`
 	LogUserChoiceOverride *bool       `json:"log_user_choice_override"`
 	LogSelfViewOverride   *bool       `json:"log_self_view_override"`
@@ -180,6 +254,21 @@ type PolicyGroup struct {
 	LogSelfUsageOverride  *bool       `json:"log_self_usage_override"`
 	CreatedAt             time.Time   `json:"created_at"`
 	UpdatedAt             time.Time   `json:"updated_at"`
+}
+
+type PolicyGroupTemplate struct {
+	Slug        string   `json:"slug"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	QuotaMode   string   `json:"quota_mode"`
+	QuotaLimit  int64    `json:"quota_limit"`
+	ResetCycle  string   `json:"reset_cycle"`
+	Permissions []string `json:"permissions"`
+}
+
+type AdminLogScope struct {
+	AllowAll        bool
+	AllowedGroupIDs []uuid.UUID
 }
 
 type User struct {
@@ -193,8 +282,22 @@ type User struct {
 	DataSharingEnabled        bool         `json:"data_sharing_enabled"`
 	OnboardingCompleted       bool         `json:"onboarding_completed"`
 	ConsentedLoggingSignature string       `json:"-"`
+	TOTPEnabled               bool         `json:"totp_enabled"`
+	TOTPSecretEnc             string       `json:"-"`
+	TOTPPendingSecretEnc      string       `json:"-"`
+	TOTPRecoveryHashes        []string     `json:"-"`
+	TOTPVerifiedAt            *time.Time   `json:"totp_verified_at,omitempty"`
+	ExternalIdP               string       `json:"external_idp,omitempty"`
+	ExternalSubject           string       `json:"-"`
 	CreatedAt                 time.Time    `json:"created_at"`
 	UpdatedAt                 time.Time    `json:"updated_at"`
+}
+
+type TOTPStatus struct {
+	SystemEnabled      bool   `json:"system_enabled"`
+	UserEnabled        bool   `json:"user_enabled"`
+	Policy             string `json:"policy"` // optional | required
+	EnrollmentRequired bool   `json:"enrollment_required"`
 }
 
 type Session struct {
@@ -215,6 +318,7 @@ type APIKey struct {
 	KeyHash       string     `json:"-"`
 	Status        string     `json:"status"`
 	ForcedModel   string     `json:"forced_model"`
+	BYOKMode      string     `json:"byok_mode"`
 	SubLimitMode  string     `json:"sub_limit_mode"`
 	SubLimitValue int64      `json:"sub_limit_value"`
 	UsedTokens    int64      `json:"used_tokens"`
@@ -222,6 +326,52 @@ type APIKey struct {
 	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
 	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
+}
+
+type UserProviderKey struct {
+	ID                   uuid.UUID  `json:"id"`
+	UserID               uuid.UUID  `json:"user_id"`
+	Name                 string     `json:"name"`
+	AdapterType          string     `json:"adapter_type"`
+	BaseURL              string     `json:"base_url"`
+	AuthType             string     `json:"auth_type"`
+	KeyPrefix            string     `json:"key_prefix"`
+	EncryptedCredentials string     `json:"-"`
+	AllowedModels        []string   `json:"allowed_models"`
+	PreferBYOK           bool       `json:"prefer_byok"`
+	Enabled              bool       `json:"enabled"`
+	LastUsedAt           *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+}
+
+type InviteLink struct {
+	ID                  uuid.UUID  `json:"id"`
+	Code                string     `json:"code"`
+	CreatedBy           *uuid.UUID `json:"created_by,omitempty"`
+	CreatorEmail        string     `json:"creator_email,omitempty"`
+	PolicyGroupID       uuid.UUID  `json:"policy_group_id"`
+	PolicyGroupName     string     `json:"policy_group_name,omitempty"`
+	InitialTopupTokens  int64      `json:"initial_topup_tokens"`
+	InitialTopupNanoUSD int64      `json:"initial_topup_nano_usd"`
+	InvitedEmail        string     `json:"invited_email"`
+	Memo                string     `json:"memo"`
+	MaxUses             int        `json:"max_uses"`
+	UsedCount           int        `json:"used_count"`
+	ExpiresAt           *time.Time `json:"expires_at,omitempty"`
+	RevokedAt           *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+}
+
+type AuthChallenge struct {
+	ID            string         `json:"id"`
+	ChallengeType string         `json:"challenge_type"`
+	UserID        *uuid.UUID     `json:"user_id,omitempty"`
+	TargetEmail   string         `json:"target_email"`
+	Payload       map[string]any `json:"payload"`
+	ExpiresAt     time.Time      `json:"expires_at"`
+	ConsumedAt    *time.Time     `json:"consumed_at,omitempty"`
+	CreatedAt     time.Time      `json:"created_at"`
 }
 
 type ProviderInstance struct {
@@ -232,6 +382,8 @@ type ProviderInstance struct {
 	AuthType             string            `json:"auth_type"`
 	EncryptedCredentials string            `json:"-"`
 	HasCredentials       bool              `json:"has_credentials"`
+	KeyCount             int               `json:"key_count"`
+	KeyPoolHints         []string          `json:"key_pool_hints,omitempty"`
 	ExtraHeaders         map[string]string `json:"extra_headers"`
 	Enabled              bool              `json:"enabled"`
 	CreatedAt            time.Time         `json:"created_at"`
@@ -357,14 +509,18 @@ type RequestLog struct {
 	CostNanoUSD        int64      `json:"cost_nano_usd"`
 	PricingVersion     int        `json:"pricing_version"`
 	LatencyMS          int        `json:"latency_ms"`
-	BodyLogged         bool       `json:"body_logged"`
-	BodyLogReason      string     `json:"body_log_reason"`
-	BodyObjectKey      string     `json:"-"`
-	BodyMasked         bool       `json:"body_masked"`
-	BodyExpiresAt      *time.Time `json:"body_expires_at,omitempty"`
-	BodyExpiredAt      *time.Time `json:"body_expired_at,omitempty"`
-	UserDeletedAt      *time.Time `json:"user_deleted_at,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
+	BodyLogged        bool       `json:"body_logged"`
+	BodyLogReason     string     `json:"body_log_reason"`
+	BodyObjectKey     string     `json:"-"`
+	BodyMasked        bool       `json:"body_masked"`
+	BodyExpiresAt     *time.Time `json:"body_expires_at,omitempty"`
+	BodyExpiredAt     *time.Time `json:"body_expired_at,omitempty"`
+	BodyHardDeletedAt *time.Time `json:"body_hard_deleted_at,omitempty"`
+	UserDeletedAt     *time.Time `json:"user_deleted_at,omitempty"`
+	IsBYOK            bool       `json:"is_byok"`
+	BYOKKeyID         *uuid.UUID `json:"byok_key_id,omitempty"`
+	FallbackAttempts  int        `json:"fallback_attempts"`
+	CreatedAt         time.Time  `json:"created_at"`
 }
 
 type AuditLog struct {

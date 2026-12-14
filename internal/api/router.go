@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/gateway"
@@ -26,7 +27,7 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 	r := chi.NewRouter()
 	r.Use(chimw.RealIP)
 	r.Use(chimw.Recoverer)
-	r.Use(spaNavigationMiddleware(d.WebUI, mountAdmin))
+	r.Use(spaNavigationMiddleware(d.WebUI, mountAdmin, d.MW))
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
@@ -37,28 +38,33 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 		d.Gateway.RegisterRoutes(r)
 	}
 
-	// 2. Public Authentication & Legal endpoints
-	r.Route("/api/auth", func(ar chi.Router) {
-		ar.Get("/status", d.Auth.Status)
-		ar.Post("/signup", d.Auth.Signup)
-		ar.Post("/login", d.Auth.Login)
-		ar.Post("/logout", d.Auth.Logout)
-	})
+	// 2. Public Authentication, Invites, SSO/SAML & Legal endpoints
+	mountAuthRoutes(r, d)
 	r.Get("/api/legal/active", d.Auth.ActiveLegal)
 
-	// 3. User Self-Service Portal (/me/*) — Session + CSRF ONLY.
+	// 3. User Self-Service Portal (/me/*) — Session + CSRF + 2FA Compliance.
 	r.Route("/me", func(mr chi.Router) {
 		mr.Use(d.MW.RequireSession)
 		mr.Use(d.MW.RequireCSRF)
+		mr.Use(d.MW.RequireTOTPCompliance)
 
 		mr.Get("/profile", d.Me.Profile)
 		mr.Put("/preferences", d.Me.UpdatePreferences)
 		mr.Post("/legal/consent", d.Me.SubmitLegalConsent)
 
+		mr.Post("/2fa/setup", d.Me.SetupTOTP)
+		mr.Post("/2fa/verify", d.Me.VerifyTOTP)
+		mr.Post("/2fa/disable", d.Me.DisableTOTP)
+
 		mr.With(d.MW.RequirePermission(domain.PermSelfKeys)).Get("/keys", d.Me.ListKeys)
 		mr.With(d.MW.RequirePermission(domain.PermSelfKeys)).Post("/keys", d.Me.CreateKey)
 		mr.With(d.MW.RequirePermission(domain.PermSelfKeys)).Patch("/keys/{id}", d.Me.UpdateKey)
 		mr.With(d.MW.RequirePermission(domain.PermSelfKeys)).Delete("/keys/{id}", d.Me.RevokeKey)
+
+		mr.With(d.MW.RequirePermission(domain.PermSelfBYOK)).Get("/byok", d.Me.ListBYOK)
+		mr.With(d.MW.RequirePermission(domain.PermSelfBYOK)).Post("/byok", d.Me.CreateBYOK)
+		mr.With(d.MW.RequirePermission(domain.PermSelfBYOK)).Put("/byok/{id}", d.Me.UpdateBYOK)
+		mr.With(d.MW.RequirePermission(domain.PermSelfBYOK)).Delete("/byok/{id}", d.Me.DeleteBYOK)
 
 		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/usage", d.Me.Usage)
 		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/logs", d.Me.Logs)
@@ -66,9 +72,9 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 		mr.Delete("/logs/{id}", d.Me.SoftDeleteLog)
 	})
 
-	// 4. Admin Portal (/admin/*) — Session + CSRF + Fine-grained Permissions.
+	// 4. Admin Portal (/admin/*) — Session + CSRF + Network Policy + 2FA + Fine-grained Permissions.
 	if mountAdmin {
-		mountAdminRoutes(r, d)
+		mountAdminRoutes(r, d, true)
 	}
 
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
@@ -85,24 +91,30 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 	return r
 }
 
-// BuildAdminRouter builds a dedicated router when ADMIN_LISTEN_ADDR is configured.
+// BuildAdminRouter builds a dedicated router when ADMIN_LISTEN_ADDR or dynamic separate admin port is configured.
 func BuildAdminRouter(d RouterDeps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(chimw.RealIP)
 	r.Use(chimw.Recoverer)
-	r.Use(spaNavigationMiddleware(d.WebUI, true))
+	r.Use(spaNavigationMiddleware(d.WebUI, true, nil))
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	})
-	r.Route("/api/auth", func(ar chi.Router) {
-		ar.Get("/status", d.Auth.Status)
-		ar.Post("/signup", d.Auth.Signup)
-		ar.Post("/login", d.Auth.Login)
-		ar.Post("/logout", d.Auth.Logout)
-	})
+	mountAuthRoutes(r, d)
 	r.Get("/api/legal/active", d.Auth.ActiveLegal)
-	mountAdminRoutes(r, d)
+
+	// Allow /me/profile & /me/2fa/* on dedicated admin port so admin UI bootstrap & 2FA enrollment work cleanly.
+	r.Route("/me", func(mr chi.Router) {
+		mr.Use(d.MW.RequireSession)
+		mr.Use(d.MW.RequireCSRF)
+		mr.Get("/profile", d.Me.Profile)
+		mr.Post("/2fa/setup", d.Me.SetupTOTP)
+		mr.Post("/2fa/verify", d.Me.VerifyTOTP)
+		mr.Post("/2fa/disable", d.Me.DisableTOTP)
+	})
+
+	mountAdminRoutes(r, d, false)
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
 		if isAPIPrefix(req.URL.Path) {
 			writeJSONError(w, http.StatusNotFound, "not_found", "Endpoint not found")
@@ -115,6 +127,24 @@ func BuildAdminRouter(d RouterDeps) http.Handler {
 		writeJSONError(w, http.StatusNotFound, "not_found", "Not found")
 	})
 	return r
+}
+
+func mountAuthRoutes(r chi.Router, d RouterDeps) {
+	r.Route("/api/auth", func(ar chi.Router) {
+		ar.Get("/status", d.Auth.Status)
+		ar.Get("/invite/{code}", d.Auth.ValidateInvite)
+		ar.With(d.MW.RateLimitByIP("auth_verify_code", 15, time.Minute)).Post("/send-verification-code", d.Auth.SendVerificationCode)
+		ar.With(d.MW.RateLimitByIP("auth_signup", 30, time.Minute)).Post("/signup", d.Auth.Signup)
+		ar.With(d.MW.RateLimitByIP("auth_login", 30, time.Minute)).Post("/login", d.Auth.Login)
+		ar.With(d.MW.RateLimitByIP("auth_2fa", 30, time.Minute)).Post("/login/2fa", d.Auth.VerifyLogin2FA)
+		ar.Post("/logout", d.Auth.Logout)
+
+		ar.Get("/sso/oidc/start", d.Auth.OIDCStart)
+		ar.Get("/sso/oidc/callback", d.Auth.OIDCCallback)
+		ar.Get("/sso/saml/metadata", d.Auth.SAMLMetadata)
+		ar.Get("/sso/saml/start", d.Auth.SAMLStart)
+		ar.Post("/sso/saml/acs", d.Auth.SAMLACS)
+	})
 }
 
 func isBrowserHTMLNavigation(r *http.Request) bool {
@@ -131,12 +161,16 @@ func isBrowserHTMLNavigation(r *http.Request) bool {
 	return true
 }
 
-func spaNavigationMiddleware(webUI http.Handler, allowAdmin bool) func(http.Handler) http.Handler {
+func spaNavigationMiddleware(webUI http.Handler, allowAdmin bool, mw *Middleware) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if webUI != nil && allowAdmin && isBrowserHTMLNavigation(r) {
 				p := r.URL.Path
 				if p == "/admin" || strings.HasPrefix(p, "/admin/") {
+					if mw != nil && mw.adminNetMgr != nil && mw.adminNetMgr.IsSeparateActive() {
+						next.ServeHTTP(w, r)
+						return
+					}
 					webUI.ServeHTTP(w, r)
 					return
 				}
@@ -155,15 +189,21 @@ func isAPIPrefix(p string) bool {
 		p == "/v1" || p == "/v1beta" || p == "/me" || p == "/admin"
 }
 
-func mountAdminRoutes(r chi.Router, d RouterDeps) {
+func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 	r.Route("/admin", func(ar chi.Router) {
+		ar.Use(d.MW.EnforceAdminNetwork(isMainListener))
 		ar.Use(d.MW.RequireSession)
 		ar.Use(d.MW.RequireCSRF)
+		ar.Use(d.MW.RequireTOTPCompliance)
 		ar.Use(d.MW.RequireAnyAdmin)
 
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Get("/settings", d.Admin.GetSettings)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Put("/settings", d.Admin.UpdateSettings)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/settings/refresh-rate", d.Admin.RefreshExchangeRate)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Put("/auth/config", d.Admin.UpdateAuthConfig)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/auth/smtp/test", d.Admin.TestSMTP)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/auth/oidc/test", d.Admin.TestOIDC)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/auth/saml/test", d.Admin.TestSAML)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/masking/test", d.Admin.TestMasking)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Get("/logs/retention-preview", d.Admin.RetentionPreview)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/logs/run-retention", d.Admin.RunRetention)
@@ -189,6 +229,7 @@ func mountAdminRoutes(r chi.Router, d RouterDeps) {
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Put("/virtual-models/{id}", d.Admin.UpdateVirtualModel)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Delete("/virtual-models/{id}", d.Admin.DeleteVirtualModel)
 
+		ar.With(d.MW.RequirePermission(domain.PermAdminGroups)).Get("/policy-group-templates", d.Admin.PolicyGroupTemplates)
 		ar.With(d.MW.RequirePermission(domain.PermAdminGroups)).Get("/policy-groups", d.Admin.ListPolicyGroups)
 		ar.With(d.MW.RequirePermission(domain.PermAdminGroups)).Post("/policy-groups", d.Admin.CreatePolicyGroup)
 		ar.With(d.MW.RequirePermission(domain.PermAdminGroups)).Put("/policy-groups/{id}", d.Admin.UpdatePolicyGroup)
@@ -196,15 +237,24 @@ func mountAdminRoutes(r chi.Router, d RouterDeps) {
 
 		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Get("/users", d.Admin.ListUsers)
 		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Patch("/users/{id}", d.Admin.UpdateUser)
+		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Post("/users/{id}/reset-2fa", d.Admin.ResetUser2FA)
 		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Get("/users/{id}/keys", d.Admin.ListUserKeys)
 		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Delete("/users/{id}/keys/{keyId}", d.Admin.RevokeUserKey)
+
+		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Get("/invites", d.Admin.ListInvites)
+		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Post("/invites", d.Admin.CreateInvite)
+		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Delete("/invites/{id}", d.Admin.RevokeInvite)
 
 		ar.With(d.MW.RequirePermission(domain.PermAdminBilling)).Post("/users/{id}/topup", d.Admin.TopUpUser)
 		ar.With(d.MW.RequirePermission(domain.PermAdminBilling)).Get("/users/{id}/ledger", d.Admin.UserLedger)
 
-		ar.With(d.MW.RequirePermission(domain.PermAdminLogsMetadata)).Get("/usage/summary", d.Admin.UsageSummary)
-		ar.With(d.MW.RequirePermission(domain.PermAdminLogsMetadata)).Get("/logs", d.Admin.Logs)
-		ar.With(d.MW.RequirePermission(domain.PermAdminLogsBody)).Get("/logs/{id}/body", d.Admin.AdminLogBody)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/usage/summary", d.Admin.UsageSummary)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs/accounts", d.Admin.LogAccounts)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs/accounts/{id}/keys", d.Admin.LogAccountKeys)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs", d.Admin.Logs)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsBody, domain.PermAdminLogsScopedBody)).Get("/logs/{id}/body", d.Admin.AdminLogBody)
+		ar.With(d.MW.RequirePermission(domain.PermAdminLogsDelete)).Post("/logs/hard-delete", d.Admin.HardDeleteLogs)
+		ar.With(d.MW.RequirePermission(domain.PermAdminLogsExport)).Post("/logs/export", d.Admin.ExportLogs)
 		ar.With(d.MW.RequirePermission(domain.PermAdminLogsMetadata)).Get("/audit-logs", d.Admin.AuditLogs)
 	})
 }

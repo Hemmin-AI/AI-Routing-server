@@ -105,8 +105,22 @@ export function AdminOverviewPage() {
             </CardDescription>
             <CardTitle>{formatCost(data.summary.total_nano_usd, data.display)}</CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            {data.summary.total_requests} req · {formatTokens(data.summary.total_tokens)} tok
+          <CardContent className="text-xs text-muted-foreground space-y-1">
+            <div>
+              {data.summary.total_requests} req · {formatTokens(data.summary.total_tokens)} tok
+            </div>
+            {(data.shared_usage || data.byok_usage) && (
+              <div className="text-[11px] flex flex-wrap gap-x-2 gap-y-0.5 pt-1 border-t">
+                <span>
+                  {t('byok.sharedLabel')}: {data.shared_usage?.total_requests ?? 0} req (
+                  {formatTokens(data.shared_usage?.total_tokens ?? 0)})
+                </span>
+                <span>
+                  BYOK: {data.byok_usage?.total_requests ?? 0} req (
+                  {formatTokens(data.byok_usage?.total_tokens ?? 0)})
+                </span>
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -125,6 +139,9 @@ export function AdminOverviewPage() {
           </Button>
           <Button asChild variant="outline">
             <Link to="/admin/groups">{t('nav.policyGroups')}</Link>
+          </Button>
+          <Button asChild variant="outline">
+            <Link to="/admin/auth">{t('nav.authSecurity')}</Link>
           </Button>
           <Button asChild variant="outline">
             <Link to="/admin/logging">{t('nav.loggingPolicy')}</Link>

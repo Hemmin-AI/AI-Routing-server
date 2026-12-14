@@ -1,10 +1,8 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,7 +11,6 @@ import (
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
-	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
 	"github.com/google/uuid"
 )
 
@@ -215,111 +212,33 @@ func (h *Handler) executeCrossProtocolCountTokens(
 	_ = json.NewEncoder(w).Encode(map[string]any{"input_tokens": est})
 }
 
-func (h *Handler) executeCrossProtocolEmbeddings(
+func (h *Handler) deliverCrossProtocolEmbeddings(
 	w http.ResponseWriter,
-	r *http.Request,
+	_ *http.Request,
 	cfg domain.SystemSettings,
 	effectiveLog domain.EffectiveLoggingPolicy,
 	key domain.APIKey,
 	user domain.User,
-	target routing.ResolvedTarget,
+	reservation *billing.Reservation,
+	attempt *preparedAttempt,
+	resp *http.Response,
 	ingressProtocol string,
 	requestedModel string,
-	actionOrPath string,
 	bodyBytes []byte,
-	jsonBody map[string]any,
+	reqID string,
+	started time.Time,
+	fallbackAttempts int,
 ) {
-	var (
-		canonReq *CanonicalEmbeddingRequest
-		err      error
-	)
-	if ingressProtocol == domain.ProtocolOpenAIEmbeddings {
-		canonReq, err = decodeOpenAIEmbeddingRequest(jsonBody, requestedModel)
-	} else {
-		canonReq, err = decodeGeminiEmbeddingRequest(jsonBody, requestedModel, actionOrPath)
-	}
-	if err != nil {
-		WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
-		return
-	}
-	if len(canonReq.UnsupportedFeatures) > 0 {
-		if target.VirtualModel.UnsupportedFeaturePolicy != domain.UnsupportedPolicyStrip {
-			WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "unsupported_feature", (&UnsupportedFeatureError{Features: canonReq.UnsupportedFeatures}).Error())
-			return
-		}
-		if len(canonReq.Inputs) == 0 {
-			WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "invalid_request", "No supported text inputs remain after stripping unsupported features")
-			return
-		}
-	}
-	canonReq.UpstreamModel = target.UpstreamModel.UpstreamModelID
-
+	target := attempt.target
 	egressProtocol := target.ProviderInstance.AdapterType
-	var (
-		outAction string
-		outBody   []byte
-	)
-	if egressProtocol == domain.ProtocolOpenAIEmbeddings {
-		outAction = "/embeddings"
-		outBody, err = encodeOpenAIEmbeddingRequest(canonReq)
-	} else {
-		outAction, outBody, err = encodeGeminiEmbeddingRequest(canonReq)
-	}
-	if err != nil {
-		WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "encode_error", "Failed to encode upstream embedding request")
-		return
-	}
-
-	estTokens := max(int64(1), int64(len(bodyBytes)/4))
-	estUSD := max(int64(1), billing.CalculateCostNanoUSD(domain.UsageTokens{EmbeddingTokens: estTokens}, target.UpstreamModel))
-	reservation, err := h.billingSvc.Reserve(r.Context(), billing.ReserveInput{
-		User:             user,
-		APIKey:           key,
-		EstimatedTokens:  estTokens,
-		EstimatedNanoUSD: estUSD,
-	})
-	if err != nil {
-		if errors.Is(err, domain.ErrQuotaExceeded) {
-			WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "Quota or balance exceeded")
-			return
-		}
-		WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "billing_error", "Failed to check quota")
-		return
-	}
-
-	upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, "")
-	if err != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "invalid_upstream_url", "Invalid provider base URL")
-		return
-	}
-
-	ctxUpstream, cancel := context.WithTimeout(r.Context(), h.upstreamTimeout)
-	defer cancel()
-	upReq, err := http.NewRequestWithContext(ctxUpstream, http.MethodPost, upstreamURL, bytes.NewReader(outBody))
-	if err != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-		WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "request_build_error", "Failed to create upstream request")
-		return
-	}
-	prepareUpstreamHeaders(upReq, r.Header, target, cfg)
-	_ = NewProviderAuth(target.ProviderInstance, target.Credentials).Apply(ctxUpstream, upReq)
-
-	started := time.Now()
-	reqID := uuid.NewString()
-	resp, err := h.httpClient.Do(upReq)
-	if err != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-		h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, false, "error", http.StatusBadGateway, "upstream_unreachable", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason})
-		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_error", "Upstream provider request failed")
-		return
-	}
-	defer resp.Body.Close()
+	canonReq := attempt.crossEmbedCanon
 
 	respBytes, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-		h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, false, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason})
+		if reservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		}
+		h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, false, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_read_error", "Failed reading upstream response")
 		return
 	}
@@ -327,18 +246,21 @@ func (h *Handler) executeCrossProtocolEmbeddings(
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errMsg := extractUpstreamErrorMessage(respBytes)
 		WriteProtocolError(w, ingressProtocol, resp.StatusCode, "api_error", fmt.Sprintf("upstream_http_%d", resp.StatusCode), errMsg)
-		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "error", resp.StatusCode, fmt.Sprintf("upstream_http_%d", resp.StatusCode), UsageResult{}, started, false, cfg, effectiveLog, string(bodyBytes), string(respBytes), "")
+		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "error", resp.StatusCode, fmt.Sprintf("upstream_http_%d", resp.StatusCode), UsageResult{}, started, false, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts)
 		return
 	}
 
 	var canonResp CanonicalEmbeddingResponse
+	var err error
 	if egressProtocol == domain.ProtocolOpenAIEmbeddings {
 		canonResp, err = decodeOpenAIEmbeddingResponse(respBytes, requestedModel)
 	} else {
 		canonResp, err = decodeGeminiEmbeddingResponse(respBytes, requestedModel)
 	}
 	if err != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		if reservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "decode_error", "Failed to decode upstream embedding response")
 		return
 	}
@@ -350,7 +272,9 @@ func (h *Handler) executeCrossProtocolEmbeddings(
 		clientBody, err = encodeGeminiEmbeddingResponse(canonResp, canonReq.IsBatch)
 	}
 	if err != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		if reservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		}
 		WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "encode_error", "Failed to encode embedding response")
 		return
 	}
@@ -360,114 +284,35 @@ func (h *Handler) executeCrossProtocolEmbeddings(
 	_, _ = w.Write(clientBody)
 
 	usageRes := UsageResult{Tokens: canonResp.Usage, Known: canonResp.UsageKnown}
-	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "success", http.StatusOK, "", usageRes, started, false, cfg, effectiveLog, string(bodyBytes), string(clientBody), "")
+	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "success", http.StatusOK, "", usageRes, started, false, cfg, effectiveLog, string(bodyBytes), string(clientBody), "", fallbackAttempts)
 }
 
-func (h *Handler) executeCrossProtocolGeneration(
+func (h *Handler) deliverCrossProtocolGeneration(
 	w http.ResponseWriter,
 	r *http.Request,
 	cfg domain.SystemSettings,
 	effectiveLog domain.EffectiveLoggingPolicy,
 	key domain.APIKey,
 	user domain.User,
-	target routing.ResolvedTarget,
+	reservation *billing.Reservation,
+	attempt *preparedAttempt,
+	resp *http.Response,
 	ingressProtocol string,
 	requestedModel string,
-	forceStream bool,
 	bodyBytes []byte,
-	jsonBody map[string]any,
+	reqID string,
+	started time.Time,
+	fallbackAttempts int,
 ) {
-	canonReq, err := decodeGenerationRequest(ingressProtocol, jsonBody, requestedModel, forceStream)
-	if err != nil {
-		WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
-		return
-	}
-	canonReq.UpstreamModel = target.UpstreamModel.UpstreamModelID
-
-	// Restore previous_response_id conversation history (strictly scoped to authenticated user)
-	if canonReq.PreviousResponseID != "" {
-		hist, herr := h.loadResponseState(r.Context(), canonReq.PreviousResponseID, user.ID)
-		if herr != nil {
-			WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "previous_response_not_found", "Unknown or expired previous_response_id")
-			return
-		}
-		if len(hist.SystemPrompts) > 0 && len(canonReq.SystemPrompts) == 0 {
-			canonReq.SystemPrompts = append([]string(nil), hist.SystemPrompts...)
-		}
-		merged := make([]CanonicalMessage, 0, len(hist.Messages)+len(canonReq.Messages))
-		merged = append(merged, hist.Messages...)
-		merged = append(merged, canonReq.Messages...)
-		canonReq.Messages = merged
-	}
-
+	target := attempt.target
 	egressProtocol := target.ProviderInstance.AdapterType
-	if err := ApplyUnsupportedFeaturePolicy(canonReq, egressProtocol, target.VirtualModel.UnsupportedFeaturePolicy); err != nil {
-		WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "unsupported_feature", err.Error())
-		return
-	}
-
-	outAction, outQuery, outBody, err := encodeGenerationRequest(egressProtocol, canonReq)
-	if err != nil {
-		WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "encode_error", "Failed to encode upstream request")
-		return
-	}
-
-	estTokens := max(int64(1), EstimateTokens(canonReq))
-	estUSD := max(int64(1), billing.CalculateCostNanoUSD(domain.UsageTokens{InputTokens: estTokens}, target.UpstreamModel))
-	reservation, err := h.billingSvc.Reserve(r.Context(), billing.ReserveInput{
-		User:             user,
-		APIKey:           key,
-		EstimatedTokens:  estTokens,
-		EstimatedNanoUSD: estUSD,
-	})
-	if err != nil {
-		if errors.Is(err, domain.ErrQuotaExceeded) {
-			WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "Quota or balance exceeded")
-			return
-		}
-		WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "billing_error", "Failed to check quota")
-		return
-	}
-
-	upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, outQuery)
-	if err != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "invalid_upstream_url", "Invalid provider base URL")
-		return
-	}
-
-	ctxUpstream := r.Context()
-	var cancelUpstream context.CancelFunc
-	if !canonReq.Stream {
-		ctxUpstream, cancelUpstream = context.WithTimeout(ctxUpstream, h.upstreamTimeout)
-		defer cancelUpstream()
-	}
-
-	upReq, err := http.NewRequestWithContext(ctxUpstream, http.MethodPost, upstreamURL, bytes.NewReader(outBody))
-	if err != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-		WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "request_build_error", "Failed to create upstream request")
-		return
-	}
-	prepareUpstreamHeaders(upReq, r.Header, target, cfg)
-	_ = NewProviderAuth(target.ProviderInstance, target.Credentials).Apply(ctxUpstream, upReq)
-
-	started := time.Now()
-	reqID := uuid.NewString()
-	resp, err := h.httpClient.Do(upReq)
-	if err != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-		h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, canonReq.Stream, "error", http.StatusBadGateway, "upstream_unreachable", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason})
-		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_error", "Upstream provider request failed")
-		return
-	}
-	defer resp.Body.Close()
+	canonReq := attempt.crossCanonReq
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxCapturedBodyBytes))
 		errMsg := extractUpstreamErrorMessage(respBytes)
 		WriteProtocolError(w, ingressProtocol, resp.StatusCode, "api_error", fmt.Sprintf("upstream_http_%d", resp.StatusCode), errMsg)
-		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, canonReq.Stream, "error", resp.StatusCode, fmt.Sprintf("upstream_http_%d", resp.StatusCode), UsageResult{}, started, false, cfg, effectiveLog, string(bodyBytes), string(respBytes), "")
+		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, canonReq.Stream, "error", resp.StatusCode, fmt.Sprintf("upstream_http_%d", resp.StatusCode), UsageResult{}, started, false, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts)
 		return
 	}
 
@@ -479,7 +324,9 @@ func (h *Handler) executeCrossProtocolGeneration(
 		}
 		emitter, err := newIngressStreamEmitter(w, r, ingressProtocol, requestedModel, respID)
 		if err != nil {
-			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+			if reservation != nil {
+				_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+			}
 			WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "stream_emitter_error", err.Error())
 			return
 		}
@@ -505,22 +352,26 @@ func (h *Handler) executeCrossProtocolGeneration(
 			"response": finalCanon,
 		})
 		usageRes := UsageResult{Tokens: finalCanon.Usage, Known: finalCanon.UsageKnown}
-		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, true, status, http.StatusOK, "", usageRes, started, false, cfg, effectiveLog, string(bodyBytes), string(canonRespBytes), string(canonTraceBytes))
+		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, true, status, http.StatusOK, "", usageRes, started, false, cfg, effectiveLog, string(bodyBytes), string(canonRespBytes), string(canonTraceBytes), fallbackAttempts)
 		return
 	}
 
 	// Non-streaming translation path
 	respBytes, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-		h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, false, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason})
+		if reservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		}
+		h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, false, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_read_error", "Failed reading upstream response")
 		return
 	}
 
 	canonResp, err := decodeGenerationResponse(egressProtocol, respBytes, requestedModel)
 	if err != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		if reservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "decode_error", "Failed to decode upstream response")
 		return
 	}
@@ -531,7 +382,9 @@ func (h *Handler) executeCrossProtocolGeneration(
 
 	clientBody, err := encodeGenerationResponse(ingressProtocol, canonResp, requestedModel)
 	if err != nil {
-		_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		if reservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		}
 		WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "encode_error", "Failed to encode client response")
 		return
 	}
@@ -545,5 +398,5 @@ func (h *Handler) executeCrossProtocolGeneration(
 		"response": canonResp,
 	})
 	usageRes := UsageResult{Tokens: canonResp.Usage, Known: canonResp.UsageKnown}
-	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "success", http.StatusOK, "", usageRes, started, false, cfg, effectiveLog, string(bodyBytes), string(clientBody), string(canonTraceBytes))
+	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "success", http.StatusOK, "", usageRes, started, false, cfg, effectiveLog, string(bodyBytes), string(clientBody), string(canonTraceBytes), fallbackAttempts)
 }

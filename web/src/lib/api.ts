@@ -71,8 +71,16 @@ export interface RetentionPreview {
   effective_retention_days: number;
 }
 
+export interface UsageTotals {
+  total_requests: number;
+  total_tokens: number;
+  total_nano_usd: number;
+}
+
 export interface AdminSummaryResponse {
-  summary: { total_requests: number; total_tokens: number; total_nano_usd: number };
+  summary: UsageTotals;
+  shared_usage?: UsageTotals;
+  byok_usage?: UsageTotals;
   user_count: number;
   provider_count: number;
   upstream_model_count: number;
@@ -96,6 +104,13 @@ export interface StoredConversationPayload {
   recorded_at: string;
 }
 
+export interface TOTPStatus {
+  system_enabled: boolean;
+  user_enabled: boolean;
+  policy: 'optional' | 'required';
+  enrollment_required: boolean;
+}
+
 export interface PolicyGroup {
   id: string;
   slug: string;
@@ -114,6 +129,7 @@ export interface PolicyGroup {
   rpm_limit: number;
   tpm_limit: number;
   permissions: string[];
+  log_view_group_ids: string[];
   log_force_override: boolean | null;
   log_user_choice_override: boolean | null;
   log_self_view_override: boolean | null;
@@ -121,6 +137,16 @@ export interface PolicyGroup {
   log_self_usage_override: boolean | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface PolicyGroupTemplate {
+  slug: string;
+  name: string;
+  description: string;
+  quota_mode: 'unlimited' | 'tokens' | 'usd';
+  quota_limit: number;
+  reset_cycle: 'daily' | 'monthly_day' | 'signup_interval' | 'never';
+  permissions: string[];
 }
 
 export interface User {
@@ -132,6 +158,8 @@ export interface User {
   is_active: boolean;
   data_sharing_enabled: boolean;
   onboarding_completed: boolean;
+  totp_enabled?: boolean;
+  external_idp?: string;
   created_at: string;
   updated_at: string;
   topup_tokens?: number;
@@ -145,6 +173,7 @@ export interface APIKey {
   key_prefix: string;
   status: 'active' | 'revoked';
   forced_model: string;
+  byok_mode: 'auto' | 'shared_only' | 'byok_only';
   sub_limit_mode: 'none' | 'tokens' | 'usd';
   sub_limit_value: number;
   used_tokens: number;
@@ -152,6 +181,50 @@ export interface APIKey {
   last_used_at?: string;
   revoked_at?: string;
   created_at: string;
+}
+
+export interface UserProviderKey {
+  id: string;
+  user_id: string;
+  name: string;
+  adapter_type: string;
+  base_url: string;
+  auth_type: 'api_key' | 'custom_header';
+  key_prefix: string;
+  allowed_models: string[];
+  prefer_byok: boolean;
+  enabled: boolean;
+  last_used_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InviteLink {
+  id: string;
+  code: string;
+  created_by?: string;
+  creator_email?: string;
+  policy_group_id: string;
+  policy_group_name?: string;
+  initial_topup_tokens: number;
+  initial_topup_nano_usd: number;
+  invited_email: string;
+  memo: string;
+  max_uses: number;
+  used_count: number;
+  expires_at?: string;
+  revoked_at?: string;
+  created_at: string;
+}
+
+export interface InvitePreview {
+  valid: boolean;
+  code: string;
+  policy_group_name: string;
+  invited_email: string;
+  initial_topup_tokens: number;
+  initial_topup_nano_usd: number;
+  expires_at?: string;
 }
 
 export interface UserLogEntry {
@@ -164,6 +237,7 @@ export interface UserLogEntry {
   requested_model: string;
   context_1m: boolean;
   is_streaming: boolean;
+  is_byok: boolean;
   status: string;
   http_status: number;
   usage_status: string;
@@ -194,7 +268,9 @@ export interface AdminLogEntry extends UserLogEntry {
   body_log_reason: string;
   body_expires_at?: string;
   body_expired_at?: string;
+  body_hard_deleted_at?: string;
   user_deleted_at?: string;
+  fallback_attempts?: number;
 }
 
 export interface ProviderInstance {
@@ -204,6 +280,8 @@ export interface ProviderInstance {
   base_url: string;
   auth_type: string;
   has_credentials: boolean;
+  key_count?: number;
+  key_pool_hints?: string[];
   extra_headers: Record<string, string>;
   enabled: boolean;
   created_at: string;
@@ -252,6 +330,41 @@ export interface VirtualModel {
   targets: VirtualModelTarget[];
 }
 
+export interface SMTPConfig {
+  host: string;
+  port: number;
+  tls_mode: 'starttls' | 'implicit_tls' | 'none';
+  username: string;
+  from_address: string;
+  from_name: string;
+}
+
+export interface OIDCConfig {
+  provider_name: string;
+  issuer_url: string;
+  client_id: string;
+  scopes: string;
+  redirect_url: string;
+  auto_create_users: boolean;
+  authorization_endpoint: string;
+  token_endpoint: string;
+  userinfo_endpoint: string;
+  jwks_uri: string;
+}
+
+export interface SAMLConfig {
+  provider_name: string;
+  sp_entity_id: string;
+  acs_url: string;
+  idp_metadata_xml: string;
+  idp_entity_id: string;
+  idp_sso_url: string;
+  idp_cert_pem: string;
+  attr_email: string;
+  attr_name: string;
+  auto_create_users: boolean;
+}
+
 export interface SystemSettings {
   self_signup_enabled: boolean;
   display_currency: string;
@@ -273,6 +386,24 @@ export interface SystemSettings {
   masking_custom_rules: MaskingRule[];
   legal_enabled: boolean;
   responses_state_ttl_hours: number;
+  byok_enabled: boolean;
+  totp_enabled: boolean;
+  totp_admin_policy: 'optional' | 'required';
+  totp_user_policy: 'optional' | 'required';
+  domain_restriction_enabled: boolean;
+  allowed_email_domains: string[];
+  email_verification_required: boolean;
+  smtp_enabled: boolean;
+  smtp_config: SMTPConfig;
+  smtp_has_password: boolean;
+  oidc_enabled: boolean;
+  oidc_config: OIDCConfig;
+  oidc_has_client_secret: boolean;
+  saml_enabled: boolean;
+  saml_config: SAMLConfig;
+  admin_network_mode: 'same_port' | 'internal_only' | 'separate_port';
+  admin_separate_addr: string;
+  admin_allowed_cidrs: string[];
 }
 
 export interface BalanceLedgerEntry {
@@ -300,6 +431,15 @@ export interface AuthStatusResponse {
   self_signup_enabled: boolean;
   legal_enabled: boolean;
   required_documents?: LegalDocument[];
+  domain_restriction_enabled?: boolean;
+  allowed_email_domains?: string[];
+  email_verification_required?: boolean;
+  oidc_enabled?: boolean;
+  oidc_provider_name?: string;
+  saml_enabled?: boolean;
+  saml_provider_name?: string;
+  totp_enabled?: boolean;
+  byok_enabled?: boolean;
 }
 
 export interface ProfileResponse {
@@ -308,6 +448,15 @@ export interface ProfileResponse {
   display: DisplaySettings;
   effective_logging: EffectiveLoggingPolicy;
   legal_consent: LegalConsentStatus;
+  totp_status?: TOTPStatus;
+  byok_enabled?: boolean;
+}
+
+export interface LoginResponse {
+  user?: User;
+  csrf_token?: string;
+  mfa_required?: boolean;
+  mfa_token?: string;
 }
 
 let csrfTokenMemory = '';
@@ -355,8 +504,52 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+async function downloadText(
+  path: string,
+  body: unknown,
+): Promise<{ text: string; filename: string; count: number }> {
+  const headers = new Headers({
+    'Content-Type': 'application/json',
+    Accept: 'application/x-ndjson, application/json',
+  });
+  if (csrfTokenMemory) {
+    headers.set('X-CSRF-Token', csrfTokenMemory);
+  }
+  const resp = await fetch(path, {
+    method: 'POST',
+    headers,
+    credentials: 'include',
+    body: JSON.stringify(body),
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    let parsed: { error?: { code?: string; message?: string } } = {};
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      // ignore
+    }
+    throw new APIError(
+      resp.status,
+      parsed?.error?.code || 'http_error',
+      parsed?.error?.message || `HTTP ${resp.status}`,
+    );
+  }
+  const cd = resp.headers.get('Content-Disposition') || '';
+  const match = cd.match(/filename="([^"]+)"/);
+  const filename = match?.[1] || 'ai-routing-export.jsonl';
+  const count = Number(resp.headers.get('X-Export-Count') || '0');
+  return { text, filename, count };
+}
+
 export const api = {
   authStatus: () => request<AuthStatusResponse>('/api/auth/status'),
+  validateInvite: (code: string) => request<InvitePreview>(`/api/auth/invite/${encodeURIComponent(code)}`),
+  sendVerificationCode: (email: string) =>
+    request<{ ok: boolean }>('/api/auth/send-verification-code', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
   activeLegal: () =>
     request<{ legal_enabled: boolean; documents: LegalDocument[]; logging_summary: LoggingSummary }>(
       '/api/legal/active',
@@ -367,13 +560,20 @@ export const api = {
     password: string;
     accepted_document_ids?: string[];
     locale?: string;
+    invite_code?: string;
+    verification_code?: string;
   }) =>
     request<{ user: User; csrf_token: string }>('/api/auth/signup', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   login: (body: { email: string; password: string }) =>
-    request<{ user: User; csrf_token: string }>('/api/auth/login', {
+    request<LoginResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  verifyLogin2FA: (body: { mfa_token: string; code: string }) =>
+    request<{ user: User; csrf_token: string }>('/api/auth/login/2fa', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -390,18 +590,52 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  setupTOTP: () => request<{ secret: string; otpauth_url: string }>('/me/2fa/setup', { method: 'POST' }),
+  verifyTOTP: (code: string) =>
+    request<{ ok: boolean; recovery_codes: string[] }>('/me/2fa/verify', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+  disableTOTP: (body: { password: string; code: string }) =>
+    request<{ ok: boolean }>('/me/2fa/disable', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   myKeys: () => request<{ keys: APIKey[] }>('/me/keys'),
-  createMyKey: (body: { name: string; forced_model?: string; sub_limit_mode: string; sub_limit_value: number }) =>
+  createMyKey: (body: {
+    name: string;
+    forced_model?: string;
+    byok_mode?: 'auto' | 'shared_only' | 'byok_only';
+    sub_limit_mode: string;
+    sub_limit_value: number;
+  }) =>
     request<{ key: APIKey; raw_key: string }>('/me/keys', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  updateMyKey: (id: string, body: { forced_model: string; sub_limit_mode: string; sub_limit_value: number }) =>
+  updateMyKey: (
+    id: string,
+    body: {
+      forced_model: string;
+      byok_mode?: 'auto' | 'shared_only' | 'byok_only';
+      sub_limit_mode: string;
+      sub_limit_value: number;
+    },
+  ) =>
     request<{ key: APIKey }>(`/me/keys/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
   revokeMyKey: (id: string) => request<{ ok: boolean }>(`/me/keys/${id}`, { method: 'DELETE' }),
+
+  myBYOK: () => request<{ byok_keys: UserProviderKey[] }>('/me/byok'),
+  createBYOK: (body: unknown) =>
+    request<UserProviderKey>('/me/byok', { method: 'POST', body: JSON.stringify(body) }),
+  updateBYOK: (id: string, body: unknown) =>
+    request<UserProviderKey>(`/me/byok/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteBYOK: (id: string) => request<{ ok: boolean }>(`/me/byok/${id}`, { method: 'DELETE' }),
+
   myUsage: () =>
     request<{
       policy_group: PolicyGroup;
@@ -413,6 +647,8 @@ export const api = {
       topup_nano_usd: number;
       ledger: BalanceLedgerEntry[];
       allowed_models: string[];
+      shared_usage?: UsageTotals;
+      byok_usage?: UsageTotals;
       display: DisplaySettings;
     }>('/me/usage'),
   myLogs: (params: URLSearchParams) =>
@@ -426,6 +662,31 @@ export const api = {
     request<SystemSettings>('/admin/settings', { method: 'PUT', body: JSON.stringify(body) }),
   refreshExchangeRate: () =>
     request<{ rate: string; settings: SystemSettings }>('/admin/settings/refresh-rate', { method: 'POST' }),
+  updateAuthConfig: (body: Record<string, unknown>) =>
+    request<SystemSettings>('/admin/auth/config', { method: 'PUT', body: JSON.stringify(body) }),
+  testSMTP: (body: { to_email: string; smtp_config?: SMTPConfig; smtp_password?: string }) =>
+    request<{ ok: boolean; to_email?: string; error?: string }>('/admin/auth/smtp/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  testOIDC: (body: { oidc_config?: OIDCConfig }) =>
+    request<{ ok: boolean; jwks_count?: number; error?: string }>('/admin/auth/oidc/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  testSAML: (body: { saml_config?: SAMLConfig }) =>
+    request<{
+      valid: boolean;
+      idp_entity_id: string;
+      idp_sso_url: string;
+      cert_subject: string;
+      cert_not_before: string;
+      cert_not_after: string;
+      error?: string;
+    }>('/admin/auth/saml/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   adminProviders: () => request<{ providers: ProviderInstance[] }>('/admin/providers'),
   createProvider: (body: unknown) =>
@@ -451,6 +712,8 @@ export const api = {
   deleteVirtualModel: (id: string) =>
     request<{ ok: boolean }>(`/admin/virtual-models/${id}`, { method: 'DELETE' }),
 
+  adminPolicyGroupTemplates: () =>
+    request<{ templates: PolicyGroupTemplate[] }>('/admin/policy-group-templates'),
   adminPolicyGroups: () => request<{ policy_groups: PolicyGroup[] }>('/admin/policy-groups'),
   createPolicyGroup: (body: unknown) =>
     request<PolicyGroup>('/admin/policy-groups', { method: 'POST', body: JSON.stringify(body) }),
@@ -462,6 +725,8 @@ export const api = {
   adminUsers: () => request<{ users: User[] }>('/admin/users'),
   updateAdminUser: (id: string, body: { policy_group_id: string; is_active: boolean }) =>
     request<User>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  resetUser2FA: (id: string) =>
+    request<{ ok: boolean }>(`/admin/users/${id}/reset-2fa`, { method: 'POST' }),
   topUpUser: (id: string, body: { delta_tokens: number; delta_nano_usd: number; memo: string }) =>
     request<unknown>(`/admin/users/${id}/topup`, { method: 'POST', body: JSON.stringify(body) }),
   userLedger: (id: string) => request<{ ledger: BalanceLedgerEntry[] }>(`/admin/users/${id}/ledger`),
@@ -469,9 +734,53 @@ export const api = {
   adminRevokeUserKey: (userId: string, keyId: string) =>
     request<{ ok: boolean }>(`/admin/users/${userId}/keys/${keyId}`, { method: 'DELETE' }),
 
+  adminInvites: () => request<{ invites: InviteLink[] }>('/admin/invites'),
+  createInvite: (body: {
+    policy_group_id: string;
+    initial_topup_tokens: number;
+    initial_topup_nano_usd: number;
+    invited_email?: string;
+    memo?: string;
+    max_uses: number;
+    expires_in_hours: number;
+    send_email?: boolean;
+  }) =>
+    request<{ invite: InviteLink; email_sent: boolean; email_error?: string }>('/admin/invites', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  revokeInvite: (id: string) => request<{ ok: boolean }>(`/admin/invites/${id}`, { method: 'DELETE' }),
+
+  adminLogAccounts: () =>
+    request<{
+      scope_all: boolean;
+      users: User[];
+      policy_groups: PolicyGroup[];
+      providers: Array<{ id: string; name: string }>;
+    }>('/admin/logs/accounts'),
+  adminLogAccountKeys: (userId: string) =>
+    request<{ keys: APIKey[] }>(`/admin/logs/accounts/${userId}/keys`),
   adminLogs: (params: URLSearchParams) =>
-    request<{ logs: AdminLogEntry[]; total: number }>(`/admin/logs?${params.toString()}`),
-  adminLogBody: (id: string) => request<{ log: AdminLogEntry; body: StoredConversationPayload }>(`/admin/logs/${id}/body`),
+    request<{ logs: AdminLogEntry[]; total: number; scope_all: boolean }>(`/admin/logs?${params.toString()}`),
+  adminLogBody: (id: string) =>
+    request<{ log: AdminLogEntry; body: StoredConversationPayload }>(`/admin/logs/${id}/body`),
+  hardDeleteLogs: (body: { log_ids: string[]; reason: string }) =>
+    request<{ deleted_count: number }>('/admin/logs/hard-delete', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  exportLogs: (body: {
+    format: 'messages_jsonl' | 'raw_trace_jsonl';
+    from?: string;
+    to?: string;
+    model?: string;
+    user_id?: string;
+    policy_group_id?: string;
+    api_key_id?: string;
+    only_success: boolean;
+    exclude_soft_deleted: boolean;
+    reapply_masking: boolean;
+  }) => downloadText('/admin/logs/export', body),
   adminAuditLogs: () => request<{ audit_logs: AuditLogEntry[] }>('/admin/audit-logs?limit=100'),
   testMasking: (body: { masking_presets: MaskingPresets; masking_custom_rules: MaskingRule[]; sample_text: string }) =>
     request<{ masked_text: string; match_count: number; matched_rules: string[] }>('/admin/masking/test', {

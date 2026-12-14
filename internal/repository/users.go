@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -89,6 +91,168 @@ func (r *UserRepo) CreateUserBootstrap(ctx context.Context, email, displayName, 
 	return r.GetWithGroupByID(ctx, userID)
 }
 
+// CreateUserWithInvite atomically validates and redeems an invite link, creates the user in the invite's
+// pre-assigned policy group, and credits any initial top-up tokens/USD with a balance ledger entry.
+func (r *UserRepo) CreateUserWithInvite(
+	ctx context.Context,
+	email, displayName, passwordHash, inviteCode string,
+) (domain.User, domain.InviteLink, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	inviteCode = strings.TrimSpace(inviteCode)
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return domain.User{}, domain.InviteLink{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var inv domain.InviteLink
+	err = tx.QueryRow(ctx, `
+		SELECT id, code, created_by, policy_group_id, initial_topup_tokens, initial_topup_nano_usd,
+		       invited_email, memo, max_uses, used_count, expires_at, revoked_at, created_at
+		FROM invite_links
+		WHERE code = $1
+		FOR UPDATE
+	`, inviteCode).Scan(
+		&inv.ID, &inv.Code, &inv.CreatedBy, &inv.PolicyGroupID, &inv.InitialTopupTokens, &inv.InitialTopupNanoUSD,
+		&inv.InvitedEmail, &inv.Memo, &inv.MaxUses, &inv.UsedCount, &inv.ExpiresAt, &inv.RevokedAt, &inv.CreatedAt,
+	)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return domain.User{}, domain.InviteLink{}, domain.ErrInviteInvalid
+		}
+		return domain.User{}, domain.InviteLink{}, mapPGError(err)
+	}
+	now := time.Now().UTC()
+	if inv.RevokedAt != nil || (inv.ExpiresAt != nil && !inv.ExpiresAt.After(now)) || (inv.MaxUses > 0 && inv.UsedCount >= inv.MaxUses) {
+		return domain.User{}, domain.InviteLink{}, domain.ErrInviteInvalid
+	}
+	if inv.InvitedEmail != "" && !strings.EqualFold(strings.TrimSpace(inv.InvitedEmail), email) {
+		return domain.User{}, domain.InviteLink{}, domain.ErrInviteInvalid
+	}
+
+	userID := uuid.New()
+	_, err = tx.Exec(ctx, `
+		INSERT INTO users (id, email, display_name, password_hash, policy_group_id, is_active, onboarding_completed)
+		VALUES ($1, $2, $3, $4, $5, true, false)
+	`, userID, email, displayName, passwordHash, inv.PolicyGroupID)
+	if err != nil {
+		return domain.User{}, domain.InviteLink{}, mapPGError(err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO user_balances (user_id, topup_tokens, topup_nano_usd)
+		VALUES ($1, $2, $3)
+	`, userID, inv.InitialTopupTokens, inv.InitialTopupNanoUSD); err != nil {
+		return domain.User{}, domain.InviteLink{}, mapPGError(err)
+	}
+
+	if inv.InitialTopupTokens > 0 || inv.InitialTopupNanoUSD > 0 {
+		memo := inv.Memo
+		if memo == "" {
+			memo = "Invite initial credit (" + inv.Code + ")"
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO balance_ledger (id, user_id, actor_user_id, delta_tokens, delta_nano_usd, memo)
+			VALUES ($1, $2, $3, $4, $5, $6)
+		`, uuid.New(), userID, inv.CreatedBy, inv.InitialTopupTokens, inv.InitialTopupNanoUSD, memo); err != nil {
+			return domain.User{}, domain.InviteLink{}, mapPGError(err)
+		}
+	}
+
+	if _, err := tx.Exec(ctx, "UPDATE invite_links SET used_count = used_count + 1 WHERE id = $1", inv.ID); err != nil {
+		return domain.User{}, domain.InviteLink{}, mapPGError(err)
+	}
+	inv.UsedCount++
+
+	if err := tx.Commit(ctx); err != nil {
+		return domain.User{}, domain.InviteLink{}, err
+	}
+	user, err := r.GetWithGroupByID(ctx, userID)
+	return user, inv, err
+}
+
+// FindOrCreateExternalUser resolves an OIDC/SAML login into an existing account (matching external_idp+subject
+// or email) or creates a new user in the default 'user' group (quota 0) if autoCreate is true.
+func (r *UserRepo) FindOrCreateExternalUser(
+	ctx context.Context,
+	idp, subject, email, displayName string,
+	autoCreate bool,
+) (domain.User, bool, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	subject = strings.TrimSpace(subject)
+	idp = strings.TrimSpace(idp)
+
+	if idp != "" && subject != "" {
+		if u, err := r.getOneWithGroup(ctx, "u.external_idp = $1 AND u.external_subject = $2", idp, subject); err == nil {
+			return u, false, nil
+		}
+	}
+	if email != "" {
+		if u, err := r.GetByEmail(ctx, email); err == nil {
+			if idp != "" && subject != "" && (u.ExternalIdP == "" || u.ExternalSubject == "") {
+				_, _ = r.pool.Exec(ctx, `
+					UPDATE users SET external_idp = $2, external_subject = $3, updated_at = now() WHERE id = $1
+				`, u.ID, idp, subject)
+				u.ExternalIdP = idp
+				u.ExternalSubject = subject
+			}
+			return u, false, nil
+		}
+	}
+	if !autoCreate {
+		return domain.User{}, false, domain.ErrSignupDisabled
+	}
+
+	if displayName == "" {
+		displayName = strings.Split(email, "@")[0]
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return domain.User{}, false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", userBootstrapAdvisoryLockID); err != nil {
+		return domain.User{}, false, err
+	}
+
+	var existingCount int64
+	if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM users").Scan(&existingCount); err != nil {
+		return domain.User{}, false, err
+	}
+
+	var groupID uuid.UUID
+	if existingCount == 0 {
+		if err := tx.QueryRow(ctx, "SELECT id FROM policy_groups WHERE is_admin_group = true LIMIT 1").Scan(&groupID); err != nil {
+			return domain.User{}, false, fmt.Errorf("find admin policy group: %w", err)
+		}
+	} else {
+		if err := tx.QueryRow(ctx, "SELECT id FROM policy_groups WHERE is_default_group = true LIMIT 1").Scan(&groupID); err != nil {
+			return domain.User{}, false, fmt.Errorf("find default policy group: %w", err)
+		}
+	}
+
+	userID := uuid.New()
+	onboardingDone := existingCount == 0
+	_, err = tx.Exec(ctx, `
+		INSERT INTO users (id, email, display_name, password_hash, policy_group_id, is_active, onboarding_completed, external_idp, external_subject)
+		VALUES ($1, $2, $3, '', $4, true, $5, $6, $7)
+	`, userID, email, displayName, groupID, onboardingDone, idp, subject)
+	if err != nil {
+		return domain.User{}, false, mapPGError(err)
+	}
+	if _, err := tx.Exec(ctx, "INSERT INTO user_balances (user_id, topup_tokens, topup_nano_usd) VALUES ($1, 0, 0)", userID); err != nil {
+		return domain.User{}, false, mapPGError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return domain.User{}, false, err
+	}
+	u, err := r.GetWithGroupByID(ctx, userID)
+	return u, true, err
+}
+
 func (r *UserRepo) GetByEmail(ctx context.Context, email string) (domain.User, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	return r.getOneWithGroup(ctx, "u.email = $1", email)
@@ -98,13 +262,16 @@ func (r *UserRepo) GetWithGroupByID(ctx context.Context, id uuid.UUID) (domain.U
 	return r.getOneWithGroup(ctx, "u.id = $1", id)
 }
 
-func (r *UserRepo) getOneWithGroup(ctx context.Context, where string, arg any) (domain.User, error) {
+func (r *UserRepo) getOneWithGroup(ctx context.Context, where string, args ...any) (domain.User, error) {
 	var u domain.User
 	var g domain.PolicyGroup
 	var permBytes []byte
+	var recoveryBytes []byte
 	err := r.pool.QueryRow(ctx, `
 		SELECT u.id, u.email, u.display_name, u.password_hash, u.policy_group_id, u.is_active,
 		       u.data_sharing_enabled, u.onboarding_completed, u.consented_logging_signature,
+		       u.totp_enabled, u.totp_secret_enc, u.totp_pending_secret_enc, u.totp_recovery_hashes, u.totp_verified_at,
+		       u.external_idp, u.external_subject,
 		       u.created_at, u.updated_at,
 		       g.id, g.slug, g.name, g.description, g.is_system, g.is_admin_group, g.is_default_group,
 		       g.allow_all_models, g.quota_mode, g.quota_limit, g.reset_cycle, g.reset_day, g.reset_interval_days,
@@ -113,10 +280,12 @@ func (r *UserRepo) getOneWithGroup(ctx context.Context, where string, arg any) (
 		       g.created_at, g.updated_at
 		FROM users u
 		JOIN policy_groups g ON g.id = u.policy_group_id
-		WHERE `+where, arg,
+		WHERE `+where, args...,
 	).Scan(
 		&u.ID, &u.Email, &u.DisplayName, &u.PasswordHash, &u.PolicyGroupID, &u.IsActive,
 		&u.DataSharingEnabled, &u.OnboardingCompleted, &u.ConsentedLoggingSignature,
+		&u.TOTPEnabled, &u.TOTPSecretEnc, &u.TOTPPendingSecretEnc, &recoveryBytes, &u.TOTPVerifiedAt,
+		&u.ExternalIdP, &u.ExternalSubject,
 		&u.CreatedAt, &u.UpdatedAt,
 		&g.ID, &g.Slug, &g.Name, &g.Description, &g.IsSystem, &g.IsAdminGroup, &g.IsDefaultGroup,
 		&g.AllowAllModels, &g.QuotaMode, &g.QuotaLimit, &g.ResetCycle, &g.ResetDay, &g.ResetIntervalDays,
@@ -133,11 +302,23 @@ func (r *UserRepo) getOneWithGroup(ctx context.Context, where string, arg any) (
 	if g.Permissions == nil {
 		g.Permissions = []string{}
 	}
-	ids, err := (&PolicyGroupRepo{pool: r.pool}).GetAllowedModelIDs(ctx, g.ID)
+	if len(recoveryBytes) > 0 {
+		_ = json.Unmarshal(recoveryBytes, &u.TOTPRecoveryHashes)
+	}
+	if u.TOTPRecoveryHashes == nil {
+		u.TOTPRecoveryHashes = []string{}
+	}
+	pgRepo := &PolicyGroupRepo{pool: r.pool}
+	ids, err := pgRepo.GetAllowedModelIDs(ctx, g.ID)
 	if err != nil {
 		return u, err
 	}
 	g.AllowedModelIDs = ids
+	scopeIDs, err := pgRepo.GetLogViewGroupIDs(ctx, g.ID)
+	if err != nil {
+		return u, err
+	}
+	g.LogViewGroupIDs = scopeIDs
 	u.PolicyGroup = &g
 	return u, nil
 }
@@ -145,7 +326,8 @@ func (r *UserRepo) getOneWithGroup(ctx context.Context, where string, arg any) (
 func (r *UserRepo) List(ctx context.Context) ([]domain.User, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT u.id, u.email, u.display_name, u.policy_group_id, u.is_active,
-		       u.data_sharing_enabled, u.onboarding_completed, u.created_at, u.updated_at,
+		       u.data_sharing_enabled, u.onboarding_completed, u.totp_enabled, u.external_idp,
+		       u.created_at, u.updated_at,
 		       g.id, g.slug, g.name, g.quota_mode, g.quota_limit, g.is_admin_group
 		FROM users u
 		JOIN policy_groups g ON g.id = u.policy_group_id
@@ -162,7 +344,49 @@ func (r *UserRepo) List(ctx context.Context) ([]domain.User, error) {
 		var g domain.PolicyGroup
 		if err := rows.Scan(
 			&u.ID, &u.Email, &u.DisplayName, &u.PolicyGroupID, &u.IsActive,
-			&u.DataSharingEnabled, &u.OnboardingCompleted, &u.CreatedAt, &u.UpdatedAt,
+			&u.DataSharingEnabled, &u.OnboardingCompleted, &u.TOTPEnabled, &u.ExternalIdP,
+			&u.CreatedAt, &u.UpdatedAt,
+			&g.ID, &g.Slug, &g.Name, &g.QuotaMode, &g.QuotaLimit, &g.IsAdminGroup,
+		); err != nil {
+			return nil, err
+		}
+		u.PolicyGroup = &g
+		list = append(list, u)
+	}
+	return list, rows.Err()
+}
+
+// ListScopedForLogs returns users visible within the caller's AdminLogScope.
+func (r *UserRepo) ListScopedForLogs(ctx context.Context, scope domain.AdminLogScope) ([]domain.User, error) {
+	if scope.AllowAll {
+		return r.List(ctx)
+	}
+	if len(scope.AllowedGroupIDs) == 0 {
+		return []domain.User{}, nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT u.id, u.email, u.display_name, u.policy_group_id, u.is_active,
+		       u.data_sharing_enabled, u.onboarding_completed, u.totp_enabled, u.external_idp,
+		       u.created_at, u.updated_at,
+		       g.id, g.slug, g.name, g.quota_mode, g.quota_limit, g.is_admin_group
+		FROM users u
+		JOIN policy_groups g ON g.id = u.policy_group_id
+		WHERE u.policy_group_id = ANY($1)
+		ORDER BY u.created_at ASC
+	`, scope.AllowedGroupIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := []domain.User{}
+	for rows.Next() {
+		var u domain.User
+		var g domain.PolicyGroup
+		if err := rows.Scan(
+			&u.ID, &u.Email, &u.DisplayName, &u.PolicyGroupID, &u.IsActive,
+			&u.DataSharingEnabled, &u.OnboardingCompleted, &u.TOTPEnabled, &u.ExternalIdP,
+			&u.CreatedAt, &u.UpdatedAt,
 			&g.ID, &g.Slug, &g.Name, &g.QuotaMode, &g.QuotaLimit, &g.IsAdminGroup,
 		); err != nil {
 			return nil, err
@@ -272,4 +496,121 @@ func (r *UserRepo) UpdateConsentedLoggingSignature(ctx context.Context, userID u
 		UPDATE users SET consented_logging_signature = $2, updated_at = now() WHERE id = $1
 	`, userID, sig)
 	return mapPGError(err)
+}
+
+// TOTP 2FA persistence & CLI recovery methods
+
+func (r *UserRepo) SetPendingTOTPSecret(ctx context.Context, userID uuid.UUID, encSecret string) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE users SET totp_pending_secret_enc = $2, updated_at = now() WHERE id = $1
+	`, userID, encSecret)
+	return mapPGError(err)
+}
+
+func (r *UserRepo) EnableTOTP(ctx context.Context, userID uuid.UUID, encSecret string, recoveryHashes []string) error {
+	raw, err := json.Marshal(recoveryHashes)
+	if err != nil {
+		return err
+	}
+	_, err = r.pool.Exec(ctx, `
+		UPDATE users
+		SET totp_enabled = true,
+		    totp_secret_enc = $2,
+		    totp_pending_secret_enc = '',
+		    totp_recovery_hashes = $3,
+		    totp_verified_at = now(),
+		    updated_at = now()
+		WHERE id = $1
+	`, userID, encSecret, raw)
+	return mapPGError(err)
+}
+
+func (r *UserRepo) ConsumeRecoveryHash(ctx context.Context, userID uuid.UUID, hash string) (bool, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var raw []byte
+	if err := tx.QueryRow(ctx, "SELECT totp_recovery_hashes FROM users WHERE id = $1 FOR UPDATE", userID).Scan(&raw); err != nil {
+		return false, mapPGError(err)
+	}
+	var hashes []string
+	_ = json.Unmarshal(raw, &hashes)
+
+	found := false
+	remaining := make([]string, 0, len(hashes))
+	for _, h := range hashes {
+		if !found && h == hash {
+			found = true
+			continue
+		}
+		remaining = append(remaining, h)
+	}
+	if !found {
+		return false, nil
+	}
+	updated, err := json.Marshal(remaining)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE users SET totp_recovery_hashes = $2, updated_at = now() WHERE id = $1", userID, updated); err != nil {
+		return false, mapPGError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (r *UserRepo) DisableTOTP(ctx context.Context, userID uuid.UUID) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE users
+		SET totp_enabled = false,
+		    totp_secret_enc = '',
+		    totp_pending_secret_enc = '',
+		    totp_recovery_hashes = '[]'::jsonb,
+		    totp_verified_at = NULL,
+		    updated_at = now()
+		WHERE id = $1
+	`, userID)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// PromoteToSystemAdminByEmail is used by the CLI `recover-admin` recovery command.
+func (r *UserRepo) PromoteToSystemAdminByEmail(ctx context.Context, email string) (domain.User, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	var adminGroupID uuid.UUID
+	if err := r.pool.QueryRow(ctx, "SELECT id FROM policy_groups WHERE is_admin_group = true LIMIT 1").Scan(&adminGroupID); err != nil {
+		return domain.User{}, mapPGError(err)
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE users SET policy_group_id = $2, is_active = true, updated_at = now() WHERE email = $1
+	`, email, adminGroupID)
+	if err != nil {
+		return domain.User{}, mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.User{}, domain.ErrNotFound
+	}
+	return r.GetByEmail(ctx, email)
+}
+
+// ResetTOTPByEmail is used by the CLI `reset-2fa` recovery command.
+func (r *UserRepo) ResetTOTPByEmail(ctx context.Context, email string) (domain.User, error) {
+	u, err := r.GetByEmail(ctx, email)
+	if err != nil {
+		return domain.User{}, err
+	}
+	if err := r.DisableTOTP(ctx, u.ID); err != nil {
+		return domain.User{}, err
+	}
+	return r.GetWithGroupByID(ctx, u.ID)
 }

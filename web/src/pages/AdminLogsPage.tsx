@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye } from 'lucide-react';
+import { Download, Eye, Trash2 } from 'lucide-react';
 import {
   api,
   APIError,
   type AdminLogEntry,
   type APIKey,
   type AuditLogEntry,
+  type PolicyGroup,
   type StoredConversationPayload,
   type User,
 } from '@/lib/api';
@@ -16,34 +17,91 @@ import { formatDateTime, formatTokens } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ConversationBodyDialog } from '@/components/ConversationBodyDialog';
 
 export function AdminLogsPage() {
   const { t } = useTranslation();
   const { display, hasPermission } = useAuth();
+  const canAudit = hasPermission('admin.logs.metadata');
+  const canViewBody = hasPermission('admin.logs.body') || hasPermission('admin.logs.scoped.body');
+  const canHardDelete = hasPermission('admin.logs.delete');
+  const canExport = hasPermission('admin.logs.export');
+
   const [tab, setTab] = useState<'requests' | 'audit'>('requests');
+  const [scopeAll, setScopeAll] = useState(true);
   const [users, setUsers] = useState<User[]>([]);
+  const [policyGroups, setPolicyGroups] = useState<PolicyGroup[]>([]);
+  const [providers, setProviders] = useState<Array<{ id: string; name: string }>>([]);
+
+  // Drill-down & filters
+  const [selectedGroupID, setSelectedGroupID] = useState('');
   const [selectedUserID, setSelectedUserID] = useState('');
   const [userKeys, setUserKeys] = useState<APIKey[]>([]);
   const [selectedKeyID, setSelectedKeyID] = useState('');
+  const [selectedProviderID, setSelectedProviderID] = useState('');
+  const [protocolFilter, setProtocolFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [byokFilter, setByokFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [includeSoftDeleted, setIncludeSoftDeleted] = useState(true);
+
   const [logs, setLogs] = useState<AdminLogEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
+  // Body viewer
   const [bodyOpen, setBodyOpen] = useState(false);
   const [bodyLoading, setBodyLoading] = useState(false);
   const [bodyError, setBodyError] = useState('');
   const [bodyPayload, setBodyPayload] = useState<StoredConversationPayload | null>(null);
 
+  // Hard delete selection & dialog
+  const [selectedLogIDs, setSelectedLogIDs] = useState<string[]>([]);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleting, setDeleting] = useState(false);
+
+  // Export dialog
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<'messages_jsonl' | 'raw_trace_jsonl'>('messages_jsonl');
+  const [exportOnlySuccess, setExportOnlySuccess] = useState(true);
+  const [exportExcludeSoftDeleted, setExportExcludeSoftDeleted] = useState(false);
+  const [exportReapplyMasking, setExportReapplyMasking] = useState(true);
+  const [exporting, setExporting] = useState(false);
+
   useEffect(() => {
-    api.adminUsers().then((r) => setUsers(r.users)).catch(() => {});
+    api
+      .adminLogAccounts()
+      .then((r) => {
+        setScopeAll(r.scope_all);
+        setUsers(r.users || []);
+        setPolicyGroups(r.policy_groups || []);
+        setProviders(r.providers || []);
+      })
+      .catch(() => {});
   }, []);
+
+  const visibleUsers = useMemo(() => {
+    if (!selectedGroupID) return users;
+    return users.filter((u) => u.policy_group_id === selectedGroupID);
+  }, [users, selectedGroupID]);
+
+  useEffect(() => {
+    if (selectedGroupID && selectedUserID && !visibleUsers.some((u) => u.id === selectedUserID)) {
+      setSelectedUserID('');
+    }
+  }, [selectedGroupID, selectedUserID, visibleUsers]);
 
   useEffect(() => {
     setSelectedKeyID('');
@@ -51,7 +109,10 @@ export function AdminLogsPage() {
       setUserKeys([]);
       return;
     }
-    api.adminUserKeys(selectedUserID).then((r) => setUserKeys(r.keys)).catch(() => setUserKeys([]));
+    api
+      .adminLogAccountKeys(selectedUserID)
+      .then((r) => setUserKeys(r.keys || []))
+      .catch(() => setUserKeys([]));
   }, [selectedUserID]);
 
   const load = useCallback(async () => {
@@ -59,20 +120,44 @@ export function AdminLogsPage() {
     try {
       if (tab === 'requests') {
         const params = new URLSearchParams({ limit: '50', offset: '0' });
+        if (selectedGroupID) params.set('policy_group_id', selectedGroupID);
         if (selectedUserID) params.set('user_id', selectedUserID);
         if (selectedKeyID) params.set('api_key_id', selectedKeyID);
+        if (selectedProviderID) params.set('provider_instance_id', selectedProviderID);
+        if (protocolFilter) params.set('ingress_protocol', protocolFilter);
+        if (statusFilter) params.set('status', statusFilter);
+        if (byokFilter) params.set('is_byok', byokFilter);
         if (modelFilter.trim()) params.set('model', modelFilter.trim());
+        if (fromDate) params.set('from', `${fromDate}T00:00:00Z`);
+        if (toDate) params.set('to', `${toDate}T23:59:59Z`);
+        if (!includeSoftDeleted) params.set('include_soft_deleted', 'false');
         const res = await api.adminLogs(params);
-        setLogs(res.logs);
+        setLogs(res.logs || []);
         setTotal(res.total);
-      } else {
+        setScopeAll(res.scope_all);
+        setSelectedLogIDs([]);
+      } else if (canAudit) {
         const res = await api.adminAuditLogs();
-        setAuditLogs(res.audit_logs);
+        setAuditLogs(res.audit_logs || []);
       }
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Failed to load logs');
     }
-  }, [tab, selectedUserID, selectedKeyID, modelFilter]);
+  }, [
+    tab,
+    canAudit,
+    selectedGroupID,
+    selectedUserID,
+    selectedKeyID,
+    selectedProviderID,
+    protocolFilter,
+    statusFilter,
+    byokFilter,
+    modelFilter,
+    fromDate,
+    toDate,
+    includeSoftDeleted,
+  ]);
 
   useEffect(() => {
     load();
@@ -93,70 +178,247 @@ export function AdminLogsPage() {
     }
   };
 
+  const deletableLogs = useMemo(
+    () => logs.filter((l) => l.body_logged && !l.body_hard_deleted_at && !l.body_expired_at),
+    [logs],
+  );
+
+  const toggleSelectLog = (id: string) => {
+    setSelectedLogIDs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedLogIDs.length === deletableLogs.length && deletableLogs.length > 0) {
+      setSelectedLogIDs([]);
+    } else {
+      setSelectedLogIDs(deletableLogs.map((l) => l.id));
+    }
+  };
+
+  const handleHardDelete = async () => {
+    if (selectedLogIDs.length === 0) return;
+    setDeleting(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.hardDeleteLogs({
+        log_ids: selectedLogIDs,
+        reason: deleteReason.trim(),
+      });
+      setDeleteOpen(false);
+      setDeleteReason('');
+      setSelectedLogIDs([]);
+      setNotice(t('logs.hardDeleteDone', { count: res.deleted_count }));
+      await load();
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Hard delete failed');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.exportLogs({
+        format: exportFormat,
+        from: fromDate ? `${fromDate}T00:00:00Z` : undefined,
+        to: toDate ? `${toDate}T23:59:59Z` : undefined,
+        model: modelFilter.trim() || undefined,
+        user_id: selectedUserID || undefined,
+        policy_group_id: selectedGroupID || undefined,
+        api_key_id: selectedKeyID || undefined,
+        only_success: exportOnlySuccess,
+        exclude_soft_deleted: exportExcludeSoftDeleted,
+        reapply_masking: exportReapplyMasking,
+      });
+      const blob = new Blob([res.text], { type: 'application/x-ndjson;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setExportOpen(false);
+      setNotice(t('logs.exportDone', { count: res.count, filename: res.filename }));
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Export failed');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const clearFilters = () => {
+    setSelectedGroupID('');
+    setSelectedUserID('');
+    setSelectedKeyID('');
+    setSelectedProviderID('');
+    setProtocolFilter('');
+    setStatusFilter('');
+    setByokFilter('');
+    setModelFilter('');
+    setFromDate('');
+    setToDate('');
+    setIncludeSoftDeleted(true);
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">{t('nav.adminLogs')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('logs.adminSubtitle')}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant={tab === 'requests' ? 'default' : 'outline'} size="sm" onClick={() => setTab('requests')}>
             {t('logs.requestLogsTab')}
           </Button>
-          <Button variant={tab === 'audit' ? 'default' : 'outline'} size="sm" onClick={() => setTab('audit')}>
-            {t('logs.auditLogsTab')}
-          </Button>
+          {canAudit && (
+            <Button variant={tab === 'audit' ? 'default' : 'outline'} size="sm" onClick={() => setTab('audit')}>
+              {t('logs.auditLogsTab')}
+            </Button>
+          )}
         </div>
       </div>
 
+      {!scopeAll && <Alert variant="warning">{t('logs.scopedBanner')}</Alert>}
       {error && <Alert variant="destructive">{error}</Alert>}
+      {notice && <Alert variant="success">{notice}</Alert>}
 
       {tab === 'requests' ? (
         <Card>
-          <CardHeader>
+          <CardHeader className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <CardTitle>{t('logs.requestLogsTab')}</CardTitle>
                 <CardDescription>{total} entries</CardDescription>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <Select
-                  className="w-48"
-                  value={selectedUserID}
-                  onChange={(e) => setSelectedUserID(e.target.value)}
-                >
-                  <option value="">{t('common.all')} ({t('logs.filterAccount')})</option>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.email}
-                    </option>
-                  ))}
-                </Select>
-
-                <Select
-                  className="w-48"
-                  disabled={!selectedUserID}
-                  value={selectedKeyID}
-                  onChange={(e) => setSelectedKeyID(e.target.value)}
-                >
-                  <option value="">{t('common.all')} ({t('logs.filterKey')})</option>
-                  {userKeys.map((k) => (
-                    <option key={k.id} value={k.id}>
-                      {k.name} ({k.key_prefix}…)
-                    </option>
-                  ))}
-                </Select>
-
-                <Input
-                  className="w-40"
-                  placeholder={t('logs.filterModel')}
-                  value={modelFilter}
-                  onChange={(e) => setModelFilter(e.target.value)}
-                />
+              <div className="flex flex-wrap items-center gap-2">
+                {canHardDelete && (
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    disabled={selectedLogIDs.length === 0}
+                    onClick={() => setDeleteOpen(true)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t('logs.hardDeleteButton', { count: selectedLogIDs.length })}
+                  </Button>
+                )}
+                {canExport && (
+                  <Button variant="outline" size="sm" onClick={() => setExportOpen(true)}>
+                    <Download className="h-3.5 w-3.5" />
+                    {t('logs.exportButton')}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" onClick={clearFilters}>
+                  {t('common.reset')}
+                </Button>
                 <Button variant="outline" size="sm" onClick={load}>
                   {t('common.refresh')}
                 </Button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              <Select value={selectedGroupID} onChange={(e) => setSelectedGroupID(e.target.value)}>
+                <option value="">
+                  {t('common.all')} ({t('users.policyGroup')})
+                </option>
+                {policyGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </Select>
+
+              <Select value={selectedUserID} onChange={(e) => setSelectedUserID(e.target.value)}>
+                <option value="">
+                  {t('common.all')} ({t('logs.filterAccount')})
+                </option>
+                {visibleUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.email}
+                  </option>
+                ))}
+              </Select>
+
+              <Select
+                disabled={!selectedUserID}
+                value={selectedKeyID}
+                onChange={(e) => setSelectedKeyID(e.target.value)}
+              >
+                <option value="">
+                  {t('common.all')} ({t('logs.filterKey')})
+                </option>
+                {userKeys.map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {k.name} ({k.key_prefix}…)
+                    {k.status === 'revoked' ? ` [${t('keys.revoked')}]` : ''}
+                  </option>
+                ))}
+              </Select>
+
+              <Select value={selectedProviderID} onChange={(e) => setSelectedProviderID(e.target.value)}>
+                <option value="">
+                  {t('common.all')} ({t('nav.providers')})
+                </option>
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </Select>
+
+              <Select value={protocolFilter} onChange={(e) => setProtocolFilter(e.target.value)}>
+                <option value="">
+                  {t('common.all')} ({t('logs.filterProtocol')})
+                </option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="gemini">Gemini</option>
+                <option value="responses">Responses</option>
+              </Select>
+
+              <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                <option value="">
+                  {t('common.all')} ({t('common.status')})
+                </option>
+                <option value="success">success</option>
+                <option value="error">error</option>
+                <option value="quota_exceeded">quota_exceeded</option>
+                <option value="rate_limited">rate_limited</option>
+              </Select>
+
+              <Select value={byokFilter} onChange={(e) => setByokFilter(e.target.value)}>
+                <option value="">{t('common.all')} (Shared / BYOK)</option>
+                <option value="false">{t('logs.sharedOnly')}</option>
+                <option value="true">BYOK</option>
+              </Select>
+
+              <Input
+                placeholder={t('logs.filterModel')}
+                value={modelFilter}
+                onChange={(e) => setModelFilter(e.target.value)}
+              />
+
+              <div className="flex items-center gap-1.5">
+                <Label className="text-xs whitespace-nowrap">{t('logs.filterFrom')}</Label>
+                <Input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Label className="text-xs whitespace-nowrap">{t('logs.filterTo')}</Label>
+                <Input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+              </div>
+
+              <div className="sm:col-span-2 flex items-center gap-2 border rounded-md px-3 py-1.5">
+                <Switch checked={includeSoftDeleted} onCheckedChange={setIncludeSoftDeleted} />
+                <span className="text-xs text-muted-foreground">{t('logs.includeSoftDeleted')}</span>
               </div>
             </div>
           </CardHeader>
@@ -164,6 +426,17 @@ export function AdminLogsPage() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  {canHardDelete && (
+                    <TableHead className="w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all deletable logs"
+                        checked={deletableLogs.length > 0 && selectedLogIDs.length === deletableLogs.length}
+                        disabled={deletableLogs.length === 0}
+                        onChange={toggleSelectAll}
+                      />
+                    </TableHead>
+                  )}
                   <TableHead>{t('common.createdAt')}</TableHead>
                   <TableHead>Account / Key</TableHead>
                   <TableHead>{t('logs.requestedModel')}</TableHead>
@@ -175,53 +448,84 @@ export function AdminLogsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {logs.map((l) => (
-                  <TableRow key={l.id}>
-                    <TableCell className="text-xs whitespace-nowrap">{formatDateTime(l.created_at)}</TableCell>
-                    <TableCell className="text-xs">
-                      <div className="font-medium">{l.user_email}</div>
-                      <div className="text-muted-foreground">{l.api_key_name || '-'}</div>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {l.requested_model}
-                      {l.context_1m && <Badge variant="outline" className="ml-1">1M</Badge>}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      <div>{l.provider_name}</div>
-                      <div className="font-mono text-muted-foreground">{l.upstream_model_id}</div>
-                    </TableCell>
-                    <TableCell className="text-xs">{formatTokens(l.total_tokens)}</TableCell>
-                    <TableCell className="text-xs">
-                      {l.usage_status === 'unknown' ? (
-                        <Badge variant="warning">{t('logs.unknown')}</Badge>
-                      ) : (
-                        formatCost(l.cost_nano_usd, display)
+                {logs.map((l) => {
+                  const bodyAvailable = l.body_logged && !l.body_hard_deleted_at && !l.body_expired_at;
+                  return (
+                    <TableRow key={l.id}>
+                      {canHardDelete && (
+                        <TableCell>
+                          <input
+                            type="checkbox"
+                            disabled={!bodyAvailable}
+                            checked={selectedLogIDs.includes(l.id)}
+                            onChange={() => toggleSelectLog(l.id)}
+                          />
+                        </TableCell>
                       )}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={l.status === 'success' ? 'success' : 'destructive'}>
-                        {l.status} ({l.http_status})
-                      </Badge>
-                      {l.user_deleted_at && (
-                        <Badge variant="warning" className="ml-1">
-                          {t('logs.userSoftDeletedBadge')}
-                        </Badge>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Badge variant="outline">{l.body_log_reason}</Badge>
-                        {l.body_logged && hasPermission('admin.logs.body') && (
-                          <Button variant="outline" size="sm" onClick={() => openAdminBody(l.id)}>
-                            <Eye className="h-3.5 w-3.5" />
-                            {t('logs.viewBody')}
-                          </Button>
+                      <TableCell className="text-xs whitespace-nowrap">{formatDateTime(l.created_at)}</TableCell>
+                      <TableCell className="text-xs">
+                        <div className="font-medium">{l.user_email}</div>
+                        <div className="text-muted-foreground">{l.api_key_name || '-'}</div>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span>{l.requested_model}</span>
+                          {l.context_1m && <Badge variant="outline">1M</Badge>}
+                          {l.is_byok && <Badge variant="secondary">BYOK</Badge>}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        <div>{l.provider_name}</div>
+                        <div className="font-mono text-muted-foreground">{l.upstream_model_id}</div>
+                        {(l.fallback_attempts || 0) > 0 && (
+                          <Badge variant="warning" className="mt-0.5">
+                            Fallback ×{l.fallback_attempts}
+                          </Badge>
                         )}
-                        {l.body_expired_at && <Badge variant="secondary">{t('logs.bodyExpired')}</Badge>}
-                      </div>
+                      </TableCell>
+                      <TableCell className="text-xs">{formatTokens(l.total_tokens)}</TableCell>
+                      <TableCell className="text-xs">
+                        {l.usage_status === 'unknown' ? (
+                          <Badge variant="warning">{t('logs.unknown')}</Badge>
+                        ) : (
+                          formatCost(l.cost_nano_usd, display)
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1">
+                          <Badge variant={l.status === 'success' ? 'success' : 'destructive'}>
+                            {l.status} ({l.http_status})
+                          </Badge>
+                          {l.user_deleted_at && <Badge variant="warning">{t('logs.userSoftDeletedBadge')}</Badge>}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Badge variant="outline">{l.body_log_reason}</Badge>
+                          {bodyAvailable && canViewBody && (
+                            <Button variant="outline" size="sm" onClick={() => openAdminBody(l.id)}>
+                              <Eye className="h-3.5 w-3.5" />
+                              {t('logs.viewBody')}
+                            </Button>
+                          )}
+                          {l.body_hard_deleted_at && (
+                            <Badge variant="destructive">{t('logs.bodyHardDeleted')}</Badge>
+                          )}
+                          {l.body_expired_at && !l.body_hard_deleted_at && (
+                            <Badge variant="secondary">{t('logs.bodyExpired')}</Badge>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+                {logs.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={canHardDelete ? 9 : 8} className="text-center text-sm text-muted-foreground py-8">
+                      {t('common.noData')}
                     </TableCell>
                   </TableRow>
-                ))}
+                )}
               </TableBody>
             </Table>
           </CardContent>
@@ -248,7 +552,9 @@ export function AdminLogsPage() {
                     <TableCell className="text-xs whitespace-nowrap">{formatDateTime(a.created_at)}</TableCell>
                     <TableCell className="text-xs">{a.actor_email || '-'}</TableCell>
                     <TableCell className="font-mono text-xs">{a.action}</TableCell>
-                    <TableCell className="text-xs">{a.target_type} ({a.target_id.slice(0, 8)})</TableCell>
+                    <TableCell className="text-xs">
+                      {a.target_type} ({a.target_id.slice(0, 8)})
+                    </TableCell>
                     <TableCell className="font-mono text-xs max-w-md truncate">{JSON.stringify(a.details)}</TableCell>
                   </TableRow>
                 ))}
@@ -265,6 +571,91 @@ export function AdminLogsPage() {
         loading={bodyLoading}
         error={bodyError}
       />
+
+      {/* Hard Delete Confirmation Dialog */}
+      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('logs.hardDeleteTitle')}</DialogTitle>
+            <DialogDescription>{t('logs.hardDeleteDesc', { count: selectedLogIDs.length })}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <Alert variant="warning">{t('logs.hardDeleteWarning')}</Alert>
+            <div className="space-y-1.5">
+              <Label>{t('logs.hardDeleteReasonLabel')}</Label>
+              <Input
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                placeholder={t('logs.hardDeleteReasonPlaceholder')}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setDeleteOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button type="button" variant="destructive" disabled={deleting} onClick={handleHardDelete}>
+                {deleting ? t('common.loading') : t('logs.hardDeleteConfirm')}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dataset Export Dialog */}
+      <Dialog open={exportOpen} onOpenChange={setExportOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t('logs.exportTitle')}</DialogTitle>
+            <DialogDescription>{t('logs.exportDesc')}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>{t('logs.exportFormatLabel')}</Label>
+              <Select
+                value={exportFormat}
+                onChange={(e) => setExportFormat(e.target.value as 'messages_jsonl' | 'raw_trace_jsonl')}
+              >
+                <option value="messages_jsonl">{t('logs.exportFormatMessages')}</option>
+                <option value="raw_trace_jsonl">{t('logs.exportFormatRawTrace')}</option>
+              </Select>
+            </div>
+
+            <div className="space-y-2 border rounded-md p-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-medium">{t('logs.exportOnlySuccess')}</div>
+                </div>
+                <Switch checked={exportOnlySuccess} onCheckedChange={setExportOnlySuccess} />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-medium">{t('logs.exportExcludeSoftDeleted')}</div>
+                </div>
+                <Switch checked={exportExcludeSoftDeleted} onCheckedChange={setExportExcludeSoftDeleted} />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-medium">{t('logs.exportReapplyMasking')}</div>
+                  <div className="text-xs text-muted-foreground">{t('logs.exportReapplyMaskingDesc')}</div>
+                </div>
+                <Switch checked={exportReapplyMasking} onCheckedChange={setExportReapplyMasking} />
+              </div>
+            </div>
+
+            <div className="text-xs text-muted-foreground">{t('logs.exportFilterNote')}</div>
+
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setExportOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button type="button" disabled={exporting} onClick={handleExport}>
+                <Download className="h-4 w-4" />
+                {exporting ? t('common.loading') : t('logs.exportDownload')}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

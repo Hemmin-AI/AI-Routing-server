@@ -19,20 +19,20 @@ func NewSettingsRepo(pool *pgxpool.Pool) *SettingsRepo {
 
 func (r *SettingsRepo) GetTyped(ctx context.Context) (domain.SystemSettings, error) {
 	settings := domain.SystemSettings{
-		SelfSignupEnabled:      true,
-		DisplayCurrency:        "USD",
-		ExchangeRateMode:       "fixed",
-		FixedExchangeRate:      "1.0",
-		AutoExchangeRate:       "1.0",
-		Timezone:               "system",
-		Anthropic1MBetaHeader:  "context-1m-2025-08-07",
-		LogForceEnabled:        false,
-		LogUserOptInAllowed:    true,
-		LogSelfViewAllowed:     true,
-		LogSelfDeleteAllowed:   true,
-		LogSelfUsageAllowed:    true,
-		LogRetentionDays:       0,
-		MaskingEnabled:         false,
+		SelfSignupEnabled:     true,
+		DisplayCurrency:       "USD",
+		ExchangeRateMode:      "fixed",
+		FixedExchangeRate:     "1.0",
+		AutoExchangeRate:      "1.0",
+		Timezone:              "system",
+		Anthropic1MBetaHeader: "context-1m-2025-08-07",
+		LogForceEnabled:       false,
+		LogUserOptInAllowed:   true,
+		LogSelfViewAllowed:    true,
+		LogSelfDeleteAllowed:  true,
+		LogSelfUsageAllowed:   true,
+		LogRetentionDays:      0,
+		MaskingEnabled:        false,
 		MaskingPresets: domain.MaskingPresets{
 			LLMAPIKeys:         true,
 			CloudKeys:          true,
@@ -41,9 +41,38 @@ func (r *SettingsRepo) GetTyped(ctx context.Context) (domain.SystemSettings, err
 			Email:              false,
 			Phone:              false,
 		},
-		MaskingCustomRules:     []domain.MaskingRule{},
-		LegalEnabled:           false,
-		ResponsesStateTTLHours: 24,
+		MaskingCustomRules:        []domain.MaskingRule{},
+		LegalEnabled:              false,
+		ResponsesStateTTLHours:    24,
+		BYOKEnabled:               false,
+		TOTPEnabled:               false,
+		TOTPAdminPolicy:           "optional",
+		TOTPUserPolicy:            "optional",
+		DomainRestrictionEnabled:  false,
+		AllowedEmailDomains:       []string{},
+		EmailVerificationRequired: false,
+		SMTPEnabled:               false,
+		SMTPConfig: domain.SMTPConfig{
+			Port:     587,
+			TLSMode:  "starttls",
+			FromName: "AI-Routing-server",
+		},
+		OIDCEnabled: false,
+		OIDCConfig: domain.OIDCConfig{
+			ProviderName:    "SSO",
+			Scopes:          "openid email profile",
+			AutoCreateUsers: true,
+		},
+		SAMLEnabled: false,
+		SAMLConfig: domain.SAMLConfig{
+			ProviderName:    "SAML SSO",
+			AttrEmail:       "email",
+			AttrName:        "displayName",
+			AutoCreateUsers: true,
+		},
+		AdminNetworkMode:  domain.AdminNetworkSamePort,
+		AdminSeparateAddr: "",
+		AdminAllowedCIDRs: []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
 	}
 
 	rows, err := r.pool.Query(ctx, "SELECT key, value_json FROM system_settings")
@@ -102,10 +131,69 @@ func (r *SettingsRepo) GetTyped(ctx context.Context) (domain.SystemSettings, err
 			_ = json.Unmarshal(raw, &settings.LegalEnabled)
 		case "responses_state_ttl_hours":
 			_ = json.Unmarshal(raw, &settings.ResponsesStateTTLHours)
+		case "byok_enabled":
+			_ = json.Unmarshal(raw, &settings.BYOKEnabled)
+		case "totp_enabled":
+			_ = json.Unmarshal(raw, &settings.TOTPEnabled)
+		case "totp_admin_policy":
+			_ = json.Unmarshal(raw, &settings.TOTPAdminPolicy)
+		case "totp_user_policy":
+			_ = json.Unmarshal(raw, &settings.TOTPUserPolicy)
+		case "domain_restriction_enabled":
+			_ = json.Unmarshal(raw, &settings.DomainRestrictionEnabled)
+		case "allowed_email_domains":
+			_ = json.Unmarshal(raw, &settings.AllowedEmailDomains)
+			if settings.AllowedEmailDomains == nil {
+				settings.AllowedEmailDomains = []string{}
+			}
+		case "email_verification_required":
+			_ = json.Unmarshal(raw, &settings.EmailVerificationRequired)
+		case "smtp_enabled":
+			_ = json.Unmarshal(raw, &settings.SMTPEnabled)
+		case "smtp_config":
+			_ = json.Unmarshal(raw, &settings.SMTPConfig)
+		case "smtp_password_enc":
+			_ = json.Unmarshal(raw, &settings.SMTPPasswordEnc)
+			settings.SMTPHasPassword = settings.SMTPPasswordEnc != ""
+		case "oidc_enabled":
+			_ = json.Unmarshal(raw, &settings.OIDCEnabled)
+		case "oidc_config":
+			_ = json.Unmarshal(raw, &settings.OIDCConfig)
+		case "oidc_client_secret_enc":
+			_ = json.Unmarshal(raw, &settings.OIDCClientSecretEnc)
+			settings.OIDCHasClientSecret = settings.OIDCClientSecretEnc != ""
+		case "saml_enabled":
+			_ = json.Unmarshal(raw, &settings.SAMLEnabled)
+		case "saml_config":
+			_ = json.Unmarshal(raw, &settings.SAMLConfig)
+		case "admin_network_mode":
+			_ = json.Unmarshal(raw, &settings.AdminNetworkMode)
+		case "admin_separate_addr":
+			_ = json.Unmarshal(raw, &settings.AdminSeparateAddr)
+		case "admin_allowed_cidrs":
+			_ = json.Unmarshal(raw, &settings.AdminAllowedCIDRs)
+			if settings.AdminAllowedCIDRs == nil {
+				settings.AdminAllowedCIDRs = []string{}
+			}
 		}
 	}
 	if settings.ResponsesStateTTLHours <= 0 {
 		settings.ResponsesStateTTLHours = 24
+	}
+	if settings.TOTPAdminPolicy != "required" {
+		settings.TOTPAdminPolicy = "optional"
+	}
+	if settings.TOTPUserPolicy != "required" {
+		settings.TOTPUserPolicy = "optional"
+	}
+	if settings.SMTPConfig.Port <= 0 {
+		settings.SMTPConfig.Port = 587
+	}
+	if settings.SMTPConfig.TLSMode == "" {
+		settings.SMTPConfig.TLSMode = "starttls"
+	}
+	if settings.AdminNetworkMode == "" {
+		settings.AdminNetworkMode = domain.AdminNetworkSamePort
 	}
 	return settings, rows.Err()
 }

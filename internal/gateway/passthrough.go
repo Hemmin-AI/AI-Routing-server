@@ -43,6 +43,8 @@ type Handler struct {
 	recorder        *logging.Recorder
 	states          *repository.ResponseStateRepo
 	cipher          storage.KeyCipher
+	byokRepo        *repository.BYOKRepo
+	keyRepo         *repository.APIKeyRepo
 	httpClient      *http.Client
 	upstreamTimeout time.Duration
 }
@@ -52,6 +54,13 @@ func (h *Handler) WithPhase2(recorder *logging.Recorder, states *repository.Resp
 	h.recorder = recorder
 	h.states = states
 	h.cipher = cipher
+	return h
+}
+
+// WithPhase3 attaches BYOK repository and API key repository for BYOK attribution and key usage updates.
+func (h *Handler) WithPhase3(byokRepo *repository.BYOKRepo, keyRepo *repository.APIKeyRepo) *Handler {
+	h.byokRepo = byokRepo
+	h.keyRepo = keyRepo
 	return h
 }
 
@@ -112,11 +121,11 @@ func (h *Handler) authenticateRequest(w http.ResponseWriter, r *http.Request, pr
 }
 
 func (h *Handler) HandleOpenAIListModels(w http.ResponseWriter, r *http.Request) {
-	_, user, ok := h.authenticateRequest(w, r, domain.ProtocolOpenAIChat)
+	key, user, ok := h.authenticateRequest(w, r, domain.ProtocolOpenAIChat)
 	if !ok {
 		return
 	}
-	models, err := h.resolver.ListAllowedModels(r.Context(), *user.PolicyGroup)
+	names, err := h.resolver.ListAllowedModelsForUser(r.Context(), user, &key)
 	if err != nil {
 		WriteProtocolError(w, domain.ProtocolOpenAIChat, http.StatusInternalServerError, "api_error", "internal_error", "Failed to list models")
 		return
@@ -127,12 +136,13 @@ func (h *Handler) HandleOpenAIListModels(w http.ResponseWriter, r *http.Request)
 		Created int64  `json:"created"`
 		OwnedBy string `json:"owned_by"`
 	}
-	data := make([]modelEntry, 0, len(models))
-	for _, m := range models {
+	nowUnix := time.Now().UTC().Unix()
+	data := make([]modelEntry, 0, len(names))
+	for _, name := range names {
 		data = append(data, modelEntry{
-			ID:      m.Name,
+			ID:      name,
 			Object:  "model",
-			Created: m.CreatedAt.Unix(),
+			Created: nowUnix,
 			OwnedBy: "ai-routing-server",
 		})
 	}
@@ -144,11 +154,11 @@ func (h *Handler) HandleOpenAIListModels(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) HandleGeminiListModels(w http.ResponseWriter, r *http.Request) {
-	_, user, ok := h.authenticateRequest(w, r, domain.ProtocolGeminiNative)
+	key, user, ok := h.authenticateRequest(w, r, domain.ProtocolGeminiNative)
 	if !ok {
 		return
 	}
-	models, err := h.resolver.ListAllowedModels(r.Context(), *user.PolicyGroup)
+	names, err := h.resolver.ListAllowedModelsForUser(r.Context(), user, &key)
 	if err != nil {
 		WriteProtocolError(w, domain.ProtocolGeminiNative, http.StatusInternalServerError, "api_error", "internal_error", "Failed to list models")
 		return
@@ -158,11 +168,11 @@ func (h *Handler) HandleGeminiListModels(w http.ResponseWriter, r *http.Request)
 		DisplayName                string   `json:"displayName"`
 		SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
 	}
-	items := make([]geminiModel, 0, len(models))
-	for _, m := range models {
+	items := make([]geminiModel, 0, len(names))
+	for _, name := range names {
 		items = append(items, geminiModel{
-			Name:                       "models/" + m.Name,
-			DisplayName:                m.Name,
+			Name:                       "models/" + name,
+			DisplayName:                name,
 			SupportedGenerationMethods: []string{"generateContent", "streamGenerateContent", "embedContent", "batchEmbedContents", "countTokens"},
 		})
 	}
@@ -211,6 +221,289 @@ func (h *Handler) HandlePassthrough(protocol, v1ResourcePath string, skipBilling
 	}
 }
 
+func decodeJSONBodyMap(raw []byte) (map[string]any, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return map[string]any{}, nil
+	}
+	var m map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
+		return nil, err
+	}
+	if m == nil {
+		m = map[string]any{}
+	}
+	return m, nil
+}
+
+func isRetryableFallbackStatus(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout,
+		529:
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *Handler) doWithKeyPool(
+	ctx context.Context,
+	r *http.Request,
+	target routing.ResolvedTarget,
+	cfg domain.SystemSettings,
+	upstreamURL string,
+	outboundBody []byte,
+) (*http.Response, error) {
+	keys := target.KeyPool
+	if target.ProviderInstance.AuthType != domain.AuthTypeAPIKey || len(keys) == 0 {
+		keys = []string{""}
+	}
+
+	var lastResp *http.Response
+	var lastErr error
+	for i, apiKey := range keys {
+		upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, bytes.NewReader(outboundBody))
+		if err != nil {
+			return nil, err
+		}
+		prepareUpstreamHeaders(upReq, r.Header, target, cfg)
+		_ = NewProviderAuthWithKey(target.ProviderInstance, target.Credentials, apiKey).Apply(ctx, upReq)
+
+		resp, err := h.httpClient.Do(upReq)
+		if err != nil {
+			lastErr = err
+			// Network failure affects the host, not just one API key; stop key rotation and let provider fallback handle it.
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusTooManyRequests && i < len(keys)-1 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			lastResp = resp
+			continue
+		}
+		return resp, nil
+	}
+	return lastResp, lastErr
+}
+
+type preparedAttempt struct {
+	target            routing.ResolvedTarget
+	mode              string // "passthrough" | "cross_generation" | "cross_embeddings"
+	upstreamURL       string
+	outboundBody      []byte
+	isStreaming       bool
+	passthroughCanon  *CanonicalRequest
+	crossCanonReq     *CanonicalRequest
+	crossEmbedCanon   *CanonicalEmbeddingRequest
+	httpErrStatus     int
+	httpErrType       string
+	httpErrCode       string
+	httpErrMsg        string
+}
+
+func (h *Handler) prepareAttempt(
+	r *http.Request,
+	target routing.ResolvedTarget,
+	user domain.User,
+	ingressProtocol string,
+	requestedModel string,
+	actionOrPath string,
+	skipBilling bool,
+	forceStream bool,
+	bodyBytes []byte,
+) (*preparedAttempt, bool) {
+	egressProtocol := target.ProviderInstance.AdapterType
+	if IsGenerationProtocol(ingressProtocol) != IsGenerationProtocol(egressProtocol) ||
+		IsEmbeddingProtocol(ingressProtocol) != IsEmbeddingProtocol(egressProtocol) {
+		return &preparedAttempt{
+			target:        target,
+			httpErrStatus: http.StatusBadRequest,
+			httpErrType:   "invalid_request_error",
+			httpErrCode:   "unsupported_protocol_family",
+			httpErrMsg:    fmt.Sprintf("Cannot route %s request to %s adapter", ingressProtocol, egressProtocol),
+		}, false
+	}
+
+	jsonBody, err := decodeJSONBodyMap(bodyBytes)
+	if err != nil {
+		return &preparedAttempt{
+			target:        target,
+			httpErrStatus: http.StatusBadRequest,
+			httpErrType:   "invalid_request_error",
+			httpErrCode:   "invalid_json",
+			httpErrMsg:    "Invalid JSON request body",
+		}, false
+	}
+
+	// Cross-protocol embeddings
+	if egressProtocol != ingressProtocol && IsEmbeddingProtocol(ingressProtocol) {
+		var canonReq *CanonicalEmbeddingRequest
+		if ingressProtocol == domain.ProtocolOpenAIEmbeddings {
+			canonReq, err = decodeOpenAIEmbeddingRequest(jsonBody, requestedModel)
+		} else {
+			canonReq, err = decodeGeminiEmbeddingRequest(jsonBody, requestedModel, actionOrPath)
+		}
+		if err != nil {
+			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "invalid_request", httpErrMsg: err.Error()}, false
+		}
+		if len(canonReq.UnsupportedFeatures) > 0 {
+			if target.VirtualModel.UnsupportedFeaturePolicy != domain.UnsupportedPolicyStrip {
+				return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "unsupported_feature", httpErrMsg: (&UnsupportedFeatureError{Features: canonReq.UnsupportedFeatures}).Error()}, false
+			}
+			if len(canonReq.Inputs) == 0 {
+				return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "invalid_request", httpErrMsg: "No supported text inputs remain after stripping unsupported features"}, false
+			}
+		}
+		canonReq.UpstreamModel = target.UpstreamModel.UpstreamModelID
+		var outAction string
+		var outBody []byte
+		if egressProtocol == domain.ProtocolOpenAIEmbeddings {
+			outAction = "/embeddings"
+			outBody, err = encodeOpenAIEmbeddingRequest(canonReq)
+		} else {
+			outAction, outBody, err = encodeGeminiEmbeddingRequest(canonReq)
+		}
+		if err != nil {
+			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "encode_error", httpErrMsg: "Failed to encode upstream embedding request"}, false
+		}
+		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, "")
+		if err != nil {
+			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadGateway, httpErrType: "api_error", httpErrCode: "invalid_upstream_url", httpErrMsg: "Invalid provider base URL"}, false
+		}
+		return &preparedAttempt{
+			target:          target,
+			mode:            "cross_embeddings",
+			upstreamURL:     upstreamURL,
+			outboundBody:    outBody,
+			isStreaming:     false,
+			crossEmbedCanon: canonReq,
+		}, true
+	}
+
+	// Cross-protocol generation
+	if egressProtocol != ingressProtocol {
+		canonReq, err := decodeGenerationRequest(ingressProtocol, jsonBody, requestedModel, forceStream)
+		if err != nil {
+			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "invalid_request", httpErrMsg: err.Error()}, false
+		}
+		canonReq.UpstreamModel = target.UpstreamModel.UpstreamModelID
+
+		if canonReq.PreviousResponseID != "" {
+			hist, herr := h.loadResponseState(r.Context(), canonReq.PreviousResponseID, user.ID)
+			if herr != nil {
+				return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "previous_response_not_found", httpErrMsg: "Unknown or expired previous_response_id"}, false
+			}
+			if len(hist.SystemPrompts) > 0 && len(canonReq.SystemPrompts) == 0 {
+				canonReq.SystemPrompts = append([]string(nil), hist.SystemPrompts...)
+			}
+			merged := make([]CanonicalMessage, 0, len(hist.Messages)+len(canonReq.Messages))
+			merged = append(merged, hist.Messages...)
+			merged = append(merged, canonReq.Messages...)
+			canonReq.Messages = merged
+		}
+
+		if err := ApplyUnsupportedFeaturePolicy(canonReq, egressProtocol, target.VirtualModel.UnsupportedFeaturePolicy); err != nil {
+			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "unsupported_feature", httpErrMsg: err.Error()}, false
+		}
+
+		outAction, outQuery, outBody, err := encodeGenerationRequest(egressProtocol, canonReq)
+		if err != nil {
+			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "encode_error", httpErrMsg: "Failed to encode upstream request"}, false
+		}
+		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, outQuery)
+		if err != nil {
+			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadGateway, httpErrType: "api_error", httpErrCode: "invalid_upstream_url", httpErrMsg: "Invalid provider base URL"}, false
+		}
+		return &preparedAttempt{
+			target:        target,
+			mode:          "cross_generation",
+			upstreamURL:   upstreamURL,
+			outboundBody:  outBody,
+			isStreaming:   canonReq.Stream,
+			crossCanonReq: canonReq,
+		}, true
+	}
+
+	// Same-protocol direct passthrough
+	var passthroughCanonReq *CanonicalRequest
+	if ingressProtocol == domain.ProtocolOpenAIResponses && !skipBilling {
+		passthroughCanonReq, _ = decodeOpenAIResponsesRequest(jsonBody, requestedModel)
+		if prevID := strings.TrimSpace(strField(jsonBody, "previous_response_id")); prevID != "" {
+			if hist, herr := h.loadResponseState(r.Context(), prevID, user.ID); herr == nil {
+				if len(hist.SystemPrompts) > 0 && strField(jsonBody, "instructions") == "" {
+					jsonBody["instructions"] = strings.Join(hist.SystemPrompts, "\n\n")
+				}
+				merged := make([]CanonicalMessage, 0, len(hist.Messages)+len(passthroughCanonReq.Messages))
+				merged = append(merged, hist.Messages...)
+				merged = append(merged, passthroughCanonReq.Messages...)
+				passthroughCanonReq.Messages = merged
+				jsonBody["input"] = encodeCanonicalMessagesToResponsesInput(merged)
+				delete(jsonBody, "previous_response_id")
+			} else if strings.HasPrefix(prevID, "resp_air_") {
+				return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "previous_response_not_found", httpErrMsg: "Unknown or expired previous_response_id"}, false
+			}
+		}
+	}
+
+	isStreaming := forceStream
+	if streamFlag, ok := jsonBody["stream"].(bool); ok && streamFlag {
+		isStreaming = true
+	}
+
+	outboundBody := bodyBytes
+	switch ingressProtocol {
+	case domain.ProtocolGeminiNative:
+		// Model sits in URL path; keep JSON payload verbatim.
+	case domain.ProtocolGeminiEmbeddings:
+		modified := false
+		if _, hasTopModel := jsonBody["model"]; hasTopModel {
+			jsonBody["model"] = "models/" + target.UpstreamModel.UpstreamModelID
+			modified = true
+		}
+		if reqs, okReqs := jsonBody["requests"].([]any); okReqs {
+			for _, item := range reqs {
+				if itemMap, okMap := item.(map[string]any); okMap {
+					if _, hasSubModel := itemMap["model"]; hasSubModel {
+						itemMap["model"] = "models/" + target.UpstreamModel.UpstreamModelID
+						modified = true
+					}
+				}
+			}
+		}
+		if modified {
+			if b, merr := json.Marshal(jsonBody); merr == nil {
+				outboundBody = b
+			}
+		}
+	default:
+		jsonBody["model"] = target.UpstreamModel.UpstreamModelID
+		b, merr := json.Marshal(jsonBody)
+		if merr != nil {
+			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "marshal_error", httpErrMsg: "Failed to encode upstream request"}, false
+		}
+		outboundBody = b
+	}
+
+	upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, ingressProtocol, target.UpstreamModel.UpstreamModelID, actionOrPath, r.URL.RawQuery)
+	if err != nil {
+		return &preparedAttempt{target: target, httpErrStatus: http.StatusBadGateway, httpErrType: "api_error", httpErrCode: "invalid_upstream_url", httpErrMsg: "Invalid provider base URL"}, false
+	}
+
+	return &preparedAttempt{
+		target:           target,
+		mode:             "passthrough",
+		upstreamURL:      upstreamURL,
+		outboundBody:     outboundBody,
+		isStreaming:      isStreaming,
+		passthroughCanon: passthroughCanonReq,
+	}, true
+}
+
 func (h *Handler) executePassthrough(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -235,16 +528,10 @@ func (h *Handler) executePassthrough(
 		return
 	}
 
-	var jsonBody map[string]any
-	if len(bytes.TrimSpace(bodyBytes)) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(bodyBytes))
-		dec.UseNumber()
-		if err := dec.Decode(&jsonBody); err != nil {
-			WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "invalid_json", "Invalid JSON request body")
-			return
-		}
-	} else {
-		jsonBody = map[string]any{}
+	jsonBody, err := decodeJSONBodyMap(bodyBytes)
+	if err != nil {
+		WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "invalid_json", "Invalid JSON request body")
+		return
 	}
 
 	requestedModel := pathModel
@@ -274,9 +561,11 @@ func (h *Handler) executePassthrough(
 		}
 	}
 
-	target, err := h.resolver.Resolve(r.Context(), *user.PolicyGroup, resolveModel)
+	candidates, err := h.resolver.ResolveCandidates(r.Context(), user, key, resolveModel)
 	if err != nil {
 		switch {
+		case errors.Is(err, domain.ErrBYOKDisabled):
+			WriteProtocolError(w, ingressProtocol, http.StatusForbidden, "permission_error", "byok_disabled", "BYOK is disabled by administrator")
 		case errors.Is(err, domain.ErrModelNotFound):
 			WriteProtocolError(w, ingressProtocol, http.StatusNotFound, "not_found_error", "model_not_found", "Requested model not found")
 		case errors.Is(err, domain.ErrModelNotAllowed):
@@ -291,177 +580,172 @@ func (h *Handler) executePassthrough(
 
 	cfg, _ := h.settings.GetTyped(r.Context())
 	effectiveLog := logging.Evaluate(cfg, *user.PolicyGroup, user)
-	egressProtocol := target.ProviderInstance.AdapterType
 
-	// Verify generation vs embedding protocol family compatibility.
-	if IsGenerationProtocol(ingressProtocol) != IsGenerationProtocol(egressProtocol) ||
-		IsEmbeddingProtocol(ingressProtocol) != IsEmbeddingProtocol(egressProtocol) {
-		WriteProtocolError(
-			w,
-			ingressProtocol,
-			http.StatusBadRequest,
-			"invalid_request_error",
-			"unsupported_protocol_family",
-			fmt.Sprintf("Cannot route %s request to %s adapter", ingressProtocol, egressProtocol),
-		)
-		return
-	}
-
-	// Cross-protocol dispatch (ingress != egress)
-	if egressProtocol != ingressProtocol {
-		if skipBilling {
-			h.executeCrossProtocolCountTokens(w, ingressProtocol, jsonBody, requestedModel)
+	// Cross-protocol count_tokens fast path
+	if skipBilling && candidates[0].ProviderInstance.AdapterType != ingressProtocol {
+		if IsGenerationProtocol(ingressProtocol) != IsGenerationProtocol(candidates[0].ProviderInstance.AdapterType) {
+			WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "unsupported_protocol_family",
+				fmt.Sprintf("Cannot route %s request to %s adapter", ingressProtocol, candidates[0].ProviderInstance.AdapterType))
 			return
 		}
-		if IsEmbeddingProtocol(ingressProtocol) {
-			h.executeCrossProtocolEmbeddings(w, r, cfg, effectiveLog, key, user, target, ingressProtocol, requestedModel, actionOrPath, bodyBytes, jsonBody)
-			return
-		}
-		h.executeCrossProtocolGeneration(w, r, cfg, effectiveLog, key, user, target, ingressProtocol, requestedModel, forceStream, bodyBytes, jsonBody)
+		h.executeCrossProtocolCountTokens(w, ingressProtocol, jsonBody, requestedModel)
 		return
 	}
-
-	// Same-protocol direct passthrough path.
-	// If ingress is openai_responses and previous_response_id matches a router-stored state, expand history transparently.
-	var passthroughCanonReq *CanonicalRequest
-	if ingressProtocol == domain.ProtocolOpenAIResponses && !skipBilling {
-		passthroughCanonReq, _ = decodeOpenAIResponsesRequest(jsonBody, requestedModel)
-		if prevID := strings.TrimSpace(strField(jsonBody, "previous_response_id")); prevID != "" {
-			if hist, herr := h.loadResponseState(r.Context(), prevID, user.ID); herr == nil {
-				if len(hist.SystemPrompts) > 0 && strField(jsonBody, "instructions") == "" {
-					jsonBody["instructions"] = strings.Join(hist.SystemPrompts, "\n\n")
-				}
-				merged := make([]CanonicalMessage, 0, len(hist.Messages)+len(passthroughCanonReq.Messages))
-				merged = append(merged, hist.Messages...)
-				merged = append(merged, passthroughCanonReq.Messages...)
-				passthroughCanonReq.Messages = merged
-				jsonBody["input"] = encodeCanonicalMessagesToResponsesInput(merged)
-				delete(jsonBody, "previous_response_id")
-			} else if strings.HasPrefix(prevID, "resp_air_") {
-				WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "previous_response_not_found", "Unknown or expired previous_response_id")
-				return
-			}
-		}
-	}
-
-	isStreaming := forceStream
-	if streamFlag, ok := jsonBody["stream"].(bool); ok && streamFlag {
-		isStreaming = true
-	}
-
-	var reservation *billing.Reservation
-	if !skipBilling {
-		estTokens := max(int64(1), int64(len(bodyBytes)/4))
-		estUSD := billing.CalculateCostNanoUSD(domain.UsageTokens{InputTokens: estTokens}, target.UpstreamModel)
-		estUSD = max(int64(1), estUSD)
-
-		res, err := h.billingSvc.Reserve(r.Context(), billing.ReserveInput{
-			User:             user,
-			APIKey:           key,
-			EstimatedTokens:  estTokens,
-			EstimatedNanoUSD: estUSD,
-		})
-		if err != nil {
-			if errors.Is(err, domain.ErrQuotaExceeded) {
-				WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "Quota or balance exceeded")
-				return
-			}
-			WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "billing_error", "Failed to check quota")
-			return
-		}
-		reservation = res
-	}
-
-	// Rewrite model name for upstream without altering unrelated fields.
-	outboundBody := bodyBytes
-	switch ingressProtocol {
-	case domain.ProtocolGeminiNative:
-		// Model sits in URL path; keep JSON payload verbatim.
-	case domain.ProtocolGeminiEmbeddings:
-		modified := false
-		if _, hasTopModel := jsonBody["model"]; hasTopModel {
-			jsonBody["model"] = "models/" + target.UpstreamModel.UpstreamModelID
-			modified = true
-		}
-		if reqs, okReqs := jsonBody["requests"].([]any); okReqs {
-			for _, item := range reqs {
-				if itemMap, okMap := item.(map[string]any); okMap {
-					if _, hasSubModel := itemMap["model"]; hasSubModel {
-						itemMap["model"] = "models/" + target.UpstreamModel.UpstreamModelID
-						modified = true
-					}
-				}
-			}
-		}
-		if modified {
-			if b, err := json.Marshal(jsonBody); err == nil {
-				outboundBody = b
-			}
-		}
-	default:
-		jsonBody["model"] = target.UpstreamModel.UpstreamModelID
-		b, err := json.Marshal(jsonBody)
-		if err != nil {
-			if reservation != nil {
-				_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-			}
-			WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "marshal_error", "Failed to encode upstream request")
-			return
-		}
-		outboundBody = b
-	}
-
-	upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, ingressProtocol, target.UpstreamModel.UpstreamModelID, actionOrPath, r.URL.RawQuery)
-	if err != nil {
-		if reservation != nil {
-			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-		}
-		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "invalid_upstream_url", "Invalid provider base URL")
-		return
-	}
-
-	ctxUpstream := r.Context()
-	var cancelUpstream context.CancelFunc
-	if !isStreaming {
-		ctxUpstream, cancelUpstream = context.WithTimeout(ctxUpstream, h.upstreamTimeout)
-		defer cancelUpstream()
-	}
-
-	upReq, err := http.NewRequestWithContext(ctxUpstream, http.MethodPost, upstreamURL, bytes.NewReader(outboundBody))
-	if err != nil {
-		if reservation != nil {
-			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-		}
-		WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "request_build_error", "Failed to create upstream request")
-		return
-	}
-
-	prepareUpstreamHeaders(upReq, r.Header, target, cfg)
-	_ = NewProviderAuth(target.ProviderInstance, target.Credentials).Apply(ctxUpstream, upReq)
 
 	started := time.Now()
 	reqID := uuid.NewString()
 
-	resp, err := h.httpClient.Do(upReq)
-	if err != nil {
-		if reservation != nil {
-			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+	var (
+		sharedReservation *billing.Reservation
+		winningAttempt    *preparedAttempt
+		winningResp       *http.Response
+		fallbackAttempts  int
+		lastNetErr        error
+		lastPrepErr       *preparedAttempt
+		lastCandidate     routing.ResolvedTarget
+	)
+
+	releaseSharedReservation := func() {
+		if sharedReservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), sharedReservation, 0, 0, false)
+			sharedReservation = nil
+		}
+	}
+
+	// Candidate + key-pool retry loop — runs strictly BEFORE any headers/bytes are sent to the client.
+	for idx, cand := range candidates {
+		lastCandidate = cand
+
+		prep, ok := h.prepareAttempt(r, cand, user, ingressProtocol, requestedModel, actionOrPath, skipBilling, forceStream, bodyBytes)
+		if !ok {
+			lastPrepErr = prep
+			// If this is a client payload error (like invalid JSON or unknown previous_response_id) or single candidate, stop immediately.
+			if idx == len(candidates)-1 || (prep.httpErrCode != "unsupported_feature" && prep.httpErrCode != "invalid_upstream_url") {
+				releaseSharedReservation()
+				WriteProtocolError(w, ingressProtocol, prep.httpErrStatus, prep.httpErrType, prep.httpErrCode, prep.httpErrMsg)
+				return
+			}
+			fallbackAttempts++
+			continue
+		}
+
+		// Billing / sub-limit check BEFORE contacting upstream
+		if !skipBilling {
+			estTokens := max(int64(1), int64(len(bodyBytes)/4))
+			if prep.crossCanonReq != nil {
+				estTokens = max(int64(1), EstimateTokens(prep.crossCanonReq))
+			}
+
+			if cand.IsBYOK {
+				// BYOK calls NEVER deduct group quota or personal top-up balance (docs/auth-and-accounts.md).
+				// Only enforce optional per-API-key sub-limit if the user set one on this router key.
+				if key.SubLimitMode == domain.SubLimitTokens && (key.UsedTokens >= key.SubLimitValue || key.UsedTokens+estTokens > key.SubLimitValue) {
+					releaseSharedReservation()
+					WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "API key token sub-limit exceeded")
+					return
+				}
+			} else if sharedReservation == nil {
+				estUsage := domain.UsageTokens{InputTokens: estTokens}
+				if IsEmbeddingProtocol(ingressProtocol) {
+					estUsage = domain.UsageTokens{EmbeddingTokens: estTokens}
+				}
+				estUSD := max(int64(1), billing.CalculateCostNanoUSD(estUsage, cand.UpstreamModel))
+				res, rerr := h.billingSvc.Reserve(r.Context(), billing.ReserveInput{
+					User:             user,
+					APIKey:           key,
+					EstimatedTokens:  estTokens,
+					EstimatedNanoUSD: estUSD,
+				})
+				if rerr != nil {
+					if errors.Is(rerr, domain.ErrQuotaExceeded) {
+						WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "Quota or balance exceeded")
+						return
+					}
+					WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "billing_error", "Failed to check quota")
+					return
+				}
+				sharedReservation = res
+			}
+		}
+
+		ctxUpstream := r.Context()
+		var cancelUpstream context.CancelFunc
+		if !prep.isStreaming {
+			ctxUpstream, cancelUpstream = context.WithTimeout(ctxUpstream, h.upstreamTimeout)
+		}
+
+		resp, doErr := h.doWithKeyPool(ctxUpstream, r, cand, cfg, prep.upstreamURL, prep.outboundBody)
+		if doErr != nil {
+			if cancelUpstream != nil {
+				cancelUpstream()
+			}
+			lastNetErr = doErr
+			if idx < len(candidates)-1 {
+				fallbackAttempts++
+				continue
+			}
+			break
+		}
+
+		if isRetryableFallbackStatus(resp.StatusCode) && idx < len(candidates)-1 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			if cancelUpstream != nil {
+				cancelUpstream()
+			}
+			fallbackAttempts++
+			continue
+		}
+
+		// Commit to this candidate and response (defer cancel when function returns).
+		if cancelUpstream != nil {
+			defer cancelUpstream()
+		}
+		winningAttempt = prep
+		winningResp = resp
+		break
+	}
+
+	if winningResp == nil || winningAttempt == nil {
+		releaseSharedReservation()
+		if lastPrepErr != nil && lastNetErr == nil {
+			WriteProtocolError(w, ingressProtocol, lastPrepErr.httpErrStatus, lastPrepErr.httpErrType, lastPrepErr.httpErrCode, lastPrepErr.httpErrMsg)
+			return
 		}
 		if !skipBilling {
-			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, isStreaming, "error", http.StatusBadGateway, "upstream_unreachable", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason})
+			h.recordRequestLog(reqID, user.ID, key.ID, lastCandidate, ingressProtocol, requestedModel, forceStream, "error", http.StatusBadGateway, "upstream_unreachable", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
 		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_error", "Upstream provider request failed")
 		return
 	}
-	defer resp.Body.Close()
+	defer winningResp.Body.Close()
 
-	copyResponseHeaders(w.Header(), resp.Header)
+	// If a shared reservation was held from an earlier failed shared primary, but a BYOK fallback won,
+	// release the shared reservation immediately so BYOK spends 0 shared quota/balance.
+	activeReservation := sharedReservation
+	if winningAttempt.target.IsBYOK && sharedReservation != nil {
+		releaseSharedReservation()
+		activeReservation = nil
+	}
 
-	isSSEOrStream := isStreaming || strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	switch winningAttempt.mode {
+	case "cross_embeddings":
+		h.deliverCrossProtocolEmbeddings(w, r, cfg, effectiveLog, key, user, activeReservation, winningAttempt, winningResp, ingressProtocol, requestedModel, bodyBytes, reqID, started, fallbackAttempts)
+		return
+	case "cross_generation":
+		h.deliverCrossProtocolGeneration(w, r, cfg, effectiveLog, key, user, activeReservation, winningAttempt, winningResp, ingressProtocol, requestedModel, bodyBytes, reqID, started, fallbackAttempts)
+		return
+	}
+
+	// Same-protocol passthrough response delivery
+	target := winningAttempt.target
+	copyResponseHeaders(w.Header(), winningResp.Header)
+
+	isSSEOrStream := winningAttempt.isStreaming || strings.Contains(strings.ToLower(winningResp.Header.Get("Content-Type")), "text/event-stream")
 	captureStream := (!skipBilling && effectiveLog.ShouldLog) || (ingressProtocol == domain.ProtocolOpenAIResponses && !skipBilling)
 
-	if isSSEOrStream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		w.WriteHeader(resp.StatusCode)
+	if isSSEOrStream && winningResp.StatusCode >= 200 && winningResp.StatusCode < 300 {
+		w.WriteHeader(winningResp.StatusCode)
 		flusher, canFlush := w.(http.Flusher)
 		acc := NewSSEUsageAccumulator(ingressProtocol)
 		var capturedBuf bytes.Buffer
@@ -469,7 +753,7 @@ func (h *Handler) executePassthrough(
 		aborted := false
 
 		for {
-			n, readErr := resp.Body.Read(buf)
+			n, readErr := winningResp.Body.Read(buf)
 			if n > 0 {
 				chunk := buf[:n]
 				acc.Write(chunk)
@@ -502,7 +786,7 @@ func (h *Handler) executePassthrough(
 		if aborted || r.Context().Err() != nil {
 			status = "aborted"
 		}
-		if status == "success" && ingressProtocol == domain.ProtocolOpenAIResponses && passthroughCanonReq != nil && capturedBuf.Len() > 0 {
+		if status == "success" && ingressProtocol == domain.ProtocolOpenAIResponses && winningAttempt.passthroughCanon != nil && capturedBuf.Len() > 0 {
 			collector := NewStreamCollector("", requestedModel)
 			_ = streamParseOpenAIResponses(bytes.NewReader(capturedBuf.Bytes()), func(ev CanonicalStreamEvent) error {
 				collector.Observe(ev)
@@ -510,45 +794,45 @@ func (h *Handler) executePassthrough(
 			})
 			cRes := collector.Result()
 			if cRes.ID != "" {
-				h.saveResponseState(context.Background(), cRes.ID, user.ID, cfg, passthroughCanonReq, cRes)
+				h.saveResponseState(context.Background(), cRes.ID, user.ID, cfg, winningAttempt.passthroughCanon, cRes)
 			}
 		}
-		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, true, status, resp.StatusCode, "", usageRes, started, skipBilling, cfg, effectiveLog, string(bodyBytes), capturedBuf.String(), "")
+		h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, true, status, winningResp.StatusCode, "", usageRes, started, skipBilling, cfg, effectiveLog, string(bodyBytes), capturedBuf.String(), "", fallbackAttempts)
 		return
 	}
 
-	respBytes, readErr := io.ReadAll(resp.Body)
+	respBytes, readErr := io.ReadAll(winningResp.Body)
 	if readErr != nil {
-		if reservation != nil {
-			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		if activeReservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), activeReservation, 0, 0, false)
 		}
 		if !skipBilling {
-			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, isStreaming, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason})
+			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
 		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_read_error", "Failed reading upstream response")
 		return
 	}
 
-	w.WriteHeader(resp.StatusCode)
+	w.WriteHeader(winningResp.StatusCode)
 	_, _ = w.Write(respBytes)
 
 	status := "success"
 	errCode := ""
 	var usageRes UsageResult
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if winningResp.StatusCode >= 200 && winningResp.StatusCode < 300 {
 		if !skipBilling {
 			usageRes = ParseNonStreamingUsage(ingressProtocol, respBytes)
-			if ingressProtocol == domain.ProtocolOpenAIResponses && passthroughCanonReq != nil {
+			if ingressProtocol == domain.ProtocolOpenAIResponses && winningAttempt.passthroughCanon != nil {
 				if cRes, derr := decodeOpenAIResponsesResponse(respBytes, requestedModel); derr == nil && cRes.ID != "" {
-					h.saveResponseState(context.Background(), cRes.ID, user.ID, cfg, passthroughCanonReq, cRes)
+					h.saveResponseState(context.Background(), cRes.ID, user.ID, cfg, winningAttempt.passthroughCanon, cRes)
 				}
 			}
 		}
 	} else {
 		status = "error"
-		errCode = fmt.Sprintf("upstream_http_%d", resp.StatusCode)
+		errCode = fmt.Sprintf("upstream_http_%d", winningResp.StatusCode)
 	}
-	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, isStreaming, status, resp.StatusCode, errCode, usageRes, started, skipBilling, cfg, effectiveLog, string(bodyBytes), string(respBytes), "")
+	h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts)
 }
 
 func (h *Handler) finalizeCall(
@@ -571,6 +855,7 @@ func (h *Handler) finalizeCall(
 	rawReqBody string,
 	rawRespBody string,
 	canonicalJSON string,
+	fallbackAttempts int,
 ) {
 	if skipBilling {
 		return
@@ -578,9 +863,21 @@ func (h *Handler) finalizeCall(
 	var totalTokens, costNanoUSD int64
 	if usageRes.Known {
 		totalTokens = billing.SimpleSumTokens(usageRes.Tokens)
-		costNanoUSD = billing.CalculateCostNanoUSD(usageRes.Tokens, target.UpstreamModel)
+		if !target.IsBYOK {
+			costNanoUSD = billing.CalculateCostNanoUSD(usageRes.Tokens, target.UpstreamModel)
+		}
 	}
-	if reservation != nil {
+	if target.IsBYOK {
+		if reservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		}
+		if h.byokRepo != nil && target.BYOKKeyID != nil {
+			_ = h.byokRepo.TouchLastUsed(context.Background(), *target.BYOKKeyID)
+		}
+		if h.keyRepo != nil {
+			_ = h.keyRepo.TouchUsageOnly(context.Background(), keyID, totalTokens, 0)
+		}
+	} else if reservation != nil {
 		_ = h.billingSvc.Settle(context.Background(), reservation, totalTokens, costNanoUSD, usageRes.Known)
 	}
 
@@ -609,7 +906,7 @@ func (h *Handler) finalizeCall(
 	h.recordRequestLog(
 		reqID, userID, keyID, target, ingressProtocol, requestedModel,
 		isStreaming, status, httpStatus, errCode, usageRes, costNanoUSD,
-		int(time.Since(started).Milliseconds()), meta,
+		int(time.Since(started).Milliseconds()), meta, fallbackAttempts,
 	)
 }
 
@@ -628,13 +925,18 @@ func (h *Handler) recordRequestLog(
 	costNanoUSD int64,
 	latencyMS int,
 	bodyMeta bodyRecordMeta,
+	fallbackAttempts int,
 ) {
 	usageStatus := "unknown"
 	if usageRes.Known {
 		usageStatus = "settled"
 	}
 	totalTok := billing.SimpleSumTokens(usageRes.Tokens)
-	piID := target.ProviderInstance.ID
+	var piID *uuid.UUID
+	if !target.IsBYOK && target.ProviderInstance.ID != uuid.Nil {
+		id := target.ProviderInstance.ID
+		piID = &id
+	}
 	kID := keyID
 	_ = h.logs.InsertRequestLog(context.Background(), domain.RequestLog{
 		RequestID:          reqID,
@@ -644,7 +946,7 @@ func (h *Handler) recordRequestLog(
 		EgressProtocol:     target.ProviderInstance.AdapterType,
 		RequestedModel:     requestedModel,
 		VirtualModelName:   target.VirtualModel.Name,
-		ProviderInstanceID: &piID,
+		ProviderInstanceID: piID,
 		ProviderName:       target.ProviderInstance.Name,
 		UpstreamModelID:    target.UpstreamModel.UpstreamModelID,
 		Context1M:          target.Context1M,
@@ -667,6 +969,9 @@ func (h *Handler) recordRequestLog(
 		BodyObjectKey:      bodyMeta.ObjectKey,
 		BodyMasked:         bodyMeta.Masked,
 		BodyExpiresAt:      bodyMeta.ExpiresAt,
+		IsBYOK:             target.IsBYOK,
+		BYOKKeyID:          target.BYOKKeyID,
+		FallbackAttempts:   fallbackAttempts,
 	})
 }
 

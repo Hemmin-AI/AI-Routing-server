@@ -37,6 +37,11 @@ const EXAMPLE_HEADERS_JSON = `{
   "X-Title": "AI-Routing-server"
 }`;
 
+interface KeyPoolDraft {
+  label: string;
+  api_key: string;
+}
+
 export function ProvidersPage() {
   const { t } = useTranslation();
   const [providers, setProviders] = useState<ProviderInstance[]>([]);
@@ -50,6 +55,11 @@ export function ProvidersPage() {
   const [pBaseURL, setPBaseURL] = useState('https://api.openai.com');
   const [pAuthType, setPAuthType] = useState('api_key');
   const [pApiKey, setPApiKey] = useState('');
+  const [pUseKeyPool, setPUseKeyPool] = useState(false);
+  const [pKeyPool, setPKeyPool] = useState<KeyPoolDraft[]>([
+    { label: 'Key #1', api_key: '' },
+    { label: 'Key #2', api_key: '' },
+  ]);
   const [pHeaderName, setPHeaderName] = useState('');
   const [pHeaderValue, setPHeaderValue] = useState('');
   const [pExtraHeaders, setPExtraHeaders] = useState('{}');
@@ -92,6 +102,11 @@ export function ProvidersPage() {
     setPBaseURL('https://api.openai.com');
     setPAuthType('api_key');
     setPApiKey('');
+    setPUseKeyPool(false);
+    setPKeyPool([
+      { label: 'Key #1', api_key: '' },
+      { label: 'Key #2', api_key: '' },
+    ]);
     setPHeaderName('');
     setPHeaderValue('');
     setPExtraHeaders('{}');
@@ -106,6 +121,11 @@ export function ProvidersPage() {
     setPBaseURL(p.base_url);
     setPAuthType(p.auth_type);
     setPApiKey('');
+    setPUseKeyPool((p.key_count || 0) > 1);
+    setPKeyPool([
+      { label: 'Key #1', api_key: '' },
+      { label: 'Key #2', api_key: '' },
+    ]);
     setPHeaderName('');
     setPHeaderValue('');
     setPExtraHeaders(JSON.stringify(p.extra_headers || {}, null, 2));
@@ -132,8 +152,20 @@ export function ProvidersPage() {
       extra_headers: parsedHeaders,
       enabled: pEnabled,
     };
-    if (pAuthType === 'api_key' && pApiKey.trim()) {
-      payload.credentials = { api_key: pApiKey.trim() };
+    if (pAuthType === 'api_key') {
+      if (pUseKeyPool) {
+        const cleaned = pKeyPool
+          .map((item, idx) => ({
+            label: item.label.trim() || `Key #${idx + 1}`,
+            api_key: item.api_key.trim(),
+          }))
+          .filter((item) => item.api_key !== '');
+        if (cleaned.length > 0) {
+          payload.credentials = { api_keys: cleaned };
+        }
+      } else if (pApiKey.trim()) {
+        payload.credentials = { api_key: pApiKey.trim() };
+      }
     } else if (pAuthType === 'custom_header' && (pHeaderName.trim() || pHeaderValue.trim())) {
       payload.credentials = {
         header_name: pHeaderName.trim(),
@@ -223,7 +255,7 @@ export function ProvidersPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold">{t('providers.title')}</h1>
         <div className="flex gap-2">
           <Button variant="outline" onClick={() => openNewUM('')} disabled={providers.length === 0}>
@@ -265,7 +297,19 @@ export function ProvidersPage() {
                   </TableCell>
                   <TableCell className="font-mono text-xs">{p.base_url}</TableCell>
                   <TableCell className="text-xs">
-                    {p.auth_type} {p.has_credentials ? '🔒' : ''}
+                    <div>
+                      {p.auth_type} {p.has_credentials ? '🔒' : ''}
+                      {(p.key_count || 0) > 1 && (
+                        <Badge variant="secondary" className="ml-1.5 text-[10px]">
+                          {t('providers.keyPoolBadge', { count: p.key_count })}
+                        </Badge>
+                      )}
+                    </div>
+                    {p.key_pool_hints && p.key_pool_hints.length > 0 && (
+                      <div className="text-[11px] text-muted-foreground font-mono truncate max-w-[220px]">
+                        {p.key_pool_hints.join(', ')}
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell>
                     <Badge variant={p.enabled ? 'success' : 'secondary'}>
@@ -347,7 +391,7 @@ export function ProvidersPage() {
       </Card>
 
       <Dialog open={provOpen} onOpenChange={setProvOpen}>
-        <DialogContent>
+        <DialogContent className="max-w-xl">
           <DialogHeader>
             <DialogTitle>{editingProv ? t('providers.editProvider') : t('providers.addProvider')}</DialogTitle>
           </DialogHeader>
@@ -395,14 +439,72 @@ export function ProvidersPage() {
               </p>
             </div>
             {pAuthType === 'api_key' && (
-              <div>
-                <Label>{t('providers.apiKeySecret')}</Label>
-                <Input
-                  type="password"
-                  value={pApiKey}
-                  onChange={(e) => setPApiKey(e.target.value)}
-                  placeholder={editingProv ? t('providers.keepSecretHint') : 'sk-...'}
-                />
+              <div className="space-y-2 rounded-md border p-3 bg-muted/20">
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-xs font-semibold">{t('providers.keyPoolToggle')}</Label>
+                  <Switch checked={pUseKeyPool} onCheckedChange={setPUseKeyPool} />
+                </div>
+                {pUseKeyPool ? (
+                  <div className="space-y-2">
+                    <p className="text-xs text-muted-foreground">{t('providers.keyPoolHelp')}</p>
+                    {pKeyPool.map((entry, idx) => (
+                      <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                        <Input
+                          className="sm:col-span-4 text-xs"
+                          value={entry.label}
+                          onChange={(e) => {
+                            const next = [...pKeyPool];
+                            next[idx] = { ...next[idx], label: e.target.value };
+                            setPKeyPool(next);
+                          }}
+                          placeholder={`Key #${idx + 1}`}
+                        />
+                        <Input
+                          className="sm:col-span-7 text-xs font-mono"
+                          type="password"
+                          value={entry.api_key}
+                          onChange={(e) => {
+                            const next = [...pKeyPool];
+                            next[idx] = { ...next[idx], api_key: e.target.value };
+                            setPKeyPool(next);
+                          }}
+                          placeholder={editingProv ? t('providers.keepSecretHint') : 'sk-...'}
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="sm:col-span-1"
+                          disabled={pKeyPool.length <= 1}
+                          onClick={() => setPKeyPool((prev) => prev.filter((_, i) => i !== idx))}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    ))}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        setPKeyPool((prev) => [...prev, { label: `Key #${prev.length + 1}`, api_key: '' }])
+                      }
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {t('providers.addPoolKey')}
+                    </Button>
+                  </div>
+                ) : (
+                  <div>
+                    <Label>{t('providers.apiKeySecret')}</Label>
+                    <Input
+                      type="password"
+                      value={pApiKey}
+                      onChange={(e) => setPApiKey(e.target.value)}
+                      placeholder={editingProv ? t('providers.keepSecretHint') : 'sk-...'}
+                    />
+                  </div>
+                )}
               </div>
             )}
             {pAuthType === 'custom_header' && (

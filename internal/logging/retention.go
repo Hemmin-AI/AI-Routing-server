@@ -12,10 +12,16 @@ import (
 // RetentionWorker periodically expires conversation bodies beyond log_retention_days
 // while preserving non-body usage & billing metadata, and cleans up expired response_states.
 type RetentionWorker struct {
-	settings *repository.SettingsRepo
-	logs     *repository.LogRepo
-	states   *repository.ResponseStateRepo
-	store    storage.BodyStore
+	settings   *repository.SettingsRepo
+	logs       *repository.LogRepo
+	states     *repository.ResponseStateRepo
+	store      storage.BodyStore
+	challenges *repository.Phase3AuthRepo
+}
+
+func (w *RetentionWorker) WithChallenges(challenges *repository.Phase3AuthRepo) *RetentionWorker {
+	w.challenges = challenges
+	return w
 }
 
 func NewRetentionWorker(
@@ -126,6 +132,9 @@ func (w *RetentionWorker) RunOnce(ctx context.Context) (int, int, error) {
 		if err != nil {
 			return expiredBodies, 0, err
 		}
+	}
+	if w.challenges != nil {
+		_, _ = w.challenges.DeleteExpiredChallenges(ctx)
 	}
 
 	return expiredBodies, int(expiredStates), nil

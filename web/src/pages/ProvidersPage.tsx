@@ -4,6 +4,7 @@ import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, APIError, type ProviderInstance, type UpstreamModel } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatMTokToUSDInput, parseUSDInputToMTokNano } from '@/lib/currency';
+import { formatAdapterLabel, formatAuthTypeLabel } from '@/lib/labels';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -48,9 +49,14 @@ export function ProvidersPage() {
   const { hasPermission } = useAuth();
   const canManageProviders = hasPermission('admin.providers');
   const canManageModels = hasPermission('admin.models');
+  const canManageSettings = hasPermission('admin.settings');
   const [providers, setProviders] = useState<ProviderInstance[]>([]);
   const [upstreams, setUpstreams] = useState<UpstreamModel[]>([]);
   const [error, setError] = useState('');
+  const [compatNotice, setCompatNotice] = useState('');
+  const [savedAnthropicBeta, setSavedAnthropicBeta] = useState('context-1m-2025-08-07');
+  const [anthropicBeta, setAnthropicBeta] = useState('context-1m-2025-08-07');
+  const [savingCompat, setSavingCompat] = useState(false);
 
   const [provOpen, setProvOpen] = useState(false);
   const [editingProv, setEditingProv] = useState<ProviderInstance | null>(null);
@@ -97,7 +103,33 @@ export function ProvidersPage() {
 
   useEffect(() => {
     load();
-  }, [load]);
+    if (canManageSettings) {
+      api
+        .adminSettings()
+        .then((cfg) => {
+          setSavedAnthropicBeta(cfg.anthropic_1m_beta_header);
+          setAnthropicBeta(cfg.anthropic_1m_beta_header);
+        })
+        .catch(() => {});
+    }
+  }, [load, canManageSettings]);
+
+  const saveCompatHeader = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingCompat(true);
+    setError('');
+    setCompatNotice('');
+    try {
+      const updated = await api.updateAdminSettings({ anthropic_1m_beta_header: anthropicBeta });
+      setSavedAnthropicBeta(updated.anthropic_1m_beta_header);
+      setAnthropicBeta(updated.anthropic_1m_beta_header);
+      setCompatNotice(t('providers.compatSavedNotice'));
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : 'Failed to save provider compatibility setting');
+    } finally {
+      setSavingCompat(false);
+    }
+  };
 
   const openNewProvider = () => {
     setEditingProv(null);
@@ -278,11 +310,12 @@ export function ProvidersPage() {
       </div>
 
       {error && <Alert variant="destructive">{error}</Alert>}
+      {compatNotice && <Alert variant="success">{compatNotice}</Alert>}
 
       <Card>
         <CardHeader>
           <CardTitle>{t('providers.instancesTitle')}</CardTitle>
-          <CardDescription>{providers.length} instances</CardDescription>
+          <CardDescription>{t('providers.instanceCount', { count: providers.length })}</CardDescription>
         </CardHeader>
         <CardContent>
           <Table>
@@ -301,12 +334,12 @@ export function ProvidersPage() {
                 <TableRow key={p.id}>
                   <TableCell className="font-medium">{p.name}</TableCell>
                   <TableCell>
-                    <Badge variant="outline">{p.adapter_type}</Badge>
+                    <Badge variant="outline">{formatAdapterLabel(t, p.adapter_type)}</Badge>
                   </TableCell>
                   <TableCell className="font-mono text-xs">{p.base_url}</TableCell>
                   <TableCell className="text-xs">
                     <div>
-                      {p.auth_type} {p.has_credentials ? '🔒' : ''}
+                      {formatAuthTypeLabel(t, p.auth_type)} {p.has_credentials ? '🔒' : ''}
                       {(p.key_count || 0) > 1 && (
                         <Badge variant="secondary" className="ml-1.5 text-[10px]">
                           {t('providers.keyPoolBadge', { count: p.key_count })}
@@ -358,7 +391,7 @@ export function ProvidersPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Provider</TableHead>
+                <TableHead>{t('providers.providerCol')}</TableHead>
                 <TableHead>{t('providers.upstreamId')}</TableHead>
                 <TableHead>{t('providers.inputPrice')}</TableHead>
                 <TableHead>{t('providers.outputPrice')}</TableHead>
@@ -406,6 +439,51 @@ export function ProvidersPage() {
         </CardContent>
       </Card>
 
+      {canManageSettings && (
+        <Card>
+          <CardContent className="pt-6">
+            <details>
+              <summary className="cursor-pointer font-semibold text-sm flex items-center justify-between gap-2">
+                <span>{t('providers.compatAdvancedTitle')}</span>
+                <span className="text-xs font-normal text-muted-foreground font-mono truncate">
+                  {savedAnthropicBeta}
+                </span>
+              </summary>
+              <form onSubmit={saveCompatHeader} className="space-y-3 mt-4 border-t pt-4">
+                <p className="text-xs text-muted-foreground">{t('settings.sectionProviderDesc')}</p>
+                <div className="space-y-1.5">
+                  <Label>{t('settings.anthropicBeta')}</Label>
+                  <div className="flex flex-wrap gap-2">
+                    <Input
+                      className="flex-1 min-w-[220px] font-mono text-xs"
+                      value={anthropicBeta}
+                      onChange={(e) => setAnthropicBeta(e.target.value)}
+                      placeholder="context-1m-2025-08-07"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setAnthropicBeta('context-1m-2025-08-07')}
+                    >
+                      {t('settings.resetDefault')}
+                    </Button>
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={savingCompat || anthropicBeta.trim() === savedAnthropicBeta.trim()}
+                    >
+                      {savingCompat ? t('common.loading') : t('common.save')}
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{t('settings.anthropicBetaHelp')}</p>
+                </div>
+              </form>
+            </details>
+          </CardContent>
+        </Card>
+      )}
+
       <Dialog open={provOpen} onOpenChange={setProvOpen}>
         <DialogContent className="max-w-xl">
           <DialogHeader>
@@ -430,7 +508,7 @@ export function ProvidersPage() {
               >
                 {ADAPTER_TYPES.map((a) => (
                   <option key={a} value={a}>
-                    {a}
+                    {formatAdapterLabel(t, a)}
                   </option>
                 ))}
               </Select>
@@ -442,9 +520,9 @@ export function ProvidersPage() {
             <div className="space-y-1">
               <Label>{t('providers.authType')}</Label>
               <Select value={pAuthType} onChange={(e) => setPAuthType(e.target.value)}>
-                <option value="api_key">api_key</option>
-                <option value="custom_header">custom_header</option>
-                <option value="none">none</option>
+                <option value="api_key">{formatAuthTypeLabel(t, 'api_key')}</option>
+                <option value="custom_header">{formatAuthTypeLabel(t, 'custom_header')}</option>
+                <option value="none">{formatAuthTypeLabel(t, 'none')}</option>
               </Select>
               <p className="text-xs text-muted-foreground">
                 {pAuthType === 'api_key'

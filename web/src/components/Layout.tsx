@@ -16,6 +16,7 @@ import {
   ScrollText,
   Settings,
   Shield,
+  ShieldCheck,
   Sun,
   Users,
   X,
@@ -64,14 +65,18 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/', label: t('nav.dashboard'), icon: LayoutDashboard, show: true },
     { to: '/keys', label: t('nav.apiKeys'), icon: KeyRound, show: hasPermission('self.keys') || hasPermission('self.byok') },
     { to: '/logs', label: t('nav.usageLogs'), icon: Activity, show: hasPermission('self.usage') },
+    { to: '/account', label: t('nav.accountSecurity'), icon: ShieldCheck, show: true },
   ].filter((x) => x.show);
 
   const adminOpsNav: NavItem[] = [
     { to: '/admin', label: t('nav.adminOverview'), icon: LayoutDashboard, show: canViewAdminLogs || isAdmin },
     { to: '/admin/providers', label: t('nav.providers'), icon: Cpu, show: hasPermission('admin.providers') || hasPermission('admin.models') },
     { to: '/admin/models', label: t('nav.virtualModels'), icon: Bot, show: hasPermission('admin.models') },
-    { to: '/admin/groups', label: t('nav.policyGroups'), icon: Shield, show: hasPermission('admin.groups') },
+  ].filter((x) => x.show);
+
+  const adminUsersNav: NavItem[] = [
     { to: '/admin/users', label: t('nav.users'), icon: Users, show: hasPermission('admin.users') || hasPermission('admin.billing') },
+    { to: '/admin/groups', label: t('nav.policyGroups'), icon: Shield, show: hasPermission('admin.groups') },
   ].filter((x) => x.show);
 
   const adminPrivacyNav: NavItem[] = [
@@ -138,15 +143,19 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <nav className="flex-1 p-3 space-y-5 overflow-y-auto">
         {renderSection(t('nav.userSection'), userNav)}
         {isAdmin && renderSection(t('nav.adminOpsSection'), adminOpsNav)}
+        {isAdmin && renderSection(t('nav.adminUsersSection'), adminUsersNav)}
         {isAdmin && renderSection(t('nav.adminPrivacySection'), adminPrivacyNav)}
         {isAdmin && renderSection(t('nav.adminSystemSection'), adminSystemNav)}
       </nav>
 
       <div className="p-3 border-t space-y-2">
-        <div className="px-2 py-1 text-xs">
+        <Link
+          to="/account"
+          className="block rounded-md px-2 py-1.5 text-xs hover:bg-accent transition-colors"
+        >
           <div className="font-medium truncate">{user?.display_name}</div>
           <div className="text-muted-foreground truncate">{user?.email}</div>
-        </div>
+        </Link>
         {showLegalLink && (
           <button
             type="button"

@@ -220,7 +220,7 @@ export function UsersPage() {
                   <TableHead>{t('common.email')}</TableHead>
                   <TableHead>{t('users.group')}</TableHead>
                   <TableHead>{t('dashboard.topupBalance')}</TableHead>
-                  <TableHead>2FA / SSO</TableHead>
+                  <TableHead>{t('users.securityCol')}</TableHead>
                   <TableHead>{t('users.accountState')}</TableHead>
                   <TableHead>{t('common.actions')}</TableHead>
                 </TableRow>
@@ -253,9 +253,9 @@ export function UsersPage() {
                     <TableCell className="text-xs">
                       <div className="flex flex-wrap items-center gap-1">
                         {u.totp_enabled ? (
-                          <Badge variant="success">2FA</Badge>
+                          <Badge variant="success">{t('users.totpActiveBadge')}</Badge>
                         ) : (
-                          <Badge variant="outline">No 2FA</Badge>
+                          <Badge variant="outline">{t('account.totpNotRegistered')}</Badge>
                         )}
                         {u.external_idp && <Badge variant="secondary">{u.external_idp.toUpperCase()}</Badge>}
                       </div>

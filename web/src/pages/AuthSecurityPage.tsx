@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, Mail, ShieldCheck, KeyRound, Globe, FileCheck } from 'lucide-react';
+import { Check, Copy, FileCheck, Globe, KeyRound, Network, ShieldCheck } from 'lucide-react';
 import { api, APIError, type SystemSettings } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,26 +12,44 @@ import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
-type AuthSectionTab = 'general' | 'totp' | 'smtp' | 'oidc' | 'saml';
+type AuthSectionTab = 'signup' | 'totp' | 'oidc' | 'saml' | 'network';
+
+function parseList(raw: string, stripAt = false): string[] {
+  return raw
+    .split(/[\n,;\s]+/)
+    .map((s) => {
+      let v = s.trim();
+      if (stripAt) v = v.replace(/^@/, '').toLowerCase();
+      return v;
+    })
+    .filter(Boolean);
+}
+
+function sameStringList(a: string[] | undefined, b: string[] | undefined): boolean {
+  const aa = a || [];
+  const bb = b || [];
+  if (aa.length !== bb.length) return false;
+  return aa.every((v, i) => v === bb[i]);
+}
 
 export function AuthSecurityPage() {
   const { t } = useTranslation();
   const { refreshProfile } = useAuth();
-  const [tab, setTab] = useState<AuthSectionTab>('general');
-  const [settings, setSettings] = useState<SystemSettings | null>(null);
+  const [tab, setTab] = useState<AuthSectionTab>('signup');
+  const [pendingTab, setPendingTab] = useState<AuthSectionTab | null>(null);
+
+  const [savedSettings, setSavedSettings] = useState<SystemSettings | null>(null);
+  const [draft, setDraft] = useState<SystemSettings | null>(null);
   const [domainsText, setDomainsText] = useState('');
-  const [smtpPassword, setSmtpPassword] = useState('');
+  const [cidrsText, setCidrsText] = useState('');
   const [oidcClientSecret, setOidcClientSecret] = useState('');
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
-
-  // Live tests
-  const [testEmail, setTestEmail] = useState('');
-  const [smtpTestResult, setSmtpTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
-  const [smtpTesting, setSmtpTesting] = useState(false);
 
   const [oidcTestResult, setOidcTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [oidcTesting, setOidcTesting] = useState(false);
@@ -42,13 +61,66 @@ export function AuthSecurityPage() {
     api
       .adminSettings()
       .then((cfg) => {
-        setSettings(cfg);
+        setSavedSettings(cfg);
+        setDraft(cfg);
         setDomainsText((cfg.allowed_email_domains || []).join('\n'));
+        setCidrsText((cfg.admin_allowed_cidrs || []).join('\n'));
       })
       .catch((err) => setError(err instanceof APIError ? err.message : 'Failed to load settings'));
   }, []);
 
-  if (!settings) {
+  const dirtyByTab = useMemo<Record<AuthSectionTab, boolean>>(() => {
+    if (!savedSettings || !draft) {
+      return { signup: false, totp: false, oidc: false, saml: false, network: false };
+    }
+    const signupDirty =
+      draft.self_signup_enabled !== savedSettings.self_signup_enabled ||
+      draft.domain_restriction_enabled !== savedSettings.domain_restriction_enabled ||
+      draft.email_verification_required !== savedSettings.email_verification_required ||
+      !sameStringList(parseList(domainsText, true), savedSettings.allowed_email_domains);
+
+    const totpDirty =
+      draft.totp_enabled !== savedSettings.totp_enabled ||
+      draft.totp_admin_policy !== savedSettings.totp_admin_policy ||
+      draft.totp_user_policy !== savedSettings.totp_user_policy;
+
+    const oidcDirty =
+      draft.oidc_enabled !== savedSettings.oidc_enabled ||
+      oidcClientSecret.trim() !== '' ||
+      JSON.stringify(draft.oidc_config) !== JSON.stringify(savedSettings.oidc_config);
+
+    const samlDirty =
+      draft.saml_enabled !== savedSettings.saml_enabled ||
+      JSON.stringify(draft.saml_config) !== JSON.stringify(savedSettings.saml_config);
+
+    const networkDirty =
+      draft.admin_network_mode !== savedSettings.admin_network_mode ||
+      draft.admin_separate_addr !== savedSettings.admin_separate_addr ||
+      !sameStringList(parseList(cidrsText), savedSettings.admin_allowed_cidrs);
+
+    return {
+      signup: signupDirty,
+      totp: totpDirty,
+      oidc: oidcDirty,
+      saml: samlDirty,
+      network: networkDirty,
+    };
+  }, [savedSettings, draft, domainsText, cidrsText, oidcClientSecret]);
+
+  const anyDirty = Object.values(dirtyByTab).some(Boolean);
+  const currentTabDirty = dirtyByTab[tab];
+
+  useEffect(() => {
+    if (!anyDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [anyDirty]);
+
+  if (!draft || !savedSettings) {
     return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
   }
 
@@ -63,46 +135,137 @@ export function AuthSecurityPage() {
     setTimeout(() => setCopiedKey(''), 1500);
   };
 
-  const parseDomains = (raw: string): string[] =>
-    raw
-      .split(/[\n,;\s]+/)
-      .map((s) => s.trim().replace(/^@/, '').toLowerCase())
-      .filter(Boolean);
+  const resetTabDraft = (target: AuthSectionTab) => {
+    setError('');
+    setSavedNotice('');
+    if (target === 'signup') {
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              self_signup_enabled: savedSettings.self_signup_enabled,
+              domain_restriction_enabled: savedSettings.domain_restriction_enabled,
+              allowed_email_domains: savedSettings.allowed_email_domains,
+              email_verification_required: savedSettings.email_verification_required,
+            }
+          : prev,
+      );
+      setDomainsText((savedSettings.allowed_email_domains || []).join('\n'));
+    } else if (target === 'totp') {
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              totp_enabled: savedSettings.totp_enabled,
+              totp_admin_policy: savedSettings.totp_admin_policy,
+              totp_user_policy: savedSettings.totp_user_policy,
+            }
+          : prev,
+      );
+    } else if (target === 'oidc') {
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              oidc_enabled: savedSettings.oidc_enabled,
+              oidc_config: savedSettings.oidc_config,
+            }
+          : prev,
+      );
+      setOidcClientSecret('');
+      setOidcTestResult(null);
+    } else if (target === 'saml') {
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              saml_enabled: savedSettings.saml_enabled,
+              saml_config: savedSettings.saml_config,
+            }
+          : prev,
+      );
+      setSamlTestResult(null);
+    } else if (target === 'network') {
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              admin_network_mode: savedSettings.admin_network_mode,
+              admin_separate_addr: savedSettings.admin_separate_addr,
+              admin_allowed_cidrs: savedSettings.admin_allowed_cidrs,
+            }
+          : prev,
+      );
+      setCidrsText((savedSettings.admin_allowed_cidrs || []).join('\n'));
+    }
+  };
 
-  const handleSave = async (e: React.FormEvent) => {
+  const requestTabChange = (nextTab: AuthSectionTab) => {
+    if (nextTab === tab) return;
+    setError('');
+    setSavedNotice('');
+    if (currentTabDirty) {
+      setPendingTab(nextTab);
+      return;
+    }
+    setTab(nextTab);
+  };
+
+  const confirmDiscardAndSwitch = () => {
+    if (!pendingTab) return;
+    resetTabDraft(tab);
+    setTab(pendingTab);
+    setPendingTab(null);
+  };
+
+  const handleSaveCurrentTab = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!currentTabDirty) return;
     setSaving(true);
     setError('');
     setSavedNotice('');
     try {
-      const payload: Record<string, unknown> = {
-        self_signup_enabled: settings.self_signup_enabled,
-        byok_enabled: settings.byok_enabled,
-        domain_restriction_enabled: settings.domain_restriction_enabled,
-        allowed_email_domains: parseDomains(domainsText),
-        email_verification_required: settings.email_verification_required,
-        totp_enabled: settings.totp_enabled,
-        totp_admin_policy: settings.totp_admin_policy,
-        totp_user_policy: settings.totp_user_policy,
-        smtp_enabled: settings.smtp_enabled,
-        smtp_config: settings.smtp_config,
-        oidc_enabled: settings.oidc_enabled,
-        oidc_config: settings.oidc_config,
-        saml_enabled: settings.saml_enabled,
-        saml_config: settings.saml_config,
-      };
-      if (smtpPassword.trim() !== '') {
-        payload.smtp_password = smtpPassword;
+      let updated: SystemSettings;
+      if (tab === 'signup') {
+        updated = await api.updateAuthConfig({
+          self_signup_enabled: draft.self_signup_enabled,
+          domain_restriction_enabled: draft.domain_restriction_enabled,
+          allowed_email_domains: parseList(domainsText, true),
+          email_verification_required: draft.email_verification_required,
+        });
+        setDomainsText((updated.allowed_email_domains || []).join('\n'));
+      } else if (tab === 'totp') {
+        updated = await api.updateAuthConfig({
+          totp_enabled: draft.totp_enabled,
+          totp_admin_policy: draft.totp_admin_policy,
+          totp_user_policy: draft.totp_user_policy,
+        });
+      } else if (tab === 'oidc') {
+        const payload: Record<string, unknown> = {
+          oidc_enabled: draft.oidc_enabled,
+          oidc_config: draft.oidc_config,
+        };
+        if (oidcClientSecret.trim() !== '') {
+          payload.oidc_client_secret = oidcClientSecret;
+        }
+        updated = await api.updateAuthConfig(payload);
+        setOidcClientSecret('');
+      } else if (tab === 'saml') {
+        updated = await api.updateAuthConfig({
+          saml_enabled: draft.saml_enabled,
+          saml_config: draft.saml_config,
+        });
+      } else {
+        updated = await api.updateAdminSettings({
+          admin_network_mode: draft.admin_network_mode,
+          admin_separate_addr: draft.admin_separate_addr,
+          admin_allowed_cidrs: parseList(cidrsText),
+        });
+        setCidrsText((updated.admin_allowed_cidrs || []).join('\n'));
       }
-      if (oidcClientSecret.trim() !== '') {
-        payload.oidc_client_secret = oidcClientSecret;
-      }
-      const updated = await api.updateAuthConfig(payload);
-      setSettings(updated);
-      setDomainsText((updated.allowed_email_domains || []).join('\n'));
-      setSmtpPassword('');
-      setOidcClientSecret('');
-      setSavedNotice(t('settings.savedNotice'));
+      setSavedSettings(updated);
+      setDraft(updated);
+      setSavedNotice(t('authSecurity.tabSavedNotice'));
       await refreshProfile();
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Save failed');
@@ -111,35 +274,11 @@ export function AuthSecurityPage() {
     }
   };
 
-  const runSMTPTest = async () => {
-    if (!testEmail.trim()) return;
-    setSmtpTesting(true);
-    setSmtpTestResult(null);
-    try {
-      const res = await api.testSMTP({
-        to_email: testEmail.trim(),
-        smtp_config: settings.smtp_config,
-        smtp_password: smtpPassword.trim() || undefined,
-      });
-      setSmtpTestResult({
-        ok: true,
-        msg: t('authSecurity.smtpTestSuccess', { email: res.to_email || testEmail.trim() }),
-      });
-    } catch (err) {
-      setSmtpTestResult({
-        ok: false,
-        msg: err instanceof APIError ? err.message : 'SMTP test failed',
-      });
-    } finally {
-      setSmtpTesting(false);
-    }
-  };
-
   const runOIDCTest = async () => {
     setOidcTesting(true);
     setOidcTestResult(null);
     try {
-      const res = await api.testOIDC({ oidc_config: settings.oidc_config });
+      const res = await api.testOIDC({ oidc_config: draft.oidc_config });
       setOidcTestResult({
         ok: true,
         msg: t('authSecurity.oidcTestSuccess', { count: res.jwks_count ?? 0 }),
@@ -158,7 +297,7 @@ export function AuthSecurityPage() {
     setSamlTesting(true);
     setSamlTestResult(null);
     try {
-      const res = await api.testSAML({ saml_config: settings.saml_config });
+      const res = await api.testSAML({ saml_config: draft.saml_config });
       if (res.valid) {
         setSamlTestResult({
           ok: true,
@@ -177,12 +316,26 @@ export function AuthSecurityPage() {
     }
   };
 
-  const tabs: Array<{ id: AuthSectionTab; label: string; icon: React.ComponentType<{ className?: string }>; activeBadge?: boolean }> = [
-    { id: 'general', label: t('authSecurity.tabGeneral'), icon: KeyRound },
-    { id: 'totp', label: t('authSecurity.tabTOTP'), icon: ShieldCheck, activeBadge: settings.totp_enabled },
-    { id: 'smtp', label: t('authSecurity.tabSMTP'), icon: Mail, activeBadge: settings.smtp_enabled },
-    { id: 'oidc', label: t('authSecurity.tabOIDC'), icon: Globe, activeBadge: settings.oidc_enabled },
-    { id: 'saml', label: t('authSecurity.tabSAML'), icon: FileCheck, activeBadge: settings.saml_enabled },
+  const hasManualSamlOnly =
+    !draft.saml_config.idp_metadata_xml.trim() &&
+    Boolean(draft.saml_config.idp_sso_url.trim() || draft.saml_config.idp_cert_pem.trim());
+
+  const tabs: Array<{
+    id: AuthSectionTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    activeBadge?: boolean;
+  }> = [
+    { id: 'signup', label: t('authSecurity.tabSignup'), icon: KeyRound },
+    { id: 'totp', label: t('authSecurity.tabTOTP'), icon: ShieldCheck, activeBadge: savedSettings.totp_enabled },
+    { id: 'oidc', label: t('authSecurity.tabOIDC'), icon: Globe, activeBadge: savedSettings.oidc_enabled },
+    { id: 'saml', label: t('authSecurity.tabSAML'), icon: FileCheck, activeBadge: savedSettings.saml_enabled },
+    {
+      id: 'network',
+      label: t('authSecurity.tabNetwork'),
+      icon: Network,
+      activeBadge: savedSettings.admin_network_mode !== 'same_port',
+    },
   ];
 
   return (
@@ -198,13 +351,15 @@ export function AuthSecurityPage() {
       <div className="flex flex-wrap gap-2">
         {tabs.map((item) => {
           const Icon = item.icon;
+          const isDirty = dirtyByTab[item.id];
           return (
             <Button
               key={item.id}
               type="button"
               size="sm"
               variant={tab === item.id ? 'default' : 'outline'}
-              onClick={() => setTab(item.id)}
+              onClick={() => requestTabChange(item.id)}
+              className="relative"
             >
               <Icon className="h-3.5 w-3.5" />
               {item.label}
@@ -213,17 +368,23 @@ export function AuthSecurityPage() {
                   ON
                 </Badge>
               )}
+              {isDirty && (
+                <span
+                  title={t('authSecurity.unsavedBadge')}
+                  className="ml-1 inline-block h-2 w-2 rounded-full bg-amber-500"
+                />
+              )}
             </Button>
           );
         })}
       </div>
 
-      <form onSubmit={handleSave} className="space-y-5">
-        {tab === 'general' && (
+      <form onSubmit={handleSaveCurrentTab} className="space-y-5">
+        {tab === 'signup' && (
           <Card>
             <CardHeader>
-              <CardTitle>{t('authSecurity.generalTitle')}</CardTitle>
-              <CardDescription>{t('authSecurity.generalDesc')}</CardDescription>
+              <CardTitle>{t('authSecurity.signupTitle')}</CardTitle>
+              <CardDescription>{t('authSecurity.signupDesc')}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex items-center justify-between gap-4 border rounded-md p-3">
@@ -232,8 +393,8 @@ export function AuthSecurityPage() {
                   <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.selfSignupInviteNote')}</div>
                 </div>
                 <Switch
-                  checked={settings.self_signup_enabled}
-                  onCheckedChange={(v) => setSettings({ ...settings, self_signup_enabled: v })}
+                  checked={draft.self_signup_enabled}
+                  onCheckedChange={(v) => setDraft({ ...draft, self_signup_enabled: v })}
                 />
               </div>
 
@@ -244,11 +405,11 @@ export function AuthSecurityPage() {
                     <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.domainRestrictionDesc')}</div>
                   </div>
                   <Switch
-                    checked={settings.domain_restriction_enabled}
-                    onCheckedChange={(v) => setSettings({ ...settings, domain_restriction_enabled: v })}
+                    checked={draft.domain_restriction_enabled}
+                    onCheckedChange={(v) => setDraft({ ...draft, domain_restriction_enabled: v })}
                   />
                 </div>
-                {settings.domain_restriction_enabled && (
+                {draft.domain_restriction_enabled && (
                   <div className="space-y-1.5">
                     <Label>{t('authSecurity.allowedDomainsLabel')}</Label>
                     <textarea
@@ -269,25 +430,21 @@ export function AuthSecurityPage() {
                     <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.emailVerificationDesc')}</div>
                   </div>
                   <Switch
-                    disabled={!settings.smtp_enabled}
-                    checked={settings.email_verification_required}
-                    onCheckedChange={(v) => setSettings({ ...settings, email_verification_required: v })}
+                    disabled={!savedSettings.smtp_enabled}
+                    checked={draft.email_verification_required}
+                    onCheckedChange={(v) => setDraft({ ...draft, email_verification_required: v })}
                   />
                 </div>
-                {!settings.smtp_enabled && (
-                  <Alert variant="warning">{t('authSecurity.emailVerificationRequiresSMTP')}</Alert>
+                {!savedSettings.smtp_enabled && (
+                  <Alert variant="warning">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{t('authSecurity.emailVerificationRequiresSMTP')}</span>
+                      <Button asChild variant="outline" size="sm">
+                        <Link to="/admin/settings">{t('authSecurity.goToSMTPSettings')}</Link>
+                      </Button>
+                    </div>
+                  </Alert>
                 )}
-              </div>
-
-              <div className="flex items-center justify-between gap-4 border rounded-md p-3">
-                <div>
-                  <Label>{t('authSecurity.byokEnabled')}</Label>
-                  <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.byokEnabledDesc')}</div>
-                </div>
-                <Switch
-                  checked={settings.byok_enabled}
-                  onCheckedChange={(v) => setSettings({ ...settings, byok_enabled: v })}
-                />
               </div>
             </CardContent>
           </Card>
@@ -306,8 +463,8 @@ export function AuthSecurityPage() {
                   <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.totpEnabledDesc')}</div>
                 </div>
                 <Switch
-                  checked={settings.totp_enabled}
-                  onCheckedChange={(v) => setSettings({ ...settings, totp_enabled: v })}
+                  checked={draft.totp_enabled}
+                  onCheckedChange={(v) => setDraft({ ...draft, totp_enabled: v })}
                 />
               </div>
 
@@ -315,10 +472,10 @@ export function AuthSecurityPage() {
                 <div className="space-y-1.5">
                   <Label>{t('authSecurity.totpAdminPolicy')}</Label>
                   <Select
-                    disabled={!settings.totp_enabled}
-                    value={settings.totp_admin_policy}
+                    disabled={!draft.totp_enabled}
+                    value={draft.totp_admin_policy}
                     onChange={(e) =>
-                      setSettings({ ...settings, totp_admin_policy: e.target.value as 'optional' | 'required' })
+                      setDraft({ ...draft, totp_admin_policy: e.target.value as 'optional' | 'required' })
                     }
                   >
                     <option value="optional">{t('authSecurity.policyOptional')}</option>
@@ -328,10 +485,10 @@ export function AuthSecurityPage() {
                 <div className="space-y-1.5">
                   <Label>{t('authSecurity.totpUserPolicy')}</Label>
                   <Select
-                    disabled={!settings.totp_enabled}
-                    value={settings.totp_user_policy}
+                    disabled={!draft.totp_enabled}
+                    value={draft.totp_user_policy}
                     onChange={(e) =>
-                      setSettings({ ...settings, totp_user_policy: e.target.value as 'optional' | 'required' })
+                      setDraft({ ...draft, totp_user_policy: e.target.value as 'optional' | 'required' })
                     }
                   >
                     <option value="optional">{t('authSecurity.policyOptional')}</option>
@@ -351,160 +508,6 @@ export function AuthSecurityPage() {
           </Card>
         )}
 
-        {tab === 'smtp' && (
-          <Card>
-            <CardHeader>
-              <CardTitle>{t('authSecurity.smtpTitle')}</CardTitle>
-              <CardDescription>{t('authSecurity.smtpDesc')}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex items-center justify-between gap-4 border rounded-md p-3">
-                <div>
-                  <Label>{t('authSecurity.smtpEnabled')}</Label>
-                  <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.smtpEnabledDesc')}</div>
-                </div>
-                <Switch
-                  checked={settings.smtp_enabled}
-                  onCheckedChange={(v) =>
-                    setSettings({
-                      ...settings,
-                      smtp_enabled: v,
-                      email_verification_required: v ? settings.email_verification_required : false,
-                    })
-                  }
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2 space-y-1.5">
-                  <Label>SMTP Host</Label>
-                  <Input
-                    value={settings.smtp_config.host}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        smtp_config: { ...settings.smtp_config, host: e.target.value },
-                      })
-                    }
-                    placeholder="smtp.gmail.com"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Port</Label>
-                  <Input
-                    type="number"
-                    value={settings.smtp_config.port}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        smtp_config: { ...settings.smtp_config, port: Number(e.target.value) || 587 },
-                      })
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1.5">
-                  <Label>TLS Mode</Label>
-                  <Select
-                    value={settings.smtp_config.tls_mode}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        smtp_config: {
-                          ...settings.smtp_config,
-                          tls_mode: e.target.value as 'starttls' | 'implicit_tls' | 'none',
-                        },
-                      })
-                    }
-                  >
-                    <option value="starttls">STARTTLS (587)</option>
-                    <option value="implicit_tls">Implicit TLS (465)</option>
-                    <option value="none">None (Plain)</option>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Username</Label>
-                  <Input
-                    value={settings.smtp_config.username}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        smtp_config: { ...settings.smtp_config, username: e.target.value },
-                      })
-                    }
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>
-                    Password{' '}
-                    {settings.smtp_has_password && (
-                      <Badge variant="outline" className="ml-1 text-[10px]">
-                        {t('authSecurity.secretStored')}
-                      </Badge>
-                    )}
-                  </Label>
-                  <Input
-                    type="password"
-                    value={smtpPassword}
-                    onChange={(e) => setSmtpPassword(e.target.value)}
-                    placeholder={settings.smtp_has_password ? '••••••••' : ''}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label>{t('authSecurity.smtpFromAddress')}</Label>
-                  <Input
-                    value={settings.smtp_config.from_address}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        smtp_config: { ...settings.smtp_config, from_address: e.target.value },
-                      })
-                    }
-                    placeholder="noreply@company.com"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>{t('authSecurity.smtpFromName')}</Label>
-                  <Input
-                    value={settings.smtp_config.from_name}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        smtp_config: { ...settings.smtp_config, from_name: e.target.value },
-                      })
-                    }
-                    placeholder="AI-Routing-server"
-                  />
-                </div>
-              </div>
-
-              <div className="border-t pt-4 space-y-2">
-                <Label>{t('authSecurity.smtpTestTitle')}</Label>
-                <div className="flex flex-wrap gap-2">
-                  <Input
-                    className="flex-1 min-w-[220px]"
-                    type="email"
-                    placeholder="admin@company.com"
-                    value={testEmail}
-                    onChange={(e) => setTestEmail(e.target.value)}
-                  />
-                  <Button type="button" variant="outline" disabled={smtpTesting || !testEmail.trim()} onClick={runSMTPTest}>
-                    {smtpTesting ? t('common.loading') : t('authSecurity.smtpTestButton')}
-                  </Button>
-                </div>
-                {smtpTestResult && (
-                  <Alert variant={smtpTestResult.ok ? 'success' : 'destructive'}>{smtpTestResult.msg}</Alert>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-        )}
-
         {tab === 'oidc' && (
           <Card>
             <CardHeader>
@@ -518,8 +521,8 @@ export function AuthSecurityPage() {
                   <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.oidcEnabledDesc')}</div>
                 </div>
                 <Switch
-                  checked={settings.oidc_enabled}
-                  onCheckedChange={(v) => setSettings({ ...settings, oidc_enabled: v })}
+                  checked={draft.oidc_enabled}
+                  onCheckedChange={(v) => setDraft({ ...draft, oidc_enabled: v })}
                 />
               </div>
 
@@ -527,11 +530,11 @@ export function AuthSecurityPage() {
                 <div className="space-y-1.5">
                   <Label>{t('authSecurity.providerDisplayName')}</Label>
                   <Input
-                    value={settings.oidc_config.provider_name}
+                    value={draft.oidc_config.provider_name}
                     onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        oidc_config: { ...settings.oidc_config, provider_name: e.target.value },
+                      setDraft({
+                        ...draft,
+                        oidc_config: { ...draft.oidc_config, provider_name: e.target.value },
                       })
                     }
                     placeholder="Google Workspace / Okta / Keycloak"
@@ -540,11 +543,11 @@ export function AuthSecurityPage() {
                 <div className="space-y-1.5">
                   <Label>Issuer URL</Label>
                   <Input
-                    value={settings.oidc_config.issuer_url}
+                    value={draft.oidc_config.issuer_url}
                     onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        oidc_config: { ...settings.oidc_config, issuer_url: e.target.value },
+                      setDraft({
+                        ...draft,
+                        oidc_config: { ...draft.oidc_config, issuer_url: e.target.value },
                       })
                     }
                     placeholder="https://accounts.google.com"
@@ -556,11 +559,11 @@ export function AuthSecurityPage() {
                 <div className="space-y-1.5">
                   <Label>Client ID</Label>
                   <Input
-                    value={settings.oidc_config.client_id}
+                    value={draft.oidc_config.client_id}
                     onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        oidc_config: { ...settings.oidc_config, client_id: e.target.value },
+                      setDraft({
+                        ...draft,
+                        oidc_config: { ...draft.oidc_config, client_id: e.target.value },
                       })
                     }
                   />
@@ -568,7 +571,7 @@ export function AuthSecurityPage() {
                 <div className="space-y-1.5">
                   <Label>
                     Client Secret{' '}
-                    {settings.oidc_has_client_secret && (
+                    {savedSettings.oidc_has_client_secret && (
                       <Badge variant="outline" className="ml-1 text-[10px]">
                         {t('authSecurity.secretStored')}
                       </Badge>
@@ -578,7 +581,7 @@ export function AuthSecurityPage() {
                     type="password"
                     value={oidcClientSecret}
                     onChange={(e) => setOidcClientSecret(e.target.value)}
-                    placeholder={settings.oidc_has_client_secret ? '••••••••' : ''}
+                    placeholder={savedSettings.oidc_has_client_secret ? '••••••••' : ''}
                   />
                 </div>
               </div>
@@ -587,11 +590,11 @@ export function AuthSecurityPage() {
                 <div className="space-y-1.5">
                   <Label>Scopes</Label>
                   <Input
-                    value={settings.oidc_config.scopes}
+                    value={draft.oidc_config.scopes}
                     onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        oidc_config: { ...settings.oidc_config, scopes: e.target.value },
+                      setDraft({
+                        ...draft,
+                        oidc_config: { ...draft.oidc_config, scopes: e.target.value },
                       })
                     }
                     placeholder="openid email profile"
@@ -601,11 +604,11 @@ export function AuthSecurityPage() {
                   <Label>Redirect URL (Callback)</Label>
                   <div className="flex gap-1.5">
                     <Input
-                      value={settings.oidc_config.redirect_url}
+                      value={draft.oidc_config.redirect_url}
                       onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          oidc_config: { ...settings.oidc_config, redirect_url: e.target.value },
+                        setDraft({
+                          ...draft,
+                          oidc_config: { ...draft.oidc_config, redirect_url: e.target.value },
                         })
                       }
                       placeholder={defaultOIDCRedirect}
@@ -614,7 +617,7 @@ export function AuthSecurityPage() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => copyText('oidc-cb', settings.oidc_config.redirect_url || defaultOIDCRedirect)}
+                      onClick={() => copyText('oidc-cb', draft.oidc_config.redirect_url || defaultOIDCRedirect)}
                     >
                       {copiedKey === 'oidc-cb' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                     </Button>
@@ -628,11 +631,11 @@ export function AuthSecurityPage() {
                   <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.autoCreateUsersDesc')}</div>
                 </div>
                 <Switch
-                  checked={settings.oidc_config.auto_create_users}
+                  checked={draft.oidc_config.auto_create_users}
                   onCheckedChange={(v) =>
-                    setSettings({
-                      ...settings,
-                      oidc_config: { ...settings.oidc_config, auto_create_users: v },
+                    setDraft({
+                      ...draft,
+                      oidc_config: { ...draft.oidc_config, auto_create_users: v },
                     })
                   }
                 />
@@ -646,11 +649,11 @@ export function AuthSecurityPage() {
                   <div className="space-y-1">
                     <Label className="text-xs">Authorization Endpoint</Label>
                     <Input
-                      value={settings.oidc_config.authorization_endpoint}
+                      value={draft.oidc_config.authorization_endpoint}
                       onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          oidc_config: { ...settings.oidc_config, authorization_endpoint: e.target.value },
+                        setDraft({
+                          ...draft,
+                          oidc_config: { ...draft.oidc_config, authorization_endpoint: e.target.value },
                         })
                       }
                     />
@@ -658,11 +661,11 @@ export function AuthSecurityPage() {
                   <div className="space-y-1">
                     <Label className="text-xs">Token Endpoint</Label>
                     <Input
-                      value={settings.oidc_config.token_endpoint}
+                      value={draft.oidc_config.token_endpoint}
                       onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          oidc_config: { ...settings.oidc_config, token_endpoint: e.target.value },
+                        setDraft({
+                          ...draft,
+                          oidc_config: { ...draft.oidc_config, token_endpoint: e.target.value },
                         })
                       }
                     />
@@ -670,11 +673,11 @@ export function AuthSecurityPage() {
                   <div className="space-y-1">
                     <Label className="text-xs">UserInfo Endpoint</Label>
                     <Input
-                      value={settings.oidc_config.userinfo_endpoint}
+                      value={draft.oidc_config.userinfo_endpoint}
                       onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          oidc_config: { ...settings.oidc_config, userinfo_endpoint: e.target.value },
+                        setDraft({
+                          ...draft,
+                          oidc_config: { ...draft.oidc_config, userinfo_endpoint: e.target.value },
                         })
                       }
                     />
@@ -682,11 +685,11 @@ export function AuthSecurityPage() {
                   <div className="space-y-1">
                     <Label className="text-xs">JWKS URI</Label>
                     <Input
-                      value={settings.oidc_config.jwks_uri}
+                      value={draft.oidc_config.jwks_uri}
                       onChange={(e) =>
-                        setSettings({
-                          ...settings,
-                          oidc_config: { ...settings.oidc_config, jwks_uri: e.target.value },
+                        setDraft({
+                          ...draft,
+                          oidc_config: { ...draft.oidc_config, jwks_uri: e.target.value },
                         })
                       }
                     />
@@ -719,8 +722,8 @@ export function AuthSecurityPage() {
                   <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.samlEnabledDesc')}</div>
                 </div>
                 <Switch
-                  checked={settings.saml_enabled}
-                  onCheckedChange={(v) => setSettings({ ...settings, saml_enabled: v })}
+                  checked={draft.saml_enabled}
+                  onCheckedChange={(v) => setDraft({ ...draft, saml_enabled: v })}
                 />
               </div>
 
@@ -745,133 +748,34 @@ export function AuthSecurityPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1.5">
-                  <Label>{t('authSecurity.providerDisplayName')}</Label>
-                  <Input
-                    value={settings.saml_config.provider_name}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        saml_config: { ...settings.saml_config, provider_name: e.target.value },
-                      })
-                    }
-                    placeholder="Entra ID / Okta SAML"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>SP Entity ID</Label>
-                  <Input
-                    value={settings.saml_config.sp_entity_id}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        saml_config: { ...settings.saml_config, sp_entity_id: e.target.value },
-                      })
-                    }
-                    placeholder={spMetadataURL}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>ACS URL Override</Label>
-                  <Input
-                    value={settings.saml_config.acs_url}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        saml_config: { ...settings.saml_config, acs_url: e.target.value },
-                      })
-                    }
-                    placeholder={spAcsURL}
-                  />
-                </div>
+              <div className="space-y-1.5">
+                <Label>{t('authSecurity.providerDisplayName')}</Label>
+                <Input
+                  value={draft.saml_config.provider_name}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      saml_config: { ...draft.saml_config, provider_name: e.target.value },
+                    })
+                  }
+                  placeholder="Entra ID / Okta SAML"
+                />
               </div>
 
               <div className="space-y-1.5">
                 <Label>IdP Metadata XML</Label>
                 <textarea
-                  className="w-full min-h-[100px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
-                  value={settings.saml_config.idp_metadata_xml}
+                  className="w-full min-h-[110px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
+                  value={draft.saml_config.idp_metadata_xml}
                   onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      saml_config: { ...settings.saml_config, idp_metadata_xml: e.target.value },
+                    setDraft({
+                      ...draft,
+                      saml_config: { ...draft.saml_config, idp_metadata_xml: e.target.value },
                     })
                   }
                   placeholder="<EntityDescriptor ...>"
                 />
                 <div className="text-xs text-muted-foreground">{t('authSecurity.samlMetadataHint')}</div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label>IdP Entity ID</Label>
-                  <Input
-                    value={settings.saml_config.idp_entity_id}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        saml_config: { ...settings.saml_config, idp_entity_id: e.target.value },
-                      })
-                    }
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>IdP SSO URL (Redirect)</Label>
-                  <Input
-                    value={settings.saml_config.idp_sso_url}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        saml_config: { ...settings.saml_config, idp_sso_url: e.target.value },
-                      })
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label>IdP X.509 Signing Certificate (PEM)</Label>
-                <textarea
-                  className="w-full min-h-[96px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
-                  value={settings.saml_config.idp_cert_pem}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      saml_config: { ...settings.saml_config, idp_cert_pem: e.target.value },
-                    })
-                  }
-                  placeholder="-----BEGIN CERTIFICATE-----"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label>Email Attribute Name</Label>
-                  <Input
-                    value={settings.saml_config.attr_email}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        saml_config: { ...settings.saml_config, attr_email: e.target.value },
-                      })
-                    }
-                    placeholder="email"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Display Name Attribute</Label>
-                  <Input
-                    value={settings.saml_config.attr_name}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        saml_config: { ...settings.saml_config, attr_name: e.target.value },
-                      })
-                    }
-                    placeholder="name"
-                  />
-                </div>
               </div>
 
               <div className="flex items-center justify-between gap-4 border rounded-md p-3">
@@ -880,15 +784,119 @@ export function AuthSecurityPage() {
                   <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.autoCreateUsersDesc')}</div>
                 </div>
                 <Switch
-                  checked={settings.saml_config.auto_create_users}
+                  checked={draft.saml_config.auto_create_users}
                   onCheckedChange={(v) =>
-                    setSettings({
-                      ...settings,
-                      saml_config: { ...settings.saml_config, auto_create_users: v },
+                    setDraft({
+                      ...draft,
+                      saml_config: { ...draft.saml_config, auto_create_users: v },
                     })
                   }
                 />
               </div>
+
+              <details className="border rounded-md p-3" open={hasManualSamlOnly}>
+                <summary className="text-xs font-medium cursor-pointer text-muted-foreground">
+                  {t('authSecurity.samlManualOverrides')}
+                </summary>
+                <div className="space-y-3 mt-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs">SP Entity ID</Label>
+                      <Input
+                        value={draft.saml_config.sp_entity_id}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            saml_config: { ...draft.saml_config, sp_entity_id: e.target.value },
+                          })
+                        }
+                        placeholder={spMetadataURL}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">ACS URL Override</Label>
+                      <Input
+                        value={draft.saml_config.acs_url}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            saml_config: { ...draft.saml_config, acs_url: e.target.value },
+                          })
+                        }
+                        placeholder={spAcsURL}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">IdP Entity ID</Label>
+                      <Input
+                        value={draft.saml_config.idp_entity_id}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            saml_config: { ...draft.saml_config, idp_entity_id: e.target.value },
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">IdP SSO URL (Redirect)</Label>
+                      <Input
+                        value={draft.saml_config.idp_sso_url}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            saml_config: { ...draft.saml_config, idp_sso_url: e.target.value },
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label className="text-xs">IdP X.509 Signing Certificate (PEM)</Label>
+                    <textarea
+                      className="w-full min-h-[96px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
+                      value={draft.saml_config.idp_cert_pem}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          saml_config: { ...draft.saml_config, idp_cert_pem: e.target.value },
+                        })
+                      }
+                      placeholder="-----BEGIN CERTIFICATE-----"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs">Email Attribute Name</Label>
+                      <Input
+                        value={draft.saml_config.attr_email}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            saml_config: { ...draft.saml_config, attr_email: e.target.value },
+                          })
+                        }
+                        placeholder="email"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">Display Name Attribute</Label>
+                      <Input
+                        value={draft.saml_config.attr_name}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            saml_config: { ...draft.saml_config, attr_name: e.target.value },
+                          })
+                        }
+                        placeholder="name"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </details>
 
               <div className="border-t pt-4 space-y-2">
                 <Button type="button" variant="outline" disabled={samlTesting} onClick={runSAMLTest}>
@@ -902,12 +910,92 @@ export function AuthSecurityPage() {
           </Card>
         )}
 
-        <div className="flex justify-end">
-          <Button type="submit" disabled={saving}>
-            {saving ? t('common.loading') : t('common.save')}
-          </Button>
+        {tab === 'network' && (
+          <Card>
+            <CardHeader>
+              <CardTitle>{t('settings.sectionNetworkTitle')}</CardTitle>
+              <CardDescription>{t('settings.sectionNetworkDesc')}</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <Label>{t('settings.networkModeLabel')}</Label>
+                <Select
+                  value={draft.admin_network_mode}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      admin_network_mode: e.target.value as 'same_port' | 'internal_only' | 'separate_port',
+                    })
+                  }
+                >
+                  <option value="same_port">{t('settings.networkModeSamePort')}</option>
+                  <option value="internal_only">{t('settings.networkModeInternalOnly')}</option>
+                  <option value="separate_port">{t('settings.networkModeSeparatePort')}</option>
+                </Select>
+              </div>
+
+              {draft.admin_network_mode === 'internal_only' && (
+                <div className="space-y-2">
+                  <Label>{t('settings.networkCIDRsLabel')}</Label>
+                  <textarea
+                    className="w-full min-h-[96px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
+                    value={cidrsText}
+                    onChange={(e) => setCidrsText(e.target.value)}
+                    placeholder={'127.0.0.1/32\n::1/128\n10.0.0.0/8\n192.168.0.0/16'}
+                  />
+                  <Alert variant="warning">{t('settings.networkInternalWarning')}</Alert>
+                </div>
+              )}
+
+              {draft.admin_network_mode === 'separate_port' && (
+                <div className="space-y-2">
+                  <Label>{t('settings.networkSeparateAddrLabel')}</Label>
+                  <Input
+                    className="font-mono text-xs"
+                    value={draft.admin_separate_addr}
+                    onChange={(e) => setDraft({ ...draft, admin_separate_addr: e.target.value })}
+                    placeholder="127.0.0.1:9090"
+                  />
+                  <p className="text-xs text-muted-foreground">{t('settings.networkSeparateAddrHelp')}</p>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4">
+          <div className="text-xs text-muted-foreground">
+            {currentTabDirty ? t('authSecurity.unsavedChangesHint') : t('authSecurity.noChangesHint')}
+          </div>
+          <div className="flex items-center gap-2">
+            {currentTabDirty && (
+              <Button type="button" variant="outline" disabled={saving} onClick={() => resetTabDraft(tab)}>
+                {t('authSecurity.discardChanges')}
+              </Button>
+            )}
+            <Button type="submit" disabled={!currentTabDirty || saving}>
+              {saving ? t('common.loading') : t('authSecurity.saveCurrentTab')}
+            </Button>
+          </div>
         </div>
       </form>
+
+      <Dialog open={pendingTab !== null} onOpenChange={(open) => !open && setPendingTab(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('authSecurity.unsavedDialogTitle')}</DialogTitle>
+            <DialogDescription>{t('authSecurity.unsavedDialogDesc')}</DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setPendingTab(null)}>
+              {t('authSecurity.stayAndEdit')}
+            </Button>
+            <Button type="button" variant="destructive" onClick={confirmDiscardAndSwitch}>
+              {t('authSecurity.discardAndLeave')}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

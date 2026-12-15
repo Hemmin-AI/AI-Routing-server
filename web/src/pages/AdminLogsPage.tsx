@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Download, Eye, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Eye, SlidersHorizontal, Trash2 } from 'lucide-react';
 import {
   api,
   APIError,
@@ -14,7 +14,8 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { formatCost } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { formatAdapterLabel, formatBodyReasonLabel, formatLogStatusLabel } from '@/lib/labels';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -25,6 +26,17 @@ import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ConversationBodyDialog } from '@/components/ConversationBodyDialog';
+
+const PROTOCOL_OPTIONS = [
+  'openai_chat',
+  'openai_responses',
+  'anthropic_messages',
+  'gemini_native',
+  'openai_embeddings',
+  'gemini_embeddings',
+];
+
+const STATUS_OPTIONS = ['success', 'error', 'quota_exceeded', 'rate_limited', 'aborted'];
 
 export function AdminLogsPage() {
   const { t } = useTranslation();
@@ -40,21 +52,24 @@ export function AdminLogsPage() {
   const [policyGroups, setPolicyGroups] = useState<PolicyGroup[]>([]);
   const [providers, setProviders] = useState<Array<{ id: string; name: string }>>([]);
 
-  // Drill-down & filters
-  const [selectedGroupID, setSelectedGroupID] = useState('');
+  // Primary filters (always visible, compact)
   const [selectedUserID, setSelectedUserID] = useState('');
   const [userKeys, setUserKeys] = useState<APIKey[]>([]);
   const [selectedKeyID, setSelectedKeyID] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [modelFilter, setModelFilter] = useState('');
+
+  // Collapsible advanced filters
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [selectedGroupID, setSelectedGroupID] = useState('');
   const [selectedProviderID, setSelectedProviderID] = useState('');
   const [protocolFilter, setProtocolFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [byokFilter, setByokFilter] = useState('');
-  const [modelFilter, setModelFilter] = useState('');
   const [keyQuery, setKeyQuery] = useState('');
   const [minCostUSD, setMinCostUSD] = useState('');
   const [maxCostUSD, setMaxCostUSD] = useState('');
-  const [fromDate, setFromDate] = useState('');
-  const [toDate, setToDate] = useState('');
   const [includeSoftDeleted, setIncludeSoftDeleted] = useState(true);
 
   const [logs, setLogs] = useState<AdminLogEntry[]>([]);
@@ -117,6 +132,33 @@ export function AdminLogsPage() {
       .then((r) => setUserKeys(r.keys || []))
       .catch(() => setUserKeys([]));
   }, [selectedUserID]);
+
+  const activeAdvancedCount = useMemo(() => {
+    let n = 0;
+    if (selectedGroupID) n++;
+    if (selectedProviderID) n++;
+    if (protocolFilter) n++;
+    if (statusFilter) n++;
+    if (byokFilter) n++;
+    if (keyQuery.trim()) n++;
+    if (minCostUSD.trim()) n++;
+    if (maxCostUSD.trim()) n++;
+    if (!includeSoftDeleted) n++;
+    return n;
+  }, [
+    selectedGroupID,
+    selectedProviderID,
+    protocolFilter,
+    statusFilter,
+    byokFilter,
+    keyQuery,
+    minCostUSD,
+    maxCostUSD,
+    includeSoftDeleted,
+  ]);
+
+  const hasAnyFilter =
+    Boolean(selectedUserID || selectedKeyID || fromDate || toDate || modelFilter.trim()) || activeAdvancedCount > 0;
 
   const load = useCallback(async () => {
     setError('');
@@ -279,7 +321,7 @@ export function AdminLogsPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">{t('nav.adminLogs')}</h1>
@@ -303,52 +345,14 @@ export function AdminLogsPage() {
 
       {tab === 'requests' ? (
         <Card>
-          <CardHeader className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <CardTitle>{t('logs.requestLogsTab')}</CardTitle>
-                <CardDescription>{total} entries</CardDescription>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {canHardDelete && (
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    disabled={selectedLogIDs.length === 0}
-                    onClick={() => setDeleteOpen(true)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    {t('logs.hardDeleteButton', { count: selectedLogIDs.length })}
-                  </Button>
-                )}
-                {canExport && (
-                  <Button variant="outline" size="sm" onClick={() => setExportOpen(true)}>
-                    <Download className="h-3.5 w-3.5" />
-                    {t('logs.exportButton')}
-                  </Button>
-                )}
-                <Button variant="outline" size="sm" onClick={clearFilters}>
-                  {t('common.reset')}
-                </Button>
-                <Button variant="outline" size="sm" onClick={load}>
-                  {t('common.refresh')}
-                </Button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-              <Select value={selectedGroupID} onChange={(e) => setSelectedGroupID(e.target.value)}>
-                <option value="">
-                  {t('common.all')} ({t('users.policyGroup')})
-                </option>
-                {policyGroups.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </Select>
-
-              <Select value={selectedUserID} onChange={(e) => setSelectedUserID(e.target.value)}>
+          <CardHeader className="space-y-3 pb-4">
+            {/* Compact Primary Filter Row */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-12 gap-2 items-center">
+              <Select
+                className="col-span-1 lg:col-span-3"
+                value={selectedUserID}
+                onChange={(e) => setSelectedUserID(e.target.value)}
+              >
                 <option value="">
                   {t('common.all')} ({t('logs.filterAccount')})
                 </option>
@@ -360,6 +364,7 @@ export function AdminLogsPage() {
               </Select>
 
               <Select
+                className="col-span-1 lg:col-span-2"
                 disabled={!selectedUserID}
                 value={selectedKeyID}
                 onChange={(e) => setSelectedKeyID(e.target.value)}
@@ -375,86 +380,162 @@ export function AdminLogsPage() {
                 ))}
               </Select>
 
-              <Select value={selectedProviderID} onChange={(e) => setSelectedProviderID(e.target.value)}>
-                <option value="">
-                  {t('common.all')} ({t('nav.providers')})
-                </option>
-                {providers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </Select>
-
-              <Select value={protocolFilter} onChange={(e) => setProtocolFilter(e.target.value)}>
-                <option value="">
-                  {t('common.all')} ({t('logs.filterProtocol')})
-                </option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="gemini">Gemini</option>
-                <option value="responses">Responses</option>
-              </Select>
-
-              <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-                <option value="">
-                  {t('common.all')} ({t('common.status')})
-                </option>
-                <option value="success">success</option>
-                <option value="error">error</option>
-                <option value="quota_exceeded">quota_exceeded</option>
-                <option value="rate_limited">rate_limited</option>
-              </Select>
-
-              <Select value={byokFilter} onChange={(e) => setByokFilter(e.target.value)}>
-                <option value="">{t('common.all')} (Shared / BYOK)</option>
-                <option value="false">{t('logs.sharedOnly')}</option>
-                <option value="true">BYOK</option>
-              </Select>
-
               <Input
+                className="col-span-2 sm:col-span-1 lg:col-span-3"
                 placeholder={t('logs.filterModel')}
                 value={modelFilter}
                 onChange={(e) => setModelFilter(e.target.value)}
               />
 
-              <Input
-                placeholder={t('logs.filterKeyQuery')}
-                value={keyQuery}
-                onChange={(e) => setKeyQuery(e.target.value)}
-              />
-
-              <Input
-                type="number"
-                step="0.0001"
-                min="0"
-                placeholder={t('logs.filterMinCost')}
-                value={minCostUSD}
-                onChange={(e) => setMinCostUSD(e.target.value)}
-              />
-
-              <Input
-                type="number"
-                step="0.0001"
-                min="0"
-                placeholder={t('logs.filterMaxCost')}
-                value={maxCostUSD}
-                onChange={(e) => setMaxCostUSD(e.target.value)}
-              />
-
-              <div className="flex items-center gap-1.5">
-                <Label className="text-xs whitespace-nowrap">{t('logs.filterFrom')}</Label>
-                <Input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+              <div className="col-span-2 sm:col-span-2 lg:col-span-2 grid grid-cols-2 gap-1.5">
+                <Input
+                  type="date"
+                  aria-label={t('logs.filterFrom')}
+                  title={t('logs.filterFrom')}
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                />
+                <Input
+                  type="date"
+                  aria-label={t('logs.filterTo')}
+                  title={t('logs.filterTo')}
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                />
               </div>
 
-              <div className="flex items-center gap-1.5">
-                <Label className="text-xs whitespace-nowrap">{t('logs.filterTo')}</Label>
-                <Input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
-              </div>
+              <Button
+                type="button"
+                variant={showAdvanced || activeAdvancedCount > 0 ? 'secondary' : 'outline'}
+                size="sm"
+                className="col-span-2 sm:col-span-1 lg:col-span-2 h-9 justify-between"
+                onClick={() => setShowAdvanced((v) => !v)}
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t('logs.advancedFilters')}</span>
+                  {activeAdvancedCount > 0 && (
+                    <Badge variant="default" className="h-4 px-1.5 text-[10px]">
+                      {activeAdvancedCount}
+                    </Badge>
+                  )}
+                </span>
+                {showAdvanced ? <ChevronUp className="h-3.5 w-3.5 shrink-0" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0" />}
+              </Button>
+            </div>
 
-              <div className="sm:col-span-2 lg:col-span-3 flex items-center gap-2 border rounded-md px-3 py-1.5">
-                <Switch checked={includeSoftDeleted} onCheckedChange={setIncludeSoftDeleted} />
-                <span className="text-xs text-muted-foreground">{t('logs.includeSoftDeleted')}</span>
+            {/* Collapsible Advanced Filters Panel */}
+            {showAdvanced && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 rounded-md border bg-muted/20 p-3">
+                <Select value={selectedGroupID} onChange={(e) => setSelectedGroupID(e.target.value)}>
+                  <option value="">
+                    {t('common.all')} ({t('users.policyGroup')})
+                  </option>
+                  {policyGroups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </Select>
+
+                <Select value={selectedProviderID} onChange={(e) => setSelectedProviderID(e.target.value)}>
+                  <option value="">
+                    {t('common.all')} ({t('providers.providerCol')})
+                  </option>
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </Select>
+
+                <Select value={protocolFilter} onChange={(e) => setProtocolFilter(e.target.value)}>
+                  <option value="">
+                    {t('common.all')} ({t('logs.filterProtocol')})
+                  </option>
+                  {PROTOCOL_OPTIONS.map((p) => (
+                    <option key={p} value={p}>
+                      {formatAdapterLabel(t, p)}
+                    </option>
+                  ))}
+                </Select>
+
+                <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                  <option value="">
+                    {t('common.all')} ({t('common.status')})
+                  </option>
+                  {STATUS_OPTIONS.map((s) => (
+                    <option key={s} value={s}>
+                      {formatLogStatusLabel(t, s)}
+                    </option>
+                  ))}
+                </Select>
+
+                <Select value={byokFilter} onChange={(e) => setByokFilter(e.target.value)}>
+                  <option value="">
+                    {t('common.all')} ({t('byok.sharedLabel')} / BYOK)
+                  </option>
+                  <option value="false">{t('logs.sharedOnly')}</option>
+                  <option value="true">BYOK</option>
+                </Select>
+
+                <Input
+                  placeholder={t('logs.filterKeyQuery')}
+                  value={keyQuery}
+                  onChange={(e) => setKeyQuery(e.target.value)}
+                />
+
+                <Input
+                  type="number"
+                  step="0.0001"
+                  min="0"
+                  placeholder={t('logs.filterMinCost')}
+                  value={minCostUSD}
+                  onChange={(e) => setMinCostUSD(e.target.value)}
+                />
+
+                <Input
+                  type="number"
+                  step="0.0001"
+                  min="0"
+                  placeholder={t('logs.filterMaxCost')}
+                  value={maxCostUSD}
+                  onChange={(e) => setMaxCostUSD(e.target.value)}
+                />
+
+                <div className="sm:col-span-2 lg:col-span-4 flex items-center gap-2 pt-1">
+                  <Switch checked={includeSoftDeleted} onCheckedChange={setIncludeSoftDeleted} />
+                  <span className="text-xs text-muted-foreground">{t('logs.includeSoftDeleted')}</span>
+                </div>
+              </div>
+            )}
+
+            {/* Results Summary & Contextual Actions Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium">{t('logs.resultCount', { count: total })}</span>
+                {hasAnyFilter && (
+                  <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={clearFilters}>
+                    {t('common.reset')}
+                  </Button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {canHardDelete && selectedLogIDs.length > 0 && (
+                  <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t('logs.hardDeleteButton', { count: selectedLogIDs.length })}
+                  </Button>
+                )}
+                {canExport && (
+                  <Button variant="outline" size="sm" onClick={() => setExportOpen(true)}>
+                    <Download className="h-3.5 w-3.5" />
+                    {t('logs.exportButton')}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" onClick={load}>
+                  {t('common.refresh')}
+                </Button>
               </div>
             </div>
           </CardHeader>
@@ -474,7 +555,7 @@ export function AdminLogsPage() {
                     </TableHead>
                   )}
                   <TableHead>{t('common.createdAt')}</TableHead>
-                  <TableHead>Account / Key</TableHead>
+                  <TableHead>{t('logs.accountKeyCol')}</TableHead>
                   <TableHead>{t('logs.requestedModel')}</TableHead>
                   <TableHead>{t('logs.routingTarget')}</TableHead>
                   <TableHead>{t('common.tokens')}</TableHead>
@@ -515,7 +596,7 @@ export function AdminLogsPage() {
                         <div className="font-mono text-muted-foreground">{l.upstream_model_id}</div>
                         {(l.fallback_attempts || 0) > 0 && (
                           <Badge variant="warning" className="mt-0.5">
-                            Fallback ×{l.fallback_attempts}
+                            {t('logs.fallbackCount', { count: l.fallback_attempts })}
                           </Badge>
                         )}
                       </TableCell>
@@ -530,14 +611,14 @@ export function AdminLogsPage() {
                       <TableCell>
                         <div className="flex flex-wrap gap-1">
                           <Badge variant={l.status === 'success' ? 'success' : 'destructive'}>
-                            {l.status} ({l.http_status})
+                            {formatLogStatusLabel(t, l.status)} ({l.http_status})
                           </Badge>
                           {l.user_deleted_at && <Badge variant="warning">{t('logs.userSoftDeletedBadge')}</Badge>}
                         </div>
                       </TableCell>
                       <TableCell className="text-xs">
                         <div className="flex flex-wrap items-center gap-1">
-                          <Badge variant="outline">{l.body_log_reason}</Badge>
+                          <Badge variant="outline">{formatBodyReasonLabel(t, l.body_log_reason)}</Badge>
                           {bodyAvailable && canViewBody && (
                             <Button variant="outline" size="sm" onClick={() => openAdminBody(l.id)}>
                               <Eye className="h-3.5 w-3.5" />
@@ -576,10 +657,10 @@ export function AdminLogsPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('common.createdAt')}</TableHead>
-                  <TableHead>Actor</TableHead>
-                  <TableHead>Action</TableHead>
-                  <TableHead>Target</TableHead>
-                  <TableHead>Details</TableHead>
+                  <TableHead>{t('logs.auditActorCol')}</TableHead>
+                  <TableHead>{t('logs.auditActionCol')}</TableHead>
+                  <TableHead>{t('logs.auditTargetCol')}</TableHead>
+                  <TableHead>{t('logs.auditDetailsCol')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>

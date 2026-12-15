@@ -80,13 +80,14 @@ func (h *MeHandlers) Profile(w http.ResponseWriter, r *http.Request) {
 	totpStatus := h.authSvc.ComputeTOTPStatus(cfg, user)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":              user,
-		"csrf_token":        sess.CSRFToken,
-		"display":           buildDisplaySettings(cfg),
-		"effective_logging": effLog,
-		"legal_consent":     consentStatus,
-		"totp_status":       totpStatus,
-		"byok_enabled":      cfg.BYOKEnabled && domain.HasPermission(user.PolicyGroup.Permissions, domain.PermSelfBYOK),
+		"user":                user,
+		"csrf_token":          sess.CSRFToken,
+		"display":             buildDisplaySettings(cfg),
+		"effective_logging":   effLog,
+		"legal_consent":       consentStatus,
+		"totp_status":         totpStatus,
+		"byok_enabled":        cfg.BYOKEnabled && domain.HasPermission(user.PolicyGroup.Permissions, domain.PermSelfBYOK),
+		"byok_system_enabled": cfg.BYOKEnabled,
 	})
 }
 

@@ -110,15 +110,15 @@ export function VirtualModelsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>{t('models.title')}</CardTitle>
+          <CardTitle>{t('models.listTitle')}</CardTitle>
         </CardHeader>
         <CardContent>
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>{t('common.name')}</TableHead>
-                <TableHead>Aliases</TableHead>
-                <TableHead>Targets</TableHead>
+                <TableHead>{t('models.aliasesCol')}</TableHead>
+                <TableHead>{t('models.targetsCol')}</TableHead>
                 <TableHead>{t('common.status')}</TableHead>
                 <TableHead>{t('common.actions')}</TableHead>
               </TableRow>
@@ -189,8 +189,8 @@ export function VirtualModelsPage() {
             <div>
               <Label>{t('models.unsupportedPolicy')}</Label>
               <Select value={policy} onChange={(e) => setPolicy(e.target.value as 'error' | 'strip')}>
-                <option value="error">error</option>
-                <option value="strip">strip</option>
+                <option value="error">{t('models.policyError')}</option>
+                <option value="strip">{t('models.policyStrip')}</option>
               </Select>
             </div>
             <div className="space-y-2">

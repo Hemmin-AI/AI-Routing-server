@@ -123,7 +123,7 @@ export function AdminOverviewPage() {
             <CardTitle>{data.provider_count}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
-            {data.upstream_model_count} upstream models
+            {t('providers.upstreamCount', { count: data.upstream_model_count })}
           </CardContent>
         </Card>
         <Card>
@@ -141,17 +141,26 @@ export function AdminOverviewPage() {
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground space-y-1">
             <div>
-              {data.summary.total_requests} req · {formatTokens(data.summary.total_tokens)} tok
+              {t('dashboard.usageCountSummary', {
+                reqs: data.summary.total_requests,
+                tokens: formatTokens(data.summary.total_tokens),
+              })}
             </div>
             {(data.shared_usage || data.byok_usage) && (
               <div className="text-[11px] flex flex-wrap gap-x-2 gap-y-0.5 pt-1 border-t">
                 <span>
-                  {t('byok.sharedLabel')}: {data.shared_usage?.total_requests ?? 0} req (
-                  {formatTokens(data.shared_usage?.total_tokens ?? 0)})
+                  {t('byok.sharedLabel')}:{' '}
+                  {t('dashboard.usageCountSummary', {
+                    reqs: data.shared_usage?.total_requests ?? 0,
+                    tokens: formatTokens(data.shared_usage?.total_tokens ?? 0),
+                  })}
                 </span>
                 <span>
-                  BYOK: {data.byok_usage?.total_requests ?? 0} req (
-                  {formatTokens(data.byok_usage?.total_tokens ?? 0)})
+                  BYOK:{' '}
+                  {t('dashboard.usageCountSummary', {
+                    reqs: data.byok_usage?.total_requests ?? 0,
+                    tokens: formatTokens(data.byok_usage?.total_tokens ?? 0),
+                  })}
                 </span>
               </div>
             )}

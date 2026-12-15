@@ -5,6 +5,7 @@ import { api, APIError, type PolicyGroup, type PolicyGroupTemplate, type Virtual
 import { formatCost, nanoUSDToUSD, usdToNanoUSD } from '@/lib/currency';
 import { useAuth } from '@/context/AuthContext';
 import { formatTokens } from '@/lib/utils';
+import { formatPermissionLabel, formatResetCycleLabel } from '@/lib/labels';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -281,7 +282,7 @@ export function PolicyGroupsPage() {
                 <TableHead>{t('common.name')}</TableHead>
                 <TableHead>{t('groups.quotaMode')}</TableHead>
                 <TableHead>{t('groups.resetCycle')}</TableHead>
-                <TableHead>Models</TableHead>
+                <TableHead>{t('groups.modelsCol')}</TableHead>
                 <TableHead>{t('groups.logScopeCol')}</TableHead>
                 <TableHead>{t('common.actions')}</TableHead>
               </TableRow>
@@ -302,9 +303,13 @@ export function PolicyGroupsPage() {
                         ? `${formatTokens(g.quota_limit)} tok`
                         : formatCost(g.quota_limit, display)}
                   </TableCell>
-                  <TableCell className="text-xs">{g.reset_cycle}</TableCell>
                   <TableCell className="text-xs">
-                    {g.allow_all_models ? t('common.all') : `${(g.allowed_model_ids || []).length} models`}
+                    {formatResetCycleLabel(t, g.reset_cycle, g.reset_day, g.reset_interval_days)}
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    {g.allow_all_models
+                      ? t('common.all')
+                      : t('groups.modelCount', { count: (g.allowed_model_ids || []).length })}
                   </TableCell>
                   <TableCell className="text-xs">
                     {g.permissions.includes('*') || g.permissions.includes('admin.logs.metadata') ? (
@@ -431,10 +436,10 @@ export function PolicyGroupsPage() {
                         setResetCycle(e.target.value as 'daily' | 'monthly_day' | 'signup_interval' | 'never')
                       }
                     >
-                      <option value="daily">daily</option>
-                      <option value="monthly_day">monthly_day</option>
-                      <option value="signup_interval">signup_interval</option>
-                      <option value="never">never</option>
+                      <option value="daily">{formatResetCycleLabel(t, 'daily')}</option>
+                      <option value="monthly_day">{formatResetCycleLabel(t, 'monthly_day')}</option>
+                      <option value="signup_interval">{formatResetCycleLabel(t, 'signup_interval')}</option>
+                      <option value="never">{formatResetCycleLabel(t, 'never')}</option>
                     </Select>
                   </div>
                   {resetCycle === 'monthly_day' && (
@@ -524,11 +529,19 @@ export function PolicyGroupsPage() {
                 {!editing?.is_admin_group && (
                   <div className="space-y-2 border rounded p-2.5">
                     <Label className="text-xs font-semibold">{t('groups.permissions')}</Label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {ALL_PERMISSIONS.map((p) => (
-                        <label key={p} className="flex items-center gap-1.5 text-xs cursor-pointer">
-                          <input type="checkbox" checked={permissions.includes(p)} onChange={() => togglePerm(p)} />
-                          <span className="font-mono text-[11px]">{p}</span>
+                        <label key={p} className="flex items-start gap-2 text-xs cursor-pointer">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            checked={permissions.includes(p)}
+                            onChange={() => togglePerm(p)}
+                          />
+                          <span className="leading-tight">
+                            <span className="block font-medium text-foreground">{formatPermissionLabel(t, p)}</span>
+                            <span className="block font-mono text-[10px] text-muted-foreground">{p}</span>
+                          </span>
                         </label>
                       ))}
                     </div>

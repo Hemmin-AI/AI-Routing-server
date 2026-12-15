@@ -5,6 +5,7 @@ import { AuthPage } from '@/pages/AuthPage';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { ApiKeysPage } from '@/pages/ApiKeysPage';
 import { UsageLogsPage } from '@/pages/UsageLogsPage';
+import { AccountSecurityPage } from '@/pages/AccountSecurityPage';
 import { AdminOverviewPage } from '@/pages/AdminOverviewPage';
 import { ProvidersPage } from '@/pages/ProvidersPage';
 import { VirtualModelsPage } from '@/pages/VirtualModelsPage';
@@ -33,6 +34,7 @@ function AppRoutes() {
         <Route path="/" element={<DashboardPage />} />
         <Route path="/keys" element={<ApiKeysPage />} />
         <Route path="/logs" element={<UsageLogsPage />} />
+        <Route path="/account" element={<AccountSecurityPage />} />
 
         {isAdmin && (
           <>

@@ -450,6 +450,7 @@ export interface ProfileResponse {
   legal_consent: LegalConsentStatus;
   totp_status?: TOTPStatus;
   byok_enabled?: boolean;
+  byok_system_enabled?: boolean;
 }
 
 export interface LoginResponse {

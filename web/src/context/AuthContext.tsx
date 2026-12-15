@@ -19,6 +19,7 @@ interface AuthContextValue {
   legalConsent?: LegalConsentStatus;
   totpStatus?: TOTPStatus;
   byokEnabled: boolean;
+  byokSystemEnabled: boolean;
   refreshProfile: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   hasPermission: (perm: string) => boolean;
@@ -52,6 +53,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [legalConsent, setLegalConsent] = useState<LegalConsentStatus | undefined>(undefined);
   const [totpStatus, setTotpStatus] = useState<TOTPStatus | undefined>(undefined);
   const [byokEnabled, setByokEnabled] = useState(false);
+  const [byokSystemEnabled, setByokSystemEnabled] = useState(false);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -72,6 +74,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setLegalConsent(p.legal_consent);
       setTotpStatus(p.totp_status);
       setByokEnabled(Boolean(p.byok_enabled));
+      setByokSystemEnabled(Boolean(p.byok_system_enabled));
     } catch {
       setUser(null);
       setCSRFToken('');
@@ -79,6 +82,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setLegalConsent(undefined);
       setTotpStatus(undefined);
       setByokEnabled(false);
+      setByokSystemEnabled(false);
     }
   }, []);
 
@@ -113,6 +117,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setCSRFToken('');
       setTotpStatus(undefined);
       setByokEnabled(false);
+      setByokSystemEnabled(false);
       await refreshStatus();
     }
   }, [refreshStatus]);
@@ -128,6 +133,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         legalConsent,
         totpStatus,
         byokEnabled,
+        byokSystemEnabled,
         refreshProfile,
         refreshStatus,
         hasPermission,

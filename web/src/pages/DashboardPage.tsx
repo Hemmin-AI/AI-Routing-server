@@ -1,18 +1,17 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ShieldCheck } from 'lucide-react';
 import { api, APIError, type AdminSummaryResponse, type PolicyGroup, type UsageTotals } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost, type DisplaySettings } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
+import { formatQuotaModeLabel, formatResetCycleLabel } from '@/lib/labels';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
-import { Switch } from '@/components/ui/switch';
-import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { QuickStartChecklist, type ChecklistStep } from '@/components/QuickStartChecklist';
-import { TotpModal } from '@/components/TotpModal';
 
 interface UsagePayload {
   policy_group: PolicyGroup;
@@ -30,7 +29,7 @@ interface UsagePayload {
 
 export function DashboardPage() {
   const { t } = useTranslation();
-  const { user, isAdmin, hasPermission, effectiveLogging, totpStatus, refreshProfile } = useAuth();
+  const { user, isAdmin, hasPermission, effectiveLogging, totpStatus } = useAuth();
   const canSetupAdmin =
     isAdmin &&
     hasPermission('admin.providers') &&
@@ -40,8 +39,6 @@ export function DashboardPage() {
   const [adminSummary, setAdminSummary] = useState<AdminSummaryResponse | null>(null);
   const [activeKeyCount, setActiveKeyCount] = useState(0);
   const [usageBlocked, setUsageBlocked] = useState(false);
-  const [savingPref, setSavingPref] = useState(false);
-  const [totpOpen, setTotpOpen] = useState(false);
 
   useEffect(() => {
     api
@@ -70,16 +67,6 @@ export function DashboardPage() {
         }
       });
   }, [effectiveLogging]);
-
-  const toggleDataSharing = async (checked: boolean) => {
-    setSavingPref(true);
-    try {
-      await api.updateMyPreferences({ data_sharing_enabled: checked, complete_onboarding: true });
-      await refreshProfile();
-    } finally {
-      setSavingPref(false);
-    }
-  };
 
   if (!data && !usageBlocked) {
     return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
@@ -174,7 +161,7 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <h1 className="text-2xl font-bold">{t('dashboard.title')}</h1>
         {g && <Badge variant="secondary">{g.name}</Badge>}
       </div>
@@ -184,8 +171,8 @@ export function DashboardPage() {
 
       {(adminSetupNeeded || (!isAdmin && activeKeyCount === 0)) && (
         <QuickStartChecklist
-          title={isAdmin ? t('checklist.adminTitle') : t('checklist.userTitle')}
-          description={isAdmin ? t('checklist.adminDesc') : t('checklist.userDesc')}
+          title={canSetupAdmin ? t('checklist.adminTitle') : t('checklist.userTitle')}
+          description={canSetupAdmin ? t('checklist.adminDesc') : t('checklist.userDesc')}
           steps={checklistSteps}
         />
       )}
@@ -199,12 +186,20 @@ export function DashboardPage() {
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground space-y-1">
               <div>
-                {t('groups.quotaMode')}: <span className="font-medium text-foreground">{g.quota_mode}</span>
+                {t('groups.quotaMode')}:{' '}
+                <span className="font-medium text-foreground">{formatQuotaModeLabel(t, g.quota_mode)}</span>
               </div>
               <div>
-                {t('groups.resetCycle')}: <span className="font-medium text-foreground">{g.reset_cycle}</span>
+                {t('groups.resetCycle')}:{' '}
+                <span className="font-medium text-foreground">
+                  {formatResetCycleLabel(t, g.reset_cycle, g.reset_day, g.reset_interval_days)}
+                </span>
               </div>
-              {data.period_end && <div>Reset: {formatDateTime(data.period_end)}</div>}
+              {data.period_end && (
+                <div>
+                  {t('dashboard.nextReset')}: {formatDateTime(data.period_end)}
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -247,85 +242,31 @@ export function DashboardPage() {
         </div>
       )}
 
-      {totpStatus?.system_enabled && (
+      {/* Compact Account & Security Summary linking to /account */}
+      {(effectiveLogging || totpStatus?.system_enabled) && (
         <Card>
-          <CardHeader>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle className="flex items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 text-primary" />
-                  {t('totp.title')}
-                </CardTitle>
-                <CardDescription>{t('totp.desc')}</CardDescription>
-              </div>
-              <div className="flex items-center gap-2">
+          <CardContent className="py-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
+              <span className="font-medium">{t('nav.accountSecurity')}</span>
+              {totpStatus?.system_enabled && (
                 <Badge variant={totpStatus.user_enabled ? 'success' : 'secondary'}>
-                  {totpStatus.user_enabled ? t('common.enabled') : t('common.disabled')}
+                  2FA: {totpStatus.user_enabled ? t('common.enabled') : t('account.totpNotRegistered')}
                 </Badge>
-                <Button variant="outline" size="sm" onClick={() => setTotpOpen(true)}>
-                  {totpStatus.user_enabled ? t('totp.manage') : t('totp.setupButton')}
-                </Button>
-              </div>
+              )}
+              {effectiveLogging && (
+                <Badge variant={effectiveLogging.should_log ? 'warning' : 'secondary'}>
+                  {effectiveLogging.should_log
+                    ? effectiveLogging.reason === 'forced'
+                      ? t('dashboard.loggingActiveForced')
+                      : t('dashboard.loggingActiveOptIn')
+                    : t('dashboard.loggingInactive')}
+                </Badge>
+              )}
             </div>
-          </CardHeader>
-        </Card>
-      )}
-
-      {effectiveLogging && (
-        <Card>
-          <CardHeader>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle>{t('dashboard.loggingStatusTitle')}</CardTitle>
-                <CardDescription>{t('dashboard.loggingStatusDesc')}</CardDescription>
-              </div>
-              <Badge variant={effectiveLogging.should_log ? 'warning' : 'secondary'}>
-                {effectiveLogging.should_log
-                  ? effectiveLogging.reason === 'forced'
-                    ? t('dashboard.loggingActiveForced')
-                    : t('dashboard.loggingActiveOptIn')
-                  : t('dashboard.loggingInactive')}
-              </Badge>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-              <span>
-                {t('legal.summaryRetention')}:{' '}
-                <strong className="text-foreground">
-                  {effectiveLogging.retention_days > 0
-                    ? t('logging.daysCount', { days: effectiveLogging.retention_days })
-                    : t('common.unlimited')}
-                </strong>
-              </span>
-              <span>·</span>
-              <span>
-                {t('legal.summaryMasking')}:{' '}
-                <strong className="text-foreground">
-                  {effectiveLogging.masking_enabled ? t('common.enabled') : t('common.disabled')}
-                </strong>
-              </span>
-            </div>
-
-            {!effectiveLogging.force_logging && effectiveLogging.user_choice_allowed ? (
-              <div className="flex items-center justify-between gap-4 rounded-md border p-3 bg-muted/30">
-                <div>
-                  <Label className="text-sm font-medium">{t('onboarding.toggleLabel')}</Label>
-                  <div className="text-xs text-muted-foreground">{t('onboarding.toggleDesc')}</div>
-                </div>
-                <Switch
-                  checked={effectiveLogging.data_sharing_enabled}
-                  disabled={savingPref}
-                  onCheckedChange={toggleDataSharing}
-                />
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                {effectiveLogging.force_logging
-                  ? t('dashboard.loggingControlledForced')
-                  : t('dashboard.loggingControlledDisabled')}
-              </p>
-            )}
+            <Button asChild variant="outline" size="sm">
+              <Link to="/account">{t('dashboard.manageAccountSecurity')}</Link>
+            </Button>
           </CardContent>
         </Card>
       )}
@@ -373,8 +314,6 @@ export function DashboardPage() {
           </CardContent>
         </Card>
       </div>
-
-      <TotpModal open={totpOpen} onOpenChange={setTotpOpen} />
     </div>
   );
 }

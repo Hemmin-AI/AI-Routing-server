@@ -11,6 +11,7 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { formatCost } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
+import { formatAdapterLabel, formatLogStatusLabel } from '@/lib/labels';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
@@ -156,19 +157,20 @@ export function UsageLogsPage() {
                 value={modelFilter}
                 onChange={(e) => setModelFilter(e.target.value)}
               />
-              <Select className="w-40" value={protocolFilter} onChange={(e) => setProtocolFilter(e.target.value)}>
+              <Select className="w-44" value={protocolFilter} onChange={(e) => setProtocolFilter(e.target.value)}>
                 <option value="">{t('common.all')} ({t('logs.protocol')})</option>
-                <option value="openai_chat">openai_chat</option>
-                <option value="openai_responses">openai_responses</option>
-                <option value="anthropic_messages">anthropic_messages</option>
-                <option value="gemini_native">gemini_native</option>
-                <option value="openai_embeddings">openai_embeddings</option>
+                <option value="openai_chat">{formatAdapterLabel(t, 'openai_chat')}</option>
+                <option value="openai_responses">{formatAdapterLabel(t, 'openai_responses')}</option>
+                <option value="anthropic_messages">{formatAdapterLabel(t, 'anthropic_messages')}</option>
+                <option value="gemini_native">{formatAdapterLabel(t, 'gemini_native')}</option>
+                <option value="openai_embeddings">{formatAdapterLabel(t, 'openai_embeddings')}</option>
+                <option value="gemini_embeddings">{formatAdapterLabel(t, 'gemini_embeddings')}</option>
               </Select>
               <Select className="w-32" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
                 <option value="">{t('common.all')}</option>
-                <option value="success">success</option>
-                <option value="error">error</option>
-                <option value="aborted">aborted</option>
+                <option value="success">{formatLogStatusLabel(t, 'success')}</option>
+                <option value="error">{formatLogStatusLabel(t, 'error')}</option>
+                <option value="aborted">{formatLogStatusLabel(t, 'aborted')}</option>
               </Select>
               <Select className="w-32" value={byokFilter} onChange={(e) => setByokFilter(e.target.value)}>
                 <option value="">{t('common.all')} (BYOK)</option>
@@ -217,7 +219,7 @@ export function UsageLogsPage() {
                         </Badge>
                       )}
                     </TableCell>
-                    <TableCell className="text-xs">{l.ingress_protocol}</TableCell>
+                    <TableCell className="text-xs">{formatAdapterLabel(t, l.ingress_protocol)}</TableCell>
                     <TableCell className="text-xs">
                       {formatTokens(l.total_tokens)}{' '}
                       <span className="text-muted-foreground">
@@ -236,7 +238,7 @@ export function UsageLogsPage() {
                     <TableCell className="text-xs">{l.latency_ms}ms</TableCell>
                     <TableCell>
                       <Badge variant={l.status === 'success' ? 'success' : 'destructive'}>
-                        {l.status} ({l.http_status})
+                        {formatLogStatusLabel(t, l.status)} ({l.http_status})
                       </Badge>
                     </TableCell>
                     <TableCell className="flex items-center gap-1.5">

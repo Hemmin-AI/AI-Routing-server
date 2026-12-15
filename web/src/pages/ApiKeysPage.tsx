@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, APIError, type APIKey, type UserProviderKey } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost, usdToNanoUSD } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
+import { formatAdapterLabel, formatAuthTypeLabel } from '@/lib/labels';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -36,7 +38,10 @@ const BYOK_DEFAULT_URLS: Record<string, string> = {
 
 export function ApiKeysPage() {
   const { t } = useTranslation();
-  const { display, byokEnabled } = useAuth();
+  const { display, byokEnabled, byokSystemEnabled, hasPermission } = useAuth();
+  const hasBYOKPerm = hasPermission('self.byok');
+  const canManageSettings = hasPermission('admin.settings');
+  const canManageGroups = hasPermission('admin.groups');
   const [tab, setTab] = useState<'router' | 'byok'>('router');
   const [keys, setKeys] = useState<APIKey[]>([]);
   const [byokKeys, setByokKeys] = useState<UserProviderKey[]>([]);
@@ -224,7 +229,7 @@ export function ApiKeysPage() {
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
             <div>
               <CardTitle>{t('keys.routerKeysTab')}</CardTitle>
-              <CardDescription>{keys.length} keys</CardDescription>
+              <CardDescription>{t('keys.keyCount', { count: keys.length })}</CardDescription>
             </div>
             <Button onClick={() => setCreateOpen(true)}>
               <Plus className="h-4 w-4" />
@@ -300,7 +305,29 @@ export function ApiKeysPage() {
           </CardContent>
         </Card>
       ) : !byokEnabled ? (
-        <Alert variant="warning">{t('byok.disabledNotice')}</Alert>
+        <Alert variant="warning">
+          <div className="space-y-2.5">
+            <div>
+              {!byokSystemEnabled
+                ? t('byok.systemDisabledNotice')
+                : !hasBYOKPerm
+                  ? t('byok.noGroupPermissionNotice')
+                  : t('byok.disabledNotice')}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {!byokSystemEnabled && canManageSettings && (
+                <Button asChild variant="outline" size="sm">
+                  <Link to="/admin/settings">{t('byok.goToSystemSettings')}</Link>
+                </Button>
+              )}
+              {!hasBYOKPerm && canManageGroups && (
+                <Button asChild variant="outline" size="sm">
+                  <Link to="/admin/groups">{t('byok.goToPolicyGroups')}</Link>
+                </Button>
+              )}
+            </div>
+          </div>
+        </Alert>
       ) : (
         <Card>
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
@@ -335,7 +362,7 @@ export function ApiKeysPage() {
                     <TableRow key={bk.id}>
                       <TableCell className="font-medium">{bk.name}</TableCell>
                       <TableCell>
-                        <Badge variant="outline">{bk.adapter_type}</Badge>
+                        <Badge variant="outline">{formatAdapterLabel(t, bk.adapter_type)}</Badge>
                       </TableCell>
                       <TableCell className="text-xs">
                         <div className="flex flex-wrap gap-1">
@@ -469,7 +496,7 @@ export function ApiKeysPage() {
                 >
                   {BYOK_ADAPTERS.map((a) => (
                     <option key={a} value={a}>
-                      {a}
+                      {formatAdapterLabel(t, a)}
                     </option>
                   ))}
                 </Select>
@@ -480,8 +507,8 @@ export function ApiKeysPage() {
                   value={bAuthType}
                   onChange={(e) => setBAuthType(e.target.value as 'api_key' | 'custom_header')}
                 >
-                  <option value="api_key">api_key</option>
-                  <option value="custom_header">custom_header</option>
+                  <option value="api_key">{formatAuthTypeLabel(t, 'api_key')}</option>
+                  <option value="custom_header">{formatAuthTypeLabel(t, 'custom_header')}</option>
                 </Select>
               </div>
             </div>

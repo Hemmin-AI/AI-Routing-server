@@ -50,6 +50,9 @@ export function AdminLogsPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [byokFilter, setByokFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
+  const [keyQuery, setKeyQuery] = useState('');
+  const [minCostUSD, setMinCostUSD] = useState('');
+  const [maxCostUSD, setMaxCostUSD] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [includeSoftDeleted, setIncludeSoftDeleted] = useState(true);
@@ -128,6 +131,9 @@ export function AdminLogsPage() {
         if (statusFilter) params.set('status', statusFilter);
         if (byokFilter) params.set('is_byok', byokFilter);
         if (modelFilter.trim()) params.set('model', modelFilter.trim());
+        if (keyQuery.trim()) params.set('key_query', keyQuery.trim());
+        if (minCostUSD.trim()) params.set('min_cost_usd', minCostUSD.trim());
+        if (maxCostUSD.trim()) params.set('max_cost_usd', maxCostUSD.trim());
         if (fromDate) params.set('from', `${fromDate}T00:00:00Z`);
         if (toDate) params.set('to', `${toDate}T23:59:59Z`);
         if (!includeSoftDeleted) params.set('include_soft_deleted', 'false');
@@ -154,6 +160,9 @@ export function AdminLogsPage() {
     statusFilter,
     byokFilter,
     modelFilter,
+    keyQuery,
+    minCostUSD,
+    maxCostUSD,
     fromDate,
     toDate,
     includeSoftDeleted,
@@ -261,6 +270,9 @@ export function AdminLogsPage() {
     setStatusFilter('');
     setByokFilter('');
     setModelFilter('');
+    setKeyQuery('');
+    setMinCostUSD('');
+    setMaxCostUSD('');
     setFromDate('');
     setToDate('');
     setIncludeSoftDeleted(true);
@@ -406,6 +418,30 @@ export function AdminLogsPage() {
                 onChange={(e) => setModelFilter(e.target.value)}
               />
 
+              <Input
+                placeholder={t('logs.filterKeyQuery')}
+                value={keyQuery}
+                onChange={(e) => setKeyQuery(e.target.value)}
+              />
+
+              <Input
+                type="number"
+                step="0.0001"
+                min="0"
+                placeholder={t('logs.filterMinCost')}
+                value={minCostUSD}
+                onChange={(e) => setMinCostUSD(e.target.value)}
+              />
+
+              <Input
+                type="number"
+                step="0.0001"
+                min="0"
+                placeholder={t('logs.filterMaxCost')}
+                value={maxCostUSD}
+                onChange={(e) => setMaxCostUSD(e.target.value)}
+              />
+
               <div className="flex items-center gap-1.5">
                 <Label className="text-xs whitespace-nowrap">{t('logs.filterFrom')}</Label>
                 <Input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
@@ -416,7 +452,7 @@ export function AdminLogsPage() {
                 <Input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
               </div>
 
-              <div className="sm:col-span-2 flex items-center gap-2 border rounded-md px-3 py-1.5">
+              <div className="sm:col-span-2 lg:col-span-3 flex items-center gap-2 border rounded-md px-3 py-1.5">
                 <Switch checked={includeSoftDeleted} onCheckedChange={setIncludeSoftDeleted} />
                 <span className="text-xs text-muted-foreground">{t('logs.includeSoftDeleted')}</span>
               </div>

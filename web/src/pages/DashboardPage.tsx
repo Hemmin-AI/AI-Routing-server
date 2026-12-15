@@ -30,7 +30,12 @@ interface UsagePayload {
 
 export function DashboardPage() {
   const { t } = useTranslation();
-  const { user, isAdmin, effectiveLogging, totpStatus, refreshProfile } = useAuth();
+  const { user, isAdmin, hasPermission, effectiveLogging, totpStatus, refreshProfile } = useAuth();
+  const canSetupAdmin =
+    isAdmin &&
+    hasPermission('admin.providers') &&
+    hasPermission('admin.models') &&
+    hasPermission('admin.groups');
   const [data, setData] = useState<UsagePayload | null>(null);
   const [adminSummary, setAdminSummary] = useState<AdminSummaryResponse | null>(null);
   const [activeKeyCount, setActiveKeyCount] = useState(0);
@@ -43,10 +48,10 @@ export function DashboardPage() {
       .myKeys()
       .then((res) => setActiveKeyCount(res.keys.filter((k) => k.status === 'active').length))
       .catch(() => {});
-    if (isAdmin) {
+    if (canSetupAdmin) {
       api.adminSummary().then(setAdminSummary).catch(() => {});
     }
-  }, [isAdmin]);
+  }, [canSetupAdmin]);
 
   useEffect(() => {
     if (effectiveLogging && !effectiveLogging.self_usage_allowed) {
@@ -92,7 +97,7 @@ export function DashboardPage() {
   const baseUrl = window.location.origin;
 
   const adminSetupNeeded =
-    isAdmin &&
+    canSetupAdmin &&
     adminSummary &&
     (adminSummary.provider_count === 0 ||
       adminSummary.upstream_model_count === 0 ||
@@ -100,7 +105,7 @@ export function DashboardPage() {
       activeKeyCount === 0);
 
   const checklistSteps: ChecklistStep[] =
-    isAdmin && adminSummary
+    canSetupAdmin && adminSummary
       ? [
           {
             id: 'providers',

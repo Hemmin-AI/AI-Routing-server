@@ -23,6 +23,7 @@ func NewLogRepo(pool *pgxpool.Pool) *LogRepo {
 type LogFilter struct {
 	UserID             *uuid.UUID
 	APIKeyID           *uuid.UUID
+	KeyQuery           string
 	PolicyGroupID      *uuid.UUID
 	ProviderInstanceID *uuid.UUID
 	IngressProtocol    string
@@ -265,6 +266,7 @@ func (r *LogRepo) ListAdminLogs(ctx context.Context, f LogFilter) ([]domain.Requ
 		SELECT COUNT(*)
 		FROM request_logs l
 		LEFT JOIN users u ON u.id = l.user_id
+		LEFT JOIN api_keys k ON k.id = l.api_key_id
 	` + whereSQL
 	if err := r.pool.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -606,6 +608,43 @@ func (r *LogRepo) GetUsageSummarySplit(ctx context.Context, userID *uuid.UUID) (
 	return
 }
 
+func (r *LogRepo) GetUsageSummaryScoped(ctx context.Context, scope domain.AdminLogScope) (UsageSummary, error) {
+	if !scope.AllowAll && len(scope.AllowedGroupIDs) == 0 {
+		return UsageSummary{}, nil
+	}
+	whereSQL, args := buildLogWhere(LogFilter{Scope: &scope})
+	var s UsageSummary
+	err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(l.total_tokens), 0), COALESCE(SUM(l.cost_nano_usd), 0)
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+	`+whereSQL, args...).Scan(&s.TotalRequests, &s.TotalTokens, &s.TotalNanoUSD)
+	return s, err
+}
+
+func (r *LogRepo) GetUsageSummarySplitScoped(ctx context.Context, scope domain.AdminLogScope) (shared UsageSummary, byok UsageSummary, err error) {
+	if !scope.AllowAll && len(scope.AllowedGroupIDs) == 0 {
+		return UsageSummary{}, UsageSummary{}, nil
+	}
+	fFalse := false
+	fTrue := true
+	wShared, aShared := buildLogWhere(LogFilter{Scope: &scope, IsBYOK: &fFalse})
+	if err = r.pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(l.total_tokens), 0), COALESCE(SUM(l.cost_nano_usd), 0)
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+	`+wShared, aShared...).Scan(&shared.TotalRequests, &shared.TotalTokens, &shared.TotalNanoUSD); err != nil {
+		return
+	}
+	wBYOK, aBYOK := buildLogWhere(LogFilter{Scope: &scope, IsBYOK: &fTrue})
+	err = r.pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(l.total_tokens), 0), COALESCE(SUM(l.cost_nano_usd), 0)
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+	`+wBYOK, aBYOK...).Scan(&byok.TotalRequests, &byok.TotalTokens, &byok.TotalNanoUSD)
+	return
+}
+
 func (r *LogRepo) InsertAuditLog(ctx context.Context, actorID *uuid.UUID, action, targetType, targetID string, details map[string]any) error {
 	if details == nil {
 		details = map[string]any{}
@@ -674,6 +713,12 @@ func buildLogWhereWithSoftDelete(f LogFilter, excludeSoftDeleted bool) (string, 
 	}
 	if f.APIKeyID != nil {
 		add("l.api_key_id = $%d", *f.APIKeyID)
+	}
+	if strings.TrimSpace(f.KeyQuery) != "" {
+		kq := "%" + strings.TrimSpace(f.KeyQuery) + "%"
+		args = append(args, kq)
+		idx := len(args)
+		clauses = append(clauses, fmt.Sprintf("(k.name ILIKE $%d OR k.key_prefix ILIKE $%d)", idx, idx))
 	}
 	if f.PolicyGroupID != nil {
 		add("u.policy_group_id = $%d", *f.PolicyGroupID)

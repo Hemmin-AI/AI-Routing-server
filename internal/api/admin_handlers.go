@@ -1376,14 +1376,47 @@ func bodyScopeForActor(actor domain.User) domain.AdminLogScope {
 }
 
 func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
-	summary, err := h.logs.GetUsageSummary(r.Context(), nil, nil, nil)
-	if err != nil {
-		mapDomainError(w, err)
-		return
+	actor, _ := UserFromContext(r.Context())
+	var perms []string
+	if actor.PolicyGroup != nil {
+		perms = actor.PolicyGroup.Permissions
 	}
-	sharedUsage, byokUsage, _ := h.logs.GetUsageSummarySplit(r.Context(), nil)
+	hasGlobalUsage := domain.HasPermission(perms, domain.PermAdminBilling) || domain.HasPermission(perms, domain.PermAdminLogsMetadata)
+	hasScopedUsage := domain.HasPermission(perms, domain.PermAdminLogsScopedMetadata)
+	hasUsersPerm := domain.HasPermission(perms, domain.PermAdminUsers)
+
+	var (
+		summary     repository.UsageSummary
+		sharedUsage repository.UsageSummary
+		byokUsage   repository.UsageSummary
+		userCount   int
+		err         error
+	)
+	if hasGlobalUsage {
+		summary, err = h.logs.GetUsageSummary(r.Context(), nil, nil, nil)
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		sharedUsage, byokUsage, _ = h.logs.GetUsageSummarySplit(r.Context(), nil)
+		users, _ := h.users.List(r.Context())
+		userCount = len(users)
+	} else if hasScopedUsage {
+		scope := metadataScopeForActor(actor)
+		summary, err = h.logs.GetUsageSummaryScoped(r.Context(), scope)
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		sharedUsage, byokUsage, _ = h.logs.GetUsageSummarySplitScoped(r.Context(), scope)
+		scopedUsers, _ := h.users.ListScopedForLogs(r.Context(), scope)
+		userCount = len(scopedUsers)
+	} else if hasUsersPerm {
+		users, _ := h.users.List(r.Context())
+		userCount = len(users)
+	}
+
 	cfg, _ := h.settings.GetTyped(r.Context())
-	users, _ := h.users.List(r.Context())
 	providers, _ := h.providers.ListProviders(r.Context())
 	upstreams, _ := h.providers.ListUpstreamModels(r.Context())
 	vms, _ := h.providers.ListVirtualModels(r.Context())
@@ -1398,7 +1431,7 @@ func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 		"summary":                        summary,
 		"shared_usage":                   sharedUsage,
 		"byok_usage":                     byokUsage,
-		"user_count":                     len(users),
+		"user_count":                     userCount,
 		"provider_count":                 len(providers),
 		"upstream_model_count":           len(upstreams),
 		"virtual_model_count":            len(vms),
@@ -1470,6 +1503,7 @@ func (h *AdminHandlers) Logs(w http.ResponseWriter, r *http.Request) {
 	scope := metadataScopeForActor(actor)
 	q := r.URL.Query()
 	filter := repository.LogFilter{
+		KeyQuery:        strings.TrimSpace(q.Get("key_query")),
 		Model:           q.Get("model"),
 		Status:          q.Get("status"),
 		IngressProtocol: q.Get("ingress_protocol"),

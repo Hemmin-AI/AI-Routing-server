@@ -544,6 +544,39 @@ func TestPhase3EndToEndAllPillars(t *testing.T) {
 	logBID := bLogsResp.Logs[0].ID
 
 	// Verify Scoped Group Auditor:
+	// - Sees ONLY Group A in /admin/usage/summary (never org-wide totals or Group B!)
+	code, body = auditorCli.do(t, "GET", "/admin/usage/summary", nil, false)
+	var audSummary struct {
+		Summary   repository.UsageSummary `json:"summary"`
+		UserCount int                     `json:"user_count"`
+	}
+	_ = json.Unmarshal(body, &audSummary)
+	if code != http.StatusOK || audSummary.UserCount != 1 || audSummary.Summary.TotalRequests != 2 {
+		t.Fatalf("scoped auditor /admin/usage/summary must be strictly scoped to GroupA (1 user, 2 reqs), got %d %+v (%s)", code, audSummary, body)
+	}
+	// - OpsAdmin without admin.logs.* can still open /admin/usage/summary (200 OK, zeroed log totals)
+	code, body = opsCli.do(t, "GET", "/admin/usage/summary", nil, false)
+	if code != http.StatusOK || !strings.Contains(string(body), `"total_requests":0`) {
+		t.Fatalf("ops-admin without admin.logs.* expected 200 OK with zeroed log summary, got %d %s", code, body)
+	}
+	// - Creating a never-reset group without reset_day/reset_interval_days defaults cleanly (201)
+	code, body = adminCli.do(t, "POST", "/admin/policy-groups", map[string]any{
+		"slug": "never-defaults", "name": "Never Defaults", "allow_all_models": true,
+		"quota_mode": "unlimited", "reset_cycle": "never",
+		"permissions": []string{"self.keys", "self.usage"},
+	}, true)
+	if code != http.StatusCreated {
+		t.Fatalf("expected 201 when omitting reset_day/reset_interval_days for reset_cycle=never, got %d %s", code, body)
+	}
+	// - Direct API key search without selecting user_id (docs/log-access.md)
+	code, body = adminCli.do(t, "GET", "/admin/logs?key_query=Key+A", nil, false)
+	var directKeyLogs struct {
+		Total int `json:"total"`
+	}
+	_ = json.Unmarshal(body, &directKeyLogs)
+	if code != http.StatusOK || directKeyLogs.Total != 2 {
+		t.Fatalf("direct key_query search expected total=2 for Key A, got %d %s", code, body)
+	}
 	// - Sees ONLY Group A in /admin/logs/accounts
 	code, body = auditorCli.do(t, "GET", "/admin/logs/accounts", nil, false)
 	if code != http.StatusOK || strings.Contains(string(body), "userb@p3.local") || !strings.Contains(string(body), "usera@p3.local") {

@@ -1,25 +1,45 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { api, type AdminSummaryResponse } from '@/lib/api';
+import { api, APIError, type AdminSummaryResponse } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
 import { formatCost } from '@/lib/currency';
 import { formatTokens } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Alert } from '@/components/ui/alert';
 import { QuickStartChecklist, type ChecklistStep } from '@/components/QuickStartChecklist';
 
 export function AdminOverviewPage() {
   const { t } = useTranslation();
+  const { hasPermission } = useAuth();
   const [data, setData] = useState<AdminSummaryResponse | null>(null);
+  const [error, setError] = useState('');
   const [myKeyCount, setMyKeyCount] = useState(0);
 
+  const canSetupAdmin =
+    hasPermission('admin.providers') && hasPermission('admin.models') && hasPermission('admin.groups');
+  const canViewLogs = hasPermission('admin.logs.metadata') || hasPermission('admin.logs.scoped.metadata');
+
   useEffect(() => {
-    api.adminSummary().then(setData).catch(() => {});
+    api
+      .adminSummary()
+      .then(setData)
+      .catch((err) => setError(err instanceof APIError ? err.message : 'Failed to load summary'));
     api
       .myKeys()
       .then((res) => setMyKeyCount(res.keys.filter((k) => k.status === 'active').length))
       .catch(() => {});
   }, []);
+
+  if (error) {
+    return (
+      <div className="space-y-4">
+        <h1 className="text-2xl font-bold">{t('nav.adminOverview')}</h1>
+        <Alert variant="destructive">{error}</Alert>
+      </div>
+    );
+  }
 
   if (!data) {
     return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
@@ -66,15 +86,29 @@ export function AdminOverviewPage() {
     },
   ];
 
+  const quickLinks = [
+    { to: '/admin/providers', label: t('nav.providers'), show: hasPermission('admin.providers') || hasPermission('admin.models') },
+    { to: '/admin/models', label: t('nav.virtualModels'), show: hasPermission('admin.models') },
+    { to: '/admin/groups', label: t('nav.policyGroups'), show: hasPermission('admin.groups') },
+    { to: '/admin/users', label: t('nav.users'), show: hasPermission('admin.users') || hasPermission('admin.billing') },
+    { to: '/admin/logs', label: t('nav.adminLogs'), show: canViewLogs },
+    { to: '/admin/auth', label: t('nav.authSecurity'), show: hasPermission('admin.settings') },
+    { to: '/admin/logging', label: t('nav.loggingPolicy'), show: hasPermission('admin.settings') },
+    { to: '/admin/legal', label: t('nav.legalDocs'), show: hasPermission('admin.settings') },
+    { to: '/admin/settings', label: t('nav.settings'), show: hasPermission('admin.settings') },
+  ].filter((x) => x.show);
+
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-bold">{t('nav.adminOverview')}</h1>
 
-      <QuickStartChecklist
-        title={t('checklist.adminTitle')}
-        description={t('checklist.adminDesc')}
-        steps={adminSteps}
-      />
+      {canSetupAdmin && (
+        <QuickStartChecklist
+          title={t('checklist.adminTitle')}
+          description={t('checklist.adminDesc')}
+          steps={adminSteps}
+        />
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
@@ -125,35 +159,21 @@ export function AdminOverviewPage() {
         </Card>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('checklist.quickLinksTitle')}</CardTitle>
-          <CardDescription>{t('settings.subtitle')}</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-wrap gap-2">
-          <Button asChild variant="outline">
-            <Link to="/admin/providers">{t('nav.providers')}</Link>
-          </Button>
-          <Button asChild variant="outline">
-            <Link to="/admin/models">{t('nav.virtualModels')}</Link>
-          </Button>
-          <Button asChild variant="outline">
-            <Link to="/admin/groups">{t('nav.policyGroups')}</Link>
-          </Button>
-          <Button asChild variant="outline">
-            <Link to="/admin/auth">{t('nav.authSecurity')}</Link>
-          </Button>
-          <Button asChild variant="outline">
-            <Link to="/admin/logging">{t('nav.loggingPolicy')}</Link>
-          </Button>
-          <Button asChild variant="outline">
-            <Link to="/admin/legal">{t('nav.legalDocs')}</Link>
-          </Button>
-          <Button asChild variant="outline">
-            <Link to="/admin/settings">{t('nav.settings')}</Link>
-          </Button>
-        </CardContent>
-      </Card>
+      {quickLinks.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('checklist.quickLinksTitle')}</CardTitle>
+            <CardDescription>{t('settings.subtitle')}</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            {quickLinks.map((ql) => (
+              <Button key={ql.to} asChild variant="outline">
+                <Link to={ql.to}>{ql.label}</Link>
+              </Button>
+            ))}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }

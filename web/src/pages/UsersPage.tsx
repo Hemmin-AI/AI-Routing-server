@@ -26,7 +26,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 
 export function UsersPage() {
   const { t } = useTranslation();
-  const { display } = useAuth();
+  const { display, hasPermission } = useAuth();
+  const canManageUsers = hasPermission('admin.users');
+  const canManageBilling = hasPermission('admin.billing');
   const [tab, setTab] = useState<'users' | 'invites'>('users');
   const [users, setUsers] = useState<User[]>([]);
   const [groups, setGroups] = useState<PolicyGroup[]>([]);
@@ -194,10 +196,12 @@ export function UsersPage() {
             <Users className="h-4 w-4" />
             {t('users.accountsTab')}
           </Button>
-          <Button variant={tab === 'invites' ? 'default' : 'outline'} size="sm" onClick={() => setTab('invites')}>
-            <Ticket className="h-4 w-4" />
-            {t('invites.tabTitle')} ({invites.length})
-          </Button>
+          {canManageUsers && (
+            <Button variant={tab === 'invites' ? 'default' : 'outline'} size="sm" onClick={() => setTab('invites')}>
+              <Ticket className="h-4 w-4" />
+              {t('invites.tabTitle')} ({invites.length})
+            </Button>
+          )}
         </div>
       </div>
 
@@ -231,6 +235,7 @@ export function UsersPage() {
                     <TableCell>
                       <Select
                         className="w-44"
+                        disabled={!canManageUsers}
                         value={u.policy_group_id}
                         onChange={(e) => changeGroup(u, e.target.value)}
                       >
@@ -256,21 +261,25 @@ export function UsersPage() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <Button variant="ghost" size="sm" onClick={() => toggleActive(u)}>
+                      <Button variant="ghost" size="sm" disabled={!canManageUsers} onClick={() => toggleActive(u)}>
                         <Badge variant={u.is_active ? 'success' : 'destructive'}>
                           {u.is_active ? t('common.active') : t('common.disabled')}
                         </Badge>
                       </Button>
                     </TableCell>
                     <TableCell className="flex flex-wrap gap-1.5">
-                      <Button variant="outline" size="sm" onClick={() => openTopup(u)}>
-                        <Coins className="h-3.5 w-3.5" />
-                        {t('users.topup')}
-                      </Button>
-                      <Button variant="outline" size="sm" onClick={() => openKeys(u)} title={t('users.keys')}>
-                        <KeyRound className="h-3.5 w-3.5" />
-                      </Button>
-                      {u.totp_enabled && (
+                      {canManageBilling && (
+                        <Button variant="outline" size="sm" onClick={() => openTopup(u)}>
+                          <Coins className="h-3.5 w-3.5" />
+                          {t('users.topup')}
+                        </Button>
+                      )}
+                      {canManageUsers && (
+                        <Button variant="outline" size="sm" onClick={() => openKeys(u)} title={t('users.keys')}>
+                          <KeyRound className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                      {canManageUsers && u.totp_enabled && (
                         <Button
                           variant="outline"
                           size="sm"

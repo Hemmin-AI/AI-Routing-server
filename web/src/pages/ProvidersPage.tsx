@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, APIError, type ProviderInstance, type UpstreamModel } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
 import { formatMTokToUSDInput, parseUSDInputToMTokNano } from '@/lib/currency';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -44,6 +45,9 @@ interface KeyPoolDraft {
 
 export function ProvidersPage() {
   const { t } = useTranslation();
+  const { hasPermission } = useAuth();
+  const canManageProviders = hasPermission('admin.providers');
+  const canManageModels = hasPermission('admin.models');
   const [providers, setProviders] = useState<ProviderInstance[]>([]);
   const [upstreams, setUpstreams] = useState<UpstreamModel[]>([]);
   const [error, setError] = useState('');
@@ -258,14 +262,18 @@ export function ProvidersPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold">{t('providers.title')}</h1>
         <div className="flex gap-2">
-          <Button variant="outline" onClick={() => openNewUM('')} disabled={providers.length === 0}>
-            <Plus className="h-4 w-4" />
-            {t('providers.addUpstream')}
-          </Button>
-          <Button onClick={openNewProvider}>
-            <Plus className="h-4 w-4" />
-            {t('providers.addProvider')}
-          </Button>
+          {canManageModels && (
+            <Button variant="outline" onClick={() => openNewUM('')} disabled={providers.length === 0}>
+              <Plus className="h-4 w-4" />
+              {t('providers.addUpstream')}
+            </Button>
+          )}
+          {canManageProviders && (
+            <Button onClick={openNewProvider}>
+              <Plus className="h-4 w-4" />
+              {t('providers.addProvider')}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -317,19 +325,23 @@ export function ProvidersPage() {
                     </Badge>
                   </TableCell>
                   <TableCell className="flex gap-1.5">
-                    <Button variant="outline" size="sm" onClick={() => openEditProvider(p)}>
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      onClick={async () => {
-                        await api.deleteProvider(p.id);
-                        await load();
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                    {canManageProviders && (
+                      <>
+                        <Button variant="outline" size="sm" onClick={() => openEditProvider(p)}>
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={async () => {
+                            await api.deleteProvider(p.id);
+                            await load();
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}
@@ -369,19 +381,23 @@ export function ProvidersPage() {
                     </Badge>
                   </TableCell>
                   <TableCell className="flex gap-1.5">
-                    <Button variant="outline" size="sm" onClick={() => openEditUM(u)}>
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      onClick={async () => {
-                        await api.deleteUpstreamModel(u.id);
-                        await load();
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                    {canManageModels && (
+                      <>
+                        <Button variant="outline" size="sm" onClick={() => openEditUM(u)}>
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={async () => {
+                            await api.deleteUpstreamModel(u.id);
+                            await load();
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}

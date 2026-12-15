@@ -214,28 +214,28 @@ func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Put("/legal-documents/{id}", d.Admin.UpdateLegalDocument)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Delete("/legal-documents/{id}", d.Admin.DeleteLegalDocument)
 
-		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Get("/providers", d.Admin.ListProviders)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminProviders, domain.PermAdminModels)).Get("/providers", d.Admin.ListProviders)
 		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Post("/providers", d.Admin.CreateProvider)
 		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Put("/providers/{id}", d.Admin.UpdateProvider)
 		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Delete("/providers/{id}", d.Admin.DeleteProvider)
 
-		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Get("/upstream-models", d.Admin.ListUpstreamModels)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminProviders, domain.PermAdminModels)).Get("/upstream-models", d.Admin.ListUpstreamModels)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/upstream-models", d.Admin.CreateUpstreamModel)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Put("/upstream-models/{id}", d.Admin.UpdateUpstreamModel)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Delete("/upstream-models/{id}", d.Admin.DeleteUpstreamModel)
 
-		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Get("/virtual-models", d.Admin.ListVirtualModels)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminModels, domain.PermAdminGroups)).Get("/virtual-models", d.Admin.ListVirtualModels)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/virtual-models", d.Admin.CreateVirtualModel)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Put("/virtual-models/{id}", d.Admin.UpdateVirtualModel)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Delete("/virtual-models/{id}", d.Admin.DeleteVirtualModel)
 
 		ar.With(d.MW.RequirePermission(domain.PermAdminGroups)).Get("/policy-group-templates", d.Admin.PolicyGroupTemplates)
-		ar.With(d.MW.RequirePermission(domain.PermAdminGroups)).Get("/policy-groups", d.Admin.ListPolicyGroups)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminGroups, domain.PermAdminUsers, domain.PermAdminBilling)).Get("/policy-groups", d.Admin.ListPolicyGroups)
 		ar.With(d.MW.RequirePermission(domain.PermAdminGroups)).Post("/policy-groups", d.Admin.CreatePolicyGroup)
 		ar.With(d.MW.RequirePermission(domain.PermAdminGroups)).Put("/policy-groups/{id}", d.Admin.UpdatePolicyGroup)
 		ar.With(d.MW.RequirePermission(domain.PermAdminGroups)).Delete("/policy-groups/{id}", d.Admin.DeletePolicyGroup)
 
-		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Get("/users", d.Admin.ListUsers)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminUsers, domain.PermAdminBilling)).Get("/users", d.Admin.ListUsers)
 		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Patch("/users/{id}", d.Admin.UpdateUser)
 		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Post("/users/{id}/reset-2fa", d.Admin.ResetUser2FA)
 		ar.With(d.MW.RequirePermission(domain.PermAdminUsers)).Get("/users/{id}/keys", d.Admin.ListUserKeys)
@@ -248,7 +248,7 @@ func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 		ar.With(d.MW.RequirePermission(domain.PermAdminBilling)).Post("/users/{id}/topup", d.Admin.TopUpUser)
 		ar.With(d.MW.RequirePermission(domain.PermAdminBilling)).Get("/users/{id}/ledger", d.Admin.UserLedger)
 
-		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/usage/summary", d.Admin.UsageSummary)
+		ar.Get("/usage/summary", d.Admin.UsageSummary)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs/accounts", d.Admin.LogAccounts)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs/accounts/{id}/keys", d.Admin.LogAccountKeys)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs", d.Admin.Logs)

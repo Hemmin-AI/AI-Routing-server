@@ -167,6 +167,12 @@ func (r *PolicyGroupRepo) Create(ctx context.Context, g domain.PolicyGroup) (dom
 	if g.ID == uuid.Nil {
 		g.ID = uuid.New()
 	}
+	if g.ResetDay < 1 || g.ResetDay > 31 {
+		g.ResetDay = 1
+	}
+	if g.ResetIntervalDays < 1 {
+		g.ResetIntervalDays = 30
+	}
 	if g.Permissions == nil {
 		g.Permissions = []string{}
 	}
@@ -222,6 +228,12 @@ func (r *PolicyGroupRepo) Update(ctx context.Context, g domain.PolicyGroup) (dom
 	}
 	if existing.IsAdminGroup && !domain.HasPermission(g.Permissions, domain.PermAll) {
 		return g, fmt.Errorf("%w: system admin group must retain wildcard permission", domain.ErrValidation)
+	}
+	if g.ResetDay < 1 || g.ResetDay > 31 {
+		g.ResetDay = 1
+	}
+	if g.ResetIntervalDays < 1 {
+		g.ResetIntervalDays = 30
 	}
 	if g.Permissions == nil {
 		g.Permissions = []string{}

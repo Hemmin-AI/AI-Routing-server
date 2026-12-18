@@ -158,7 +158,8 @@
     "tabProfile": "Profile",
     "tabSecurity": "Security & 2FA",
     "tabPrivacy": "Privacy & Logging",
-    "privacyUnavailable": "Conversation logging policy information is unavailable."
+    "privacyUnavailable": "Conversation logging policy information is unavailable.",
+    "subtitleWithoutTotp": "Manage your account profile and conversation logging preferences."
   },
   "dashboard": {
     "title": "My Dashboard",
@@ -188,7 +189,7 @@
   },
   "keys": {
     "title": "API Key Management",
-    "desc": "Manage client Router API Keys and your personal upstream provider keys (BYOK).",
+    "desc": "Manage client router API keys and your personal provider keys.",
     "routerKeysTab": "Router API Keys",
     "keyCount": "{{count}} keys issued",
     "revoked": "Revoked",
@@ -206,7 +207,8 @@
     "createdNotice": "For security, the full secret key is shown only once. Copy and store it safely now.",
     "emptyTitle": "No API keys issued yet",
     "emptyDesc": "Issue your first router API key to use with AI clients.",
-    "noPermissionNotice": "Your current policy group does not grant permission to issue router API keys."
+    "noPermissionNotice": "Your current policy group does not grant permission to issue router API keys.",
+    "descRouterOnly": "Issue and manage router API keys for your AI clients."
   },
   "byok": {
     "tabTitle": "Personal Provider Keys (BYOK)",
@@ -464,7 +466,7 @@
     "noModelsHint": "Register virtual models first.",
     "quotaInvalidError": "Enter a valid quota greater than 0 when Usage Limit is selected.",
     "quotaInvalidTokensError": "Enter an integer of 1 or more (tokens).",
-    "quotaInvalidUsdError": "Enter an amount of at least 0.01 USD.",
+    "quotaInvalidUsdError": "Enter at least 0.01 USD with up to two decimal places.",
     "rpmInvalidError": "Enter an integer of 1 or more for RPM, or select Unlimited.",
     "discardCloseTitle": "Unsaved Changes",
     "discardCloseDesc": "Closing now will discard your edits to this policy group.",
@@ -746,8 +748,14 @@
     "saveRetention": "Save Retention Settings",
     "saveMasking": "Save Masking Settings",
     "retentionInvalidError": "Enter a retention period of 1 or more whole days.",
-    "retentionShortenWarning": "Retention will be shortened from {{saved}} to {{next}}. Running retention cleanup may delete more conversation bodies (currently {{bodies}} targets).",
-    "retentionDeletionIncreaseWarning": "Expired retention targets increase from {{before}} to {{after}}."
+    "retentionShortenWarning": "Retention will be shortened to {{next}} (currently {{saved}}). Running cleanup may delete more conversation bodies (currently {{bodies}} targets).",
+    "retentionDeletionIncreaseWarning": "Expired retention targets increase from {{before}} to {{after}}.",
+    "retentionShortenTitle": "Retention period will be shortened",
+    "retentionSavedLabel": "Current retention",
+    "retentionNextLabel": "New retention",
+    "retentionTargetsLabel": "Targets to delete",
+    "retentionPreviewFailed": "Failed to load retention preview: {{error}}",
+    "retentionNoTargets": "No expired targets; cleanup cannot be run."
   },
   "legal": {
     "adminTitle": "Legal & Notices",

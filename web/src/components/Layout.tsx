@@ -227,7 +227,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           type="button"
           aria-expanded={!isCollapsed}
           onClick={() => toggleSection(id, isMobile)}
-          className="w-full flex items-center justify-between px-2 py-2 md:py-0.5 mb-0 text-xs md:text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors rounded"
+          className="w-full flex items-center justify-between px-2 py-3 md:py-0.5 mb-0 text-xs md:text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors rounded"
         >
           <span className="truncate">{title}</span>
           {isCollapsed ? (

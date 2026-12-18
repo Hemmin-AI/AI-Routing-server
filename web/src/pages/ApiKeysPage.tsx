@@ -225,9 +225,9 @@ export function ApiKeysPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold break-keep">{t('keys.title')}</h1>
-          <p className="text-sm text-muted-foreground mt-1">{t('keys.desc')}</p>
+          <p className="text-sm text-muted-foreground mt-1">{byokEnabled ? t('keys.desc') : t('keys.descRouterOnly')}</p>
         </div>
-        {(showRouterTab || showByokTab) && (
+        {showRouterTab && showByokTab && (
           <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('keys.title')}>
             {showRouterTab && (
               <Button

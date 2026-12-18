@@ -226,11 +226,14 @@ export function PolicyGroupsPage() {
   };
 
   const quotaNum = Number(quotaInput);
+  const usdFormatValid = /^\d+(\.\d{1,2})?$/.test(quotaInput.trim());
   const quotaInvalid =
     quotaPreset === 'limits' &&
     (!quotaInput.trim() ||
       !Number.isFinite(quotaNum) ||
-      (quotaMode === 'tokens' ? !Number.isInteger(quotaNum) || quotaNum < 1 : quotaNum < 0.01));
+      (quotaMode === 'tokens'
+        ? !Number.isInteger(quotaNum) || quotaNum < 1
+        : !usdFormatValid || quotaNum < 0.01));
   const rpmNum = Number(rpmInput);
   const rpmInvalid =
     !rpmUnlimited &&
@@ -389,7 +392,9 @@ export function PolicyGroupsPage() {
       const valid =
         quotaInput.trim() !== '' &&
         Number.isFinite(cur) &&
-        (quotaMode === 'tokens' ? Number.isInteger(cur) && cur >= 1 : cur >= 0.01);
+        (quotaMode === 'tokens'
+          ? Number.isInteger(cur) && cur >= 1
+          : /^\d+(\.\d{1,2})?$/.test(quotaInput.trim()) && cur >= 0.01);
       if (!valid) updateQuotaInput(quotaMode === 'usd' ? '10' : '1000');
     }
   };

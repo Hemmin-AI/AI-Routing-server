@@ -48,42 +48,45 @@ export function AccountSecurityPage() {
   };
 
   const canManageAuthSettings = hasPermission('admin.settings');
+  const accountTabs: Array<{ id: AccountTab; label: string }> = [
+    { id: 'profile', label: t('account.tabProfile') },
+    ...(totpStatus?.system_enabled || tab === 'security'
+      ? [{ id: 'security' as const, label: t('account.tabSecurity') }]
+      : []),
+    ...(effectiveLogging || tab === 'privacy'
+      ? [{ id: 'privacy' as const, label: t('account.tabPrivacy') }]
+      : []),
+  ];
 
   return (
     <div className="space-y-6 max-w-3xl">
       <div>
         <h1 className="text-2xl font-bold">{t('account.title')}</h1>
-        <p className="text-sm text-muted-foreground mt-1">{t('account.subtitle')}</p>
+        <p className="text-sm text-muted-foreground mt-1">
+          {totpStatus?.system_enabled ? t('account.subtitle') : t('account.subtitleWithoutTotp')}
+        </p>
       </div>
 
       {error && <Alert variant="destructive">{error}</Alert>}
       {notice && <Alert variant="success">{notice}</Alert>}
 
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('account.title')}>
-        {(
-          [
-            { id: 'profile', label: t('account.tabProfile') },
-            ...(totpStatus?.system_enabled || tab === 'security'
-              ? [{ id: 'security' as const, label: t('account.tabSecurity') }]
-              : []),
-            ...(effectiveLogging || tab === 'privacy'
-              ? [{ id: 'privacy' as const, label: t('account.tabPrivacy') }]
-              : []),
-          ] as Array<{ id: AccountTab; label: string }>
-        ).map((item) => (
-          <Button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === item.id}
-            variant={tab === item.id ? 'default' : 'outline'}
-            size="sm"
-            onClick={() => applyTab(item.id)}
-          >
-            {item.label}
-          </Button>
-        ))}
-      </div>
+      {accountTabs.length > 1 && (
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('account.title')}>
+          {accountTabs.map((item) => (
+            <Button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              variant={tab === item.id ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => applyTab(item.id)}
+            >
+              {item.label}
+            </Button>
+          ))}
+        </div>
+      )}
 
       {/* Profile Summary Card */}
       {tab === 'profile' && (

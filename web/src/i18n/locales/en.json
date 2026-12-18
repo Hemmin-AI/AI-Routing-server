@@ -115,25 +115,34 @@
   "nav": {
     "userSection": "My Workspace",
     "adminSection": "Administration",
-    "adminOpsSection": "Routing & Operations",
-    "adminUsersSection": "Users & Permissions",
-    "adminPrivacySection": "Privacy & Records",
-    "adminSystemSection": "System Management",
+    "adminOpsSection": "Operations",
+    "adminUsersSection": "User Management",
+    "adminPrivacySection": "Security & Privacy",
+    "adminSystemSection": "System Settings",
     "openMenu": "Open menu",
-    "dashboard": "Dashboard",
+    "dashboard": "My Dashboard",
     "apiKeys": "API Key Management",
     "usageLogs": "Usage & Logs",
-    "accountSecurity": "Account & Security",
-    "adminOverview": "Overview",
-    "providers": "Providers & Pricing",
+    "accountSecurity": "Account Settings",
+    "adminOverview": "Operations Dashboard",
+    "providers": "Provider Management",
     "virtualModels": "Virtual Models & Aliases",
-    "policyGroups": "Policy Groups",
+    "policyGroups": "Policy Groups & Permissions",
     "users": "Users & Invites",
     "adminLogs": "All Request Logs",
-    "loggingPolicy": "Logging & Masking",
+    "loggingPolicy": "Logging Policy",
     "legalDocs": "Legal & Notices",
-    "authSecurity": "Auth & Security",
-    "settings": "System Settings"
+    "authSecurity": "Auth & Access Control",
+    "settings": "System Settings",
+    "adminRoutingSection": "Models & Routing",
+    "adminConsole": "Admin Console",
+    "upstreamModels": "Upstream Models & Pricing",
+    "routingPolicy": "Routing Policy",
+    "auditLogs": "Admin Audit Logs",
+    "maskingPolicy": "Sensitive Data Masking",
+    "systemGeneral": "General Settings",
+    "systemCurrency": "Currency & Exchange Rates",
+    "systemSMTP": "Mail Server (SMTP)"
   },
   "account": {
     "title": "Account & Security",
@@ -145,10 +154,14 @@
     "totpNotRegistered": "Not Enrolled",
     "totpDisabledByAdmin": "Two-factor authentication is currently disabled by the administrator.",
     "goToAuthSettings": "Go to Auth & Security Settings",
-    "preferencesSaved": "Account preferences saved."
+    "preferencesSaved": "Account preferences saved.",
+    "tabProfile": "Profile",
+    "tabSecurity": "Security & 2FA",
+    "tabPrivacy": "Privacy & Logging",
+    "privacyUnavailable": "Conversation logging policy information is unavailable."
   },
   "dashboard": {
-    "title": "Usage & Client Setup",
+    "title": "My Dashboard",
     "policyGroup": "Policy Group",
     "quotaUsed": "Group Quota Usage",
     "topupBalance": "Personal Top-up Balance",
@@ -167,7 +180,11 @@
     "allowedModels": "Allowed Models",
     "noAllowedModels": "No active models are available yet.",
     "clientConfig": "Client Integration",
-    "clientConfigDesc": "Point your AI clients to this server BaseURL with your Router API Key."
+    "clientConfigDesc": "Point your AI clients to this server BaseURL with your Router API Key.",
+    "adminSetupNotice": "Administrator initial setup is not complete yet. Check the remaining steps on the Operations Dashboard.",
+    "goToAdminDashboard": "Go to Operations Dashboard",
+    "recentRequests": "Recent API Requests",
+    "viewAllLogs": "View All"
   },
   "keys": {
     "title": "API Key Management",
@@ -305,10 +322,16 @@
     "exportReapplyMaskingDesc": "Runs the latest masking presets and custom regex rules over historical stored payloads before export.",
     "exportFilterNote": "Current policy group, account, key, model, and date filters are applied automatically and audited.",
     "exportDownload": "Download JSONL",
-    "exportDone": "Exported {{count}} conversation(s) to {{filename}}."
+    "exportDone": "Exported {{count}} conversation(s) to {{filename}}.",
+    "emptyTitle": "No request logs to display",
+    "emptyDesc": "Adjust your filters or check again after client requests occur.",
+    "auditEmptyTitle": "No audit logs to display",
+    "auditEmptyDesc": "Administrator actions will appear here once performed.",
+    "auditSubtitle": "Review audit events such as admin account and settings changes.",
+    "emptyUserTitle": "No request logs yet"
   },
   "providers": {
-    "title": "Provider Instances & Pricing",
+    "title": "Provider Management",
     "instancesTitle": "Registered Provider Instances",
     "instanceCount": "{{count}} instances configured",
     "upstreamCount": "{{count}} upstream models",
@@ -345,10 +368,17 @@
     "embeddingPrice": "Embedding ($/1M)",
     "longThreshold": "Long-Context Threshold",
     "longInputPrice": "Long Input ($/1M)",
-    "longOutputPrice": "Long Output ($/1M)"
+    "longOutputPrice": "Long Output ($/1M)",
+    "subtitle": "Configure provider instances and upstream model pricing.",
+    "emptyTitle": "No providers registered yet",
+    "emptyDesc": "Connect OpenAI, Anthropic, Gemini, or a compatible API server to get started.",
+    "emptyHint": "After registering a provider, add upstream models and pricing, then link virtual models.",
+    "upstreamEmptyTitle": "No upstream models registered yet",
+    "upstreamEmptyDesc": "Add the actual model IDs and token pricing you want to call from providers.",
+    "upstreamNeedsProvider": "Register a provider instance first before adding upstream models."
   },
   "models": {
-    "title": "Virtual Models & Alias Routing",
+    "title": "Virtual Models & Aliases",
     "listTitle": "Configured Virtual Models",
     "aliasesCol": "Aliases & Patterns",
     "targetsCol": "Routing Targets",
@@ -361,20 +391,22 @@
     "targets": "Target Upstreams (ascending priority with pre-stream fallback)",
     "fallbackHelp": "Equal-priority targets are load-balanced by weight; pre-stream 429/5xx failures automatically fall back to the next priority target (including cross-protocol targets).",
     "addTarget": "Add Target",
-    "priority": "Priority"
+    "priority": "Priority",
+    "emptyTitle": "No virtual models registered yet",
+    "emptyDesc": "Create a virtual model name/alias and link it to upstream targets for clients to call."
   },
   "groups": {
-    "title": "Policy Groups, Quotas & Permissions",
+    "title": "Policy Groups",
     "listTitle": "Configured Policy Groups",
     "modelsCol": "Allowed Models",
     "modelCount": "{{count}} models",
     "addGroup": "Add Policy Group",
     "templatesTitle": "1-Click Enterprise Role Templates",
     "templatesDesc": "Start from a pre-configured permission set such as Ops Admin, Global Auditor, or Scoped Team Auditor.",
-    "stepBasic": "1. Basic Info",
+    "stepBasic": "Basic Info",
     "stepQuotaModels": "2. Quota & Models",
     "stepLoggingPerms": "3. Logging & Perms",
-    "stepBasicDesc": "Define the policy group slug, display name, and short purpose description.",
+    "stepBasicDesc": "Define the policy group slug, display name, and purpose description.",
     "stepQuotaModelsDesc": "Configure default token/USD quota limits, reset cycle, rate limit, and allowed virtual models.",
     "stepLoggingPermsDesc": "Override system conversation logging switches (①–⑥), assign fine-grained permissions, and configure scoped log targets.",
     "descriptionPlaceholder": "e.g., Engineering team monthly USD budget & model access",
@@ -385,7 +417,7 @@
     "resetCycle": "Reset Cycle",
     "resetDay": "Monthly Reset Day (1-31)",
     "resetInterval": "Signup Interval Days",
-    "rpmLimit": "RPM Limit (0 = unlimited)",
+    "rpmLimit": "Requests Per Minute (RPM)",
     "allowAllModels": "Allow All Virtual Models",
     "allowedModels": "Allowed Virtual Models",
     "permissions": "Permissions",
@@ -395,8 +427,37 @@
     "scopedTargetGroupsTitle": "Scoped Log Viewing Target Groups",
     "scopedTargetGroupsDesc": "When scoped log permissions are granted, members of this group can view logs strictly for users in the selected groups below.",
     "systemProtected": "System Group",
-    "loggingOverrides": "Conversation Logging Policy Overrides (①·②·④·⑤·⑥)",
-    "overrideInherit": "Inherit System Default"
+    "loggingOverrides": "Conversation Logging Policy Overrides",
+    "overrideInherit": "Inherit System Default",
+    "subtitle": "Manage per-group quotas, allowed models, logging policies, and permissions.",
+    "stepQuota": "Quota",
+    "stepModels": "Allowed Models",
+    "stepLogging": "Logging Policy",
+    "stepPerms": "Admin Permissions",
+    "stepQuotaDesc": "Configure default quota type, reset cycle, and per-minute request limits.",
+    "stepModelsDesc": "Choose which virtual models this group can call.",
+    "stepLoggingDesc": "Override system default logging policies per group and review effective values.",
+    "stepPermsDesc": "Assign fine-grained admin permissions and scoped audit targets to members.",
+    "quotaPresetLabel": "Default Quota",
+    "quotaPresetUnlimited": "Unlimited",
+    "quotaPresetUnlimitedDesc": "No limit on the group default quota.",
+    "quotaPresetLimits": "Usage Limit",
+    "quotaPresetLimitsDesc": "Set a default quota in tokens or USD.",
+    "quotaPresetNone": "No Default Quota",
+    "quotaPresetNoneDesc": "No default quota; members use personal top-up balance only.",
+    "quotaUnit": "Quota Unit",
+    "quotaNone": "No default quota",
+    "rpmUnlimited": "Unlimited",
+    "overrideEffectiveHint": "Each row shows the final effective state from the group override or system default.",
+    "overrideEffectiveLabel": "Effective",
+    "overrideSourceSystem": "system default",
+    "overrideSourceGroup": "group override",
+    "byokGlobalDisabledWarning": "BYOK is disabled in the global routing policy. This group cannot use BYOK right now.",
+    "goToRoutingPolicy": "Go to global routing policy",
+    "emptyTitle": "No policy groups yet",
+    "emptyDesc": "Create a policy group to define quota and permission scope.",
+    "namePlaceholder": "e.g., Engineering",
+    "noModelsHint": "Register virtual models first."
   },
   "users": {
     "title": "Users & Invites",
@@ -412,7 +473,9 @@
     "ledger": "Balance Ledger",
     "keys": "User API Keys",
     "reset2fa": "Reset 2FA",
-    "reset2faDone": "Two-factor authentication has been reset for {{email}}."
+    "reset2faDone": "Two-factor authentication has been reset for {{email}}.",
+    "emptyTitle": "No users to display",
+    "emptyDesc": "Users appear here after signing up or joining via an invite link."
   },
   "invites": {
     "tabTitle": "Invite Links",
@@ -435,7 +498,8 @@
     "sendViaSMTP": "Send invitation email via SMTP",
     "createdNotice": "Invite link created.",
     "createdEmailSent": "Invite link created and invitation email sent.",
-    "createdWithEmailWarn": "Invite link created, but email delivery failed: {{error}}"
+    "createdWithEmailWarn": "Invite link created, but email delivery failed: {{error}}",
+    "emptyTitle": "No invite links issued yet"
   },
   "authSecurity": {
     "title": "Authentication & Security",
@@ -510,14 +574,15 @@
     "samlIdpCertPem": "IdP X.509 Signing Certificate (PEM)",
     "samlAttrEmail": "Email Attribute Name",
     "samlAttrName": "Display Name Attribute",
-    "samlTestButton": "Validate SAML Metadata & X.509 Certificate"
+    "samlTestButton": "Validate SAML Metadata & X.509 Certificate",
+    "cliRecoveryAdvancedTitle": "Advanced: Emergency CLI recovery commands (server terminal only)"
   },
   "settings": {
     "title": "System Settings",
-    "subtitle": "Manage timezone, display currency & exchange rates, global BYOK policy, and SMTP mail delivery.",
+    "subtitle": "Manage timezone, display currency & exchange rates, and SMTP mail delivery.",
     "savedNotice": "General system settings saved and applied immediately.",
     "smtpSavedNotice": "Mail server (SMTP) settings saved and applied immediately.",
-    "saveGeneral": "Save General Settings",
+    "saveGeneral": "Save Changes",
     "saveSMTP": "Save Mail Server Settings",
     "sectionTimezoneTitle": "Reference Timezone",
     "sectionTimezoneDesc": "Controls the timezone used for daily and monthly quota period resets.",
@@ -565,7 +630,14 @@
     "tlsStarttls": "STARTTLS (587)",
     "tlsImplicit": "Implicit TLS (465)",
     "tlsNone": "None (Plain)",
-    "smtpUsername": "SMTP Username"
+    "smtpUsername": "SMTP Username",
+    "tabGeneral": "General",
+    "tabCurrency": "Currency & Exchange Rates",
+    "tabSMTP": "Mail Server",
+    "saveBilling": "Save Currency Settings",
+    "timezonePlaceholder": "system, UTC, Asia/Seoul",
+    "smtpShowConfig": "Edit SMTP server connection settings",
+    "smtpHideConfig": "Hide SMTP server connection settings"
   },
   "checklist": {
     "progress": "{{done}} / {{total}} done",
@@ -587,7 +659,9 @@
     "userStep1ReadyDesc": "Your account has available quota or top-up balance for model calls.",
     "userStep2Title": "Issue Your Router API Key",
     "userStep3Title": "Configure Client BaseURL & Key",
-    "userStep3Desc": "Copy the BaseURL snippet below and paste your issued API Key into your CLI or app."
+    "userStep3Desc": "Copy the BaseURL snippet below and paste your issued API Key into your CLI or app.",
+    "expand": "Expand",
+    "quickLinksDesc": "Jump quickly to frequently used admin pages."
   },
   "onboarding": {
     "title": "Welcome — Account Preferences",
@@ -598,19 +672,19 @@
     "confirm": "Save & Continue"
   },
   "logging": {
-    "title": "Conversation Logging, Retention & Masking",
-    "subtitle": "Configure system-wide logging defaults (①–⑥), retention auto-expiration, and sensitive data masking immediately.",
-    "policyCardTitle": "System Default Logging Policy (Overridable per Policy Group)",
-    "policyCardDesc": "Billing/usage metadata is always recorded. These switches govern conversation body storage and self-service access.",
-    "policy1Title": "① Force Conversation Logging",
+    "title": "Conversation Logging & Privacy",
+    "subtitle": "Configure logging policies (overridable per group), retention & deletion, and sensitive data masking.",
+    "policyCardTitle": "System Default Conversation Logging Policy",
+    "policyCardDesc": "Billing/usage metadata is always recorded. These settings govern conversation body storage and self-service access.",
+    "policy1Title": "Force Conversation Logging",
     "policy1Desc": "When enabled, all conversation bodies are encrypted and stored regardless of user opt-in.",
-    "policy2Title": "② Allow User Choice Logging",
-    "policy2Desc": "When ① is off, users can choose whether to enable logging during onboarding and on their Account & Security page.",
-    "policy4Title": "④ Allow Self Body Viewing",
+    "policy2Title": "Allow User Choice Logging",
+    "policy2Desc": "When force logging is off, users can choose whether to enable logging during onboarding and in Account Settings.",
+    "policy4Title": "Allow Self Body Viewing",
     "policy4Desc": "Users can inspect stored conversation bodies for their own requests.",
-    "policy5Title": "⑤ Allow Self Log Deletion (Soft Delete)",
+    "policy5Title": "Allow Self Log Deletion (Soft Delete)",
     "policy5Desc": "Users can hide logs from their own view (retained for authorized administrators).",
-    "policy6Title": "⑥ Allow Self Usage Viewing",
+    "policy6Title": "Allow Self Usage Viewing",
     "policy6Desc": "Users can view their own token counts, costs, and request log list.",
     "retentionTitle": "Conversation Body Retention (Auto-Expiration)",
     "retentionDesc": "Expired bodies are automatically purged while preserving non-body billing and token accounting totals.",
@@ -645,10 +719,16 @@
     "testerTitle": "Sample Text Masking Tester",
     "runMaskingTest": "Test Masking",
     "matchCount": "{{count}} matches redacted",
-    "savedNotice": "Logging and masking settings saved."
+    "savedNotice": "Logging and masking settings saved.",
+    "tabPolicy": "Logging Policy",
+    "tabRetention": "Retention & Deletion",
+    "tabMasking": "Sensitive Data Masking",
+    "dangerZoneTitle": "Danger Zone",
+    "dangerZoneDesc": "Permanently delete expired conversation bodies and response states. Preview targets before running.",
+    "dangerZoneTargets": "Targets: {{bodies}} bodies · {{states}} states"
   },
   "legal": {
-    "adminTitle": "Legal Documents & Logging Notices",
+    "adminTitle": "Legal & Notices",
     "adminSubtitle": "Disabled by default on fresh installs. Enable to require multilingual Markdown consent and versioned re-consent.",
     "notLegalAdviceDisclaimer": "Starter templates are provided for convenience and do not constitute legal advice. Operators must review and adapt them to applicable laws.",
     "masterToggleTitle": "Enable Legal Documents & Consent Flow",
@@ -685,6 +765,23 @@
     "summaryDisabled": "Body Logging Disabled",
     "summaryRetention": "Retention Period",
     "summaryMasking": "Sensitive Data Masking",
-    "summarySoftDelete": "Note: Deleting a log from the user portal performs a soft delete (hidden from user view only). Authorized administrators can still view it until retention expiry or hard delete."
+    "summarySoftDelete": "Note: Deleting a log from the user portal performs a soft delete (hidden from user view only). Authorized administrators can still view it until retention expiry or hard delete.",
+    "emptyTitle": "No legal documents yet",
+    "emptyDesc": "Add notice documents such as Terms of Service and Privacy Policy."
+  },
+  "adminOverview": {
+    "subtitle": "Monitor operations status and recent administrator activity at a glance.",
+    "recentAuditTitle": "Recent Admin Activity",
+    "viewAllAudit": "View all audit logs"
+  },
+  "routingPolicy": {
+    "title": "Routing Policy",
+    "subtitle": "Configure global routing policies such as personal provider keys (BYOK).",
+    "byokCardTitle": "Allow Personal Provider Keys (BYOK) Globally",
+    "byokCardDesc": "Allow users to register their own provider API keys and call models without consuming shared quota.",
+    "byokDisabledImpact": "BYOK is disabled globally. Even if a policy group grants BYOK permission, no group can use it right now.",
+    "byokGroupNote": "Per-user BYOK access is further controlled by each policy group's \"Manage own Provider BYOK\" permission.",
+    "goToPolicyGroups": "Go to policy group permissions",
+    "savedNotice": "Routing policy saved."
   }
 }

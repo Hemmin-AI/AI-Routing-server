@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Bot, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, APIError, type UpstreamModel, type VirtualModel, type VirtualModelTarget } from '@/lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { EmptyState } from '@/components/EmptyState';
 
 export function VirtualModelsPage() {
   const { t } = useTranslation();
@@ -98,8 +99,8 @@ export function VirtualModelsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold">{t('models.title')}</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl sm:text-2xl font-bold break-keep">{t('models.title')}</h1>
         <Button onClick={openNew}>
           <Plus className="h-4 w-4" />
           {t('models.addModel')}
@@ -113,6 +114,19 @@ export function VirtualModelsPage() {
           <CardTitle>{t('models.listTitle')}</CardTitle>
         </CardHeader>
         <CardContent>
+          {models.length === 0 ? (
+            <EmptyState
+              icon={<Bot className="h-9 w-9" />}
+              title={t('models.emptyTitle')}
+              description={t('models.emptyDesc')}
+              action={
+                <Button onClick={openNew}>
+                  <Plus className="h-4 w-4" />
+                  {t('models.addModel')}
+                </Button>
+              }
+            />
+          ) : (
           <Table>
             <TableHeader>
               <TableRow>
@@ -147,12 +161,20 @@ export function VirtualModelsPage() {
                     </Badge>
                   </TableCell>
                   <TableCell className="flex gap-1.5">
-                    <Button variant="outline" size="sm" onClick={() => openEdit(vm)}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      aria-label={t('common.edit')}
+                      title={t('common.edit')}
+                      onClick={() => openEdit(vm)}
+                    >
                       <Pencil className="h-3.5 w-3.5" />
                     </Button>
                     <Button
                       variant="destructive"
                       size="sm"
+                      aria-label={t('common.delete')}
+                      title={t('common.delete')}
                       onClick={async () => {
                         await api.deleteVirtualModel(vm.id);
                         await load();
@@ -165,6 +187,7 @@ export function VirtualModelsPage() {
               ))}
             </TableBody>
           </Table>
+          )}
         </CardContent>
       </Card>
 

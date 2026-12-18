@@ -1,12 +1,20 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
-import { api, APIError, type PolicyGroup, type PolicyGroupTemplate, type VirtualModel } from '@/lib/api';
+import { AlertTriangle, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
+import {
+  api,
+  APIError,
+  type PolicyGroup,
+  type PolicyGroupTemplate,
+  type SystemSettings,
+  type VirtualModel,
+} from '@/lib/api';
 import { formatCost, nanoUSDToUSD, usdToNanoUSD } from '@/lib/currency';
 import { useAuth } from '@/context/AuthContext';
 import { formatTokens } from '@/lib/utils';
 import { formatPermissionLabel, formatResetCycleLabel } from '@/lib/labels';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -16,6 +24,7 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { EmptyState } from '@/components/EmptyState';
 
 const ALL_PERMISSIONS = [
   'self.keys',
@@ -36,7 +45,8 @@ const ALL_PERMISSIONS = [
 ];
 
 type TriState = 'inherit' | 'true' | 'false';
-type GroupStep = 0 | 1 | 2;
+type GroupStep = 0 | 1 | 2 | 3 | 4;
+type QuotaPreset = 'unlimited' | 'limits' | 'none';
 
 function toTri(v: boolean | null | undefined): TriState {
   if (v === true) return 'true';
@@ -50,12 +60,20 @@ function fromTri(v: TriState): boolean | null {
   return null;
 }
 
+function quotaPresetOf(mode: string, limit: number): QuotaPreset {
+  if (mode === 'unlimited') return 'unlimited';
+  if (limit === 0) return 'none';
+  return 'limits';
+}
+
 export function PolicyGroupsPage() {
   const { t } = useTranslation();
-  const { display } = useAuth();
+  const { display, hasPermission } = useAuth();
+  const canReadSettings = hasPermission('admin.settings');
   const [groups, setGroups] = useState<PolicyGroup[]>([]);
   const [templates, setTemplates] = useState<PolicyGroupTemplate[]>([]);
   const [models, setModels] = useState<VirtualModel[]>([]);
+  const [systemSettings, setSystemSettings] = useState<SystemSettings | null>(null);
   const [error, setError] = useState('');
 
   const [open, setOpen] = useState(false);
@@ -64,7 +82,8 @@ export function PolicyGroupsPage() {
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [quotaMode, setQuotaMode] = useState<'unlimited' | 'tokens' | 'usd'>('tokens');
+  const [quotaPreset, setQuotaPreset] = useState<QuotaPreset>('none');
+  const [quotaMode, setQuotaMode] = useState<'tokens' | 'usd'>('tokens');
   const [quotaInput, setQuotaInput] = useState('0');
   const [resetCycle, setResetCycle] = useState<'daily' | 'monthly_day' | 'signup_interval' | 'never'>('monthly_day');
   const [resetDay, setResetDay] = useState(1);
@@ -93,11 +112,25 @@ export function PolicyGroupsPage() {
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Failed to load policy groups');
     }
-  }, []);
+    if (canReadSettings) {
+      api
+        .adminSettings()
+        .then(setSystemSettings)
+        .catch(() => setSystemSettings(null));
+    }
+  }, [canReadSettings]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const initOverrideStates = () => {
+    setLogForceOv('inherit');
+    setLogUserChoiceOv('inherit');
+    setLogSelfViewOv('inherit');
+    setLogSelfDeleteOv('inherit');
+    setLogSelfUsageOv('inherit');
+  };
 
   const openNew = () => {
     setEditing(null);
@@ -105,6 +138,7 @@ export function PolicyGroupsPage() {
     setSlug('');
     setName('');
     setDescription('');
+    setQuotaPreset('none');
     setQuotaMode('tokens');
     setQuotaInput('0');
     setResetCycle('monthly_day');
@@ -115,22 +149,19 @@ export function PolicyGroupsPage() {
     setAllowedModelIDs([]);
     setPermissions(['self.keys', 'self.usage', 'self.byok']);
     setLogViewGroupIDs([]);
-    setLogForceOv('inherit');
-    setLogUserChoiceOv('inherit');
-    setLogSelfViewOv('inherit');
-    setLogSelfDeleteOv('inherit');
-    setLogSelfUsageOv('inherit');
+    initOverrideStates();
     setOpen(true);
   };
 
-  const openFromTemplate = (tpl: PolicyGroupTemplate) => {
+  const applyTemplate = (tpl: PolicyGroupTemplate) => {
     setEditing(null);
-    setStep(0);
     setSlug(tpl.slug);
     setName(tpl.name);
     setDescription(tpl.description);
-    setQuotaMode(tpl.quota_mode);
-    setQuotaInput(String(tpl.quota_limit));
+    const preset = quotaPresetOf(tpl.quota_mode, tpl.quota_limit);
+    setQuotaPreset(preset);
+    setQuotaMode(tpl.quota_mode === 'usd' ? 'usd' : 'tokens');
+    setQuotaInput(tpl.quota_mode === 'usd' ? String(nanoUSDToUSD(tpl.quota_limit)) : String(tpl.quota_limit));
     setResetCycle(tpl.reset_cycle);
     setResetDay(1);
     setResetInterval(30);
@@ -139,12 +170,7 @@ export function PolicyGroupsPage() {
     setAllowedModelIDs([]);
     setPermissions(tpl.permissions);
     setLogViewGroupIDs([]);
-    setLogForceOv('inherit');
-    setLogUserChoiceOv('inherit');
-    setLogSelfViewOv('inherit');
-    setLogSelfDeleteOv('inherit');
-    setLogSelfUsageOv('inherit');
-    setOpen(true);
+    initOverrideStates();
   };
 
   const openEdit = (g: PolicyGroup) => {
@@ -153,7 +179,8 @@ export function PolicyGroupsPage() {
     setSlug(g.slug);
     setName(g.name);
     setDescription(g.description);
-    setQuotaMode(g.quota_mode);
+    setQuotaPreset(quotaPresetOf(g.quota_mode, g.quota_limit));
+    setQuotaMode(g.quota_mode === 'usd' ? 'usd' : 'tokens');
     setQuotaInput(g.quota_mode === 'usd' ? String(nanoUSDToUSD(g.quota_limit)) : String(g.quota_limit));
     setResetCycle(g.reset_cycle);
     setResetDay(g.reset_day);
@@ -181,14 +208,19 @@ export function PolicyGroupsPage() {
     }
 
     const num = Number(quotaInput) || 0;
+    const effectiveMode = quotaPreset === 'unlimited' ? 'unlimited' : quotaPreset === 'none' ? 'tokens' : quotaMode;
     const quotaLimit =
-      quotaMode === 'unlimited' ? 0 : quotaMode === 'usd' ? Math.max(0, usdToNanoUSD(num)) : Math.max(0, Math.round(num));
+      quotaPreset === 'unlimited' || quotaPreset === 'none'
+        ? 0
+        : quotaMode === 'usd'
+          ? Math.max(0, usdToNanoUSD(num))
+          : Math.max(0, Math.round(num));
 
     const payload = {
       slug,
       name,
       description,
-      quota_mode: quotaMode,
+      quota_mode: effectiveMode,
       quota_limit: quotaLimit,
       reset_cycle: resetCycle,
       reset_day: Number(resetDay) || 1,
@@ -232,17 +264,38 @@ export function PolicyGroupsPage() {
 
   const hasScopedLogPerm =
     permissions.includes('admin.logs.scoped.metadata') || permissions.includes('admin.logs.scoped.body');
+  const byokPermissionEnabled = permissions.includes('self.byok');
+  const byokGloballyDisabled = Boolean(systemSettings && !systemSettings.byok_enabled);
 
   const stepLabels: Array<{ idx: GroupStep; label: string }> = [
     { idx: 0, label: t('groups.stepBasic') },
-    { idx: 1, label: t('groups.stepQuotaModels') },
-    { idx: 2, label: t('groups.stepLoggingPerms') },
+    { idx: 1, label: t('groups.stepQuota') },
+    { idx: 2, label: t('groups.stepModels') },
+    { idx: 3, label: t('groups.stepLogging') },
+    { idx: 4, label: t('groups.stepPerms') },
+  ];
+
+  const loggingOverrides: Array<{
+    key: string;
+    label: string;
+    val: TriState;
+    set: (v: TriState) => void;
+    sysVal?: boolean;
+  }> = [
+    { key: 'force', label: t('logging.policy1Title'), val: logForceOv, set: setLogForceOv, sysVal: systemSettings?.log_force_enabled },
+    { key: 'choice', label: t('logging.policy2Title'), val: logUserChoiceOv, set: setLogUserChoiceOv, sysVal: systemSettings?.log_user_opt_in_allowed },
+    { key: 'view', label: t('logging.policy4Title'), val: logSelfViewOv, set: setLogSelfViewOv, sysVal: systemSettings?.log_self_view_allowed },
+    { key: 'delete', label: t('logging.policy5Title'), val: logSelfDeleteOv, set: setLogSelfDeleteOv, sysVal: systemSettings?.log_self_delete_allowed },
+    { key: 'usage', label: t('logging.policy6Title'), val: logSelfUsageOv, set: setLogSelfUsageOv, sysVal: systemSettings?.log_self_usage_allowed },
   ];
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold">{t('groups.title')}</h1>
+        <div>
+          <h1 className="text-2xl font-bold">{t('groups.title')}</h1>
+          <p className="text-sm text-muted-foreground mt-1">{t('groups.subtitle')}</p>
+        </div>
         <Button onClick={openNew}>
           <Plus className="h-4 w-4" />
           {t('groups.addGroup')}
@@ -251,112 +304,118 @@ export function PolicyGroupsPage() {
 
       {error && <Alert variant="destructive">{error}</Alert>}
 
-      {templates.length > 0 && (
-        <Card className="bg-muted/20">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-sm flex items-center gap-1.5">
-              <Sparkles className="h-4 w-4 text-primary" />
-              {t('groups.templatesTitle')}
-            </CardTitle>
-            <CardDescription className="text-xs">{t('groups.templatesDesc')}</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            {templates.map((tpl) => (
-              <Button key={tpl.slug} variant="outline" size="sm" onClick={() => openFromTemplate(tpl)}>
-                <Plus className="h-3.5 w-3.5" />
-                {tpl.name} ({tpl.slug})
-              </Button>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
       <Card>
         <CardHeader>
           <CardTitle>{t('groups.listTitle')}</CardTitle>
         </CardHeader>
         <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('common.name')}</TableHead>
-                <TableHead>{t('groups.quotaMode')}</TableHead>
-                <TableHead>{t('groups.resetCycle')}</TableHead>
-                <TableHead>{t('groups.modelsCol')}</TableHead>
-                <TableHead>{t('groups.logScopeCol')}</TableHead>
-                <TableHead>{t('common.actions')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {groups.map((g) => (
-                <TableRow key={g.id}>
-                  <TableCell>
-                    <div className="font-medium">{g.name}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {g.slug} {g.is_system && <Badge variant="secondary">{t('groups.systemProtected')}</Badge>}
-                    </div>
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {g.quota_mode === 'unlimited'
-                      ? t('common.unlimited')
-                      : g.quota_mode === 'tokens'
-                        ? `${formatTokens(g.quota_limit)} tok`
-                        : formatCost(g.quota_limit, display)}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {formatResetCycleLabel(t, g.reset_cycle, g.reset_day, g.reset_interval_days)}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {g.allow_all_models
-                      ? t('common.all')
-                      : t('groups.modelCount', { count: (g.allowed_model_ids || []).length })}
-                  </TableCell>
-                  <TableCell className="text-xs">
-                    {g.permissions.includes('*') || g.permissions.includes('admin.logs.metadata') ? (
-                      <Badge variant="outline">{t('groups.logScopeAll')}</Badge>
-                    ) : (g.log_view_group_ids || []).length > 0 ? (
-                      <Badge variant="secondary">
-                        {t('groups.logScopeGroups', { count: g.log_view_group_ids.length })}
-                      </Badge>
-                    ) : (
-                      <span className="text-muted-foreground">-</span>
-                    )}
-                  </TableCell>
-                  <TableCell className="flex gap-1.5">
-                    <Button variant="outline" size="sm" onClick={() => openEdit(g)}>
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                    {!g.is_system && (
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        onClick={async () => {
-                          try {
-                            await api.deletePolicyGroup(g.id);
-                            await load();
-                          } catch (err) {
-                            setError(err instanceof APIError ? err.message : 'Delete failed');
-                          }
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    )}
-                  </TableCell>
+          {groups.length === 0 ? (
+            <EmptyState
+              icon={<Sparkles className="h-9 w-9" />}
+              title={t('groups.emptyTitle')}
+              description={t('groups.emptyDesc')}
+              action={
+                <Button onClick={openNew}>
+                  <Plus className="h-4 w-4" />
+                  {t('groups.addGroup')}
+                </Button>
+              }
+            />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('common.name')}</TableHead>
+                  <TableHead>{t('groups.quotaMode')}</TableHead>
+                  <TableHead>{t('groups.resetCycle')}</TableHead>
+                  <TableHead>{t('groups.modelsCol')}</TableHead>
+                  <TableHead>{t('groups.logScopeCol')}</TableHead>
+                  <TableHead>{t('common.actions')}</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {groups.map((g) => (
+                  <TableRow key={g.id}>
+                    <TableCell>
+                      <div className="font-medium">{g.name}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {g.slug} {g.is_system && <Badge variant="secondary">{t('groups.systemProtected')}</Badge>}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {g.quota_mode === 'unlimited'
+                        ? t('common.unlimited')
+                        : g.quota_mode === 'tokens'
+                          ? g.quota_limit === 0
+                            ? t('groups.quotaNone')
+                            : `${formatTokens(g.quota_limit)} tok`
+                          : formatCost(g.quota_limit, display)}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {formatResetCycleLabel(t, g.reset_cycle, g.reset_day, g.reset_interval_days)}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {g.allow_all_models
+                        ? t('common.all')
+                        : t('groups.modelCount', { count: (g.allowed_model_ids || []).length })}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {g.permissions.includes('*') || g.permissions.includes('admin.logs.metadata') ? (
+                        <Badge variant="outline">{t('groups.logScopeAll')}</Badge>
+                      ) : (g.log_view_group_ids || []).length > 0 ? (
+                        <Badge variant="secondary">
+                          {t('groups.logScopeGroups', { count: g.log_view_group_ids.length })}
+                        </Badge>
+                      ) : (
+                        <span className="text-muted-foreground">-</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={t('common.edit')}
+                          title={t('common.edit')}
+                          onClick={() => openEdit(g)}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        {!g.is_system && (
+                          <Button
+                            variant="destructive"
+                            size="sm"
+                            aria-label={t('common.delete')}
+                            title={t('common.delete')}
+                            onClick={async () => {
+                              try {
+                                await api.deletePolicyGroup(g.id);
+                                await load();
+                              } catch (err) {
+                                setError(err instanceof APIError ? err.message : 'Delete failed');
+                              }
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
         </CardContent>
       </Card>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-xl">
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? editing.name : t('groups.addGroup')}</DialogTitle>
           </DialogHeader>
 
-          <div className="grid grid-cols-3 gap-1.5 rounded-md bg-muted p-1 mb-4">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 rounded-md bg-muted p-1 mb-4">
             {stepLabels.map((s) => (
               <button
                 key={s.idx}
@@ -376,6 +435,30 @@ export function PolicyGroupsPage() {
           <form onSubmit={handleSave} className="space-y-4">
             {step === 0 && (
               <div className="space-y-3">
+                {!editing && templates.length > 0 && (
+                  <div className="rounded-md border bg-muted/20 p-2.5 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                      <Sparkles className="h-3.5 w-3.5 text-primary" />
+                      {t('groups.templatesTitle')}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">{t('groups.templatesDesc')}</p>
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {templates.map((tpl) => (
+                        <Button
+                          key={tpl.slug}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 text-xs"
+                          onClick={() => applyTemplate(tpl)}
+                        >
+                          <Plus className="h-3 w-3" />
+                          {tpl.name}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <p className="text-xs text-muted-foreground">{t('groups.stepBasicDesc')}</p>
                 {!editing && (
                   <div className="space-y-1">
@@ -385,7 +468,7 @@ export function PolicyGroupsPage() {
                 )}
                 <div className="space-y-1">
                   <Label>{t('common.name')}</Label>
-                  <Input required value={name} onChange={(e) => setName(e.target.value)} placeholder="개발팀" />
+                  <Input required value={name} onChange={(e) => setName(e.target.value)} placeholder={t('groups.namePlaceholder')} />
                 </div>
                 <div className="space-y-1">
                   <Label>{t('common.description')}</Label>
@@ -399,21 +482,50 @@ export function PolicyGroupsPage() {
             )}
 
             {step === 1 && (
-              <div className="space-y-3">
-                <p className="text-xs text-muted-foreground">{t('groups.stepQuotaModelsDesc')}</p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <Label>{t('groups.quotaMode')}</Label>
-                    <Select
-                      value={quotaMode}
-                      onChange={(e) => setQuotaMode(e.target.value as 'unlimited' | 'tokens' | 'usd')}
-                    >
-                      <option value="unlimited">{t('common.unlimited')}</option>
-                      <option value="tokens">{t('common.tokens')}</option>
-                      <option value="usd">USD ($)</option>
-                    </Select>
+              <div className="space-y-4">
+                <p className="text-xs text-muted-foreground">{t('groups.stepQuotaDesc')}</p>
+
+                <div className="space-y-1.5">
+                  <Label>{t('groups.quotaPresetLabel')}</Label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'unlimited', label: t('groups.quotaPresetUnlimited'), desc: t('groups.quotaPresetUnlimitedDesc') },
+                        { id: 'limits', label: t('groups.quotaPresetLimits'), desc: t('groups.quotaPresetLimitsDesc') },
+                        { id: 'none', label: t('groups.quotaPresetNone'), desc: t('groups.quotaPresetNoneDesc') },
+                      ] as Array<{ id: QuotaPreset; label: string; desc: string }>
+                    ).map((opt) => (
+                      <label
+                        key={opt.id}
+                        className={`flex items-start gap-2 rounded-md border p-2.5 cursor-pointer transition-colors ${
+                          quotaPreset === opt.id ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="quota-preset"
+                          className="mt-0.5"
+                          checked={quotaPreset === opt.id}
+                          onChange={() => setQuotaPreset(opt.id)}
+                        />
+                        <span>
+                          <span className="block text-xs font-medium">{opt.label}</span>
+                          <span className="block text-[11px] text-muted-foreground leading-snug">{opt.desc}</span>
+                        </span>
+                      </label>
+                    ))}
                   </div>
-                  {quotaMode !== 'unlimited' && (
+                </div>
+
+                {quotaPreset === 'limits' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label>{t('groups.quotaUnit')}</Label>
+                      <Select value={quotaMode} onChange={(e) => setQuotaMode(e.target.value as 'tokens' | 'usd')}>
+                        <option value="tokens">{t('common.tokens')}</option>
+                        <option value="usd">USD ($)</option>
+                      </Select>
+                    </div>
                     <div className="space-y-1">
                       <Label>{t('groups.quotaLimit')}</Label>
                       <Input
@@ -424,8 +536,8 @@ export function PolicyGroupsPage() {
                         onChange={(e) => setQuotaInput(e.target.value)}
                       />
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
@@ -467,11 +579,36 @@ export function PolicyGroupsPage() {
                   )}
                 </div>
 
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <Label>{t('groups.rpmLimit')}</Label>
-                  <Input type="number" min="0" value={rpmLimit} onChange={(e) => setRpmLimit(Number(e.target.value))} />
+                  <div className="flex items-center gap-2">
+                    <label className="flex items-center gap-2 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={rpmLimit === 0}
+                        onChange={(e) => setRpmLimit(e.target.checked ? 0 : rpmLimit || 60)}
+                      />
+                      {t('groups.rpmUnlimited')}
+                    </label>
+                  </div>
+                  {rpmLimit > 0 && (
+                    <div className="flex items-center gap-2 max-w-xs">
+                      <Input
+                        type="number"
+                        min="1"
+                        value={rpmLimit}
+                        onChange={(e) => setRpmLimit(Number(e.target.value))}
+                      />
+                      <span className="text-xs text-muted-foreground whitespace-nowrap">RPM</span>
+                    </div>
+                  )}
                 </div>
+              </div>
+            )}
 
+            {step === 2 && (
+              <div className="space-y-3">
+                <p className="text-xs text-muted-foreground">{t('groups.stepModelsDesc')}</p>
                 <div className="flex items-center gap-2 pt-1">
                   <Switch checked={allowAllModels} onCheckedChange={setAllowAllModels} />
                   <Label>{t('groups.allowAllModels')}</Label>
@@ -480,55 +617,93 @@ export function PolicyGroupsPage() {
                 {!allowAllModels && (
                   <div className="space-y-1.5 border rounded p-2.5">
                     <Label className="text-xs">{t('groups.allowedModels')}</Label>
-                    <div className="flex flex-wrap gap-2">
-                      {models.map((m) => (
-                        <label key={m.id} className="flex items-center gap-1.5 text-xs cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={allowedModelIDs.includes(m.id)}
-                            onChange={() => toggleModel(m.id)}
-                          />
-                          {m.name}
-                        </label>
-                      ))}
-                    </div>
+                    {models.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">{t('groups.noModelsHint')}</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {models.map((m) => (
+                          <label key={m.id} className="flex items-center gap-1.5 text-xs cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={allowedModelIDs.includes(m.id)}
+                              onChange={() => toggleModel(m.id)}
+                            />
+                            {m.name}
+                          </label>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
-            {step === 2 && (
+            {step === 3 && (
               <div className="space-y-3">
-                <p className="text-xs text-muted-foreground">{t('groups.stepLoggingPermsDesc')}</p>
+                <p className="text-xs text-muted-foreground">{t('groups.stepLoggingDesc')}</p>
                 <div className="space-y-2 border rounded p-2.5">
                   <Label className="text-xs font-semibold">{t('groups.loggingOverrides')}</Label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {[
-                      { label: t('logging.policy1Title'), val: logForceOv, set: setLogForceOv },
-                      { label: t('logging.policy2Title'), val: logUserChoiceOv, set: setLogUserChoiceOv },
-                      { label: t('logging.policy4Title'), val: logSelfViewOv, set: setLogSelfViewOv },
-                      { label: t('logging.policy5Title'), val: logSelfDeleteOv, set: setLogSelfDeleteOv },
-                      { label: t('logging.policy6Title'), val: logSelfUsageOv, set: setLogSelfUsageOv },
-                    ].map((ov) => (
-                      <div key={ov.label} className="space-y-1">
-                        <div className="text-[11px] text-muted-foreground">{ov.label}</div>
-                        <Select
-                          className="h-8 text-xs"
-                          value={ov.val}
-                          onChange={(e) => ov.set(e.target.value as TriState)}
-                        >
-                          <option value="inherit">{t('groups.overrideInherit')}</option>
-                          <option value="true">{t('common.enabled')}</option>
-                          <option value="false">{t('common.disabled')}</option>
-                        </Select>
-                      </div>
-                    ))}
+                  <p className="text-[11px] text-muted-foreground">{t('groups.overrideEffectiveHint')}</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {loggingOverrides.map((ov) => {
+                      const effective =
+                        ov.val === 'inherit' ? (ov.sysVal as boolean | undefined) : ov.val === 'true';
+                      const source =
+                        ov.val === 'inherit' ? t('groups.overrideSourceSystem') : t('groups.overrideSourceGroup');
+                      return (
+                        <div key={ov.key} className="space-y-1">
+                          <div className="text-[11px] font-medium text-muted-foreground">{ov.label}</div>
+                          <Select
+                            className="h-8 text-xs"
+                            value={ov.val}
+                            onChange={(e) => ov.set(e.target.value as TriState)}
+                          >
+                            <option value="inherit">{t('groups.overrideInherit')}</option>
+                            <option value="true">{t('common.enabled')}</option>
+                            <option value="false">{t('common.disabled')}</option>
+                          </Select>
+                          {effective !== undefined ? (
+                            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                              <span>{t('groups.overrideEffectiveLabel')}:</span>
+                              <Badge variant={effective ? 'success' : 'secondary'} className="text-[10px] px-1.5 py-0">
+                                {effective ? t('common.enabled') : t('common.disabled')}
+                              </Badge>
+                              <span>({source})</span>
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-muted-foreground">
+                              {t('groups.overrideEffectiveLabel')}: {source}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
+              </div>
+            )}
 
+            {step === 4 && (
+              <div className="space-y-3">
+                <p className="text-xs text-muted-foreground">{t('groups.stepPermsDesc')}</p>
                 {!editing?.is_admin_group && (
                   <div className="space-y-2 border rounded p-2.5">
                     <Label className="text-xs font-semibold">{t('groups.permissions')}</Label>
+                    {byokPermissionEnabled && byokGloballyDisabled && (
+                      <Alert variant="warning">
+                        <div className="flex items-start gap-2 text-xs">
+                          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                          <div className="space-y-1">
+                            <div>{t('groups.byokGlobalDisabledWarning')}</div>
+                            {hasPermission('admin.settings') && (
+                              <Link to="/admin/routing" className="underline font-medium">
+                                {t('groups.goToRoutingPolicy')}
+                              </Link>
+                            )}
+                          </div>
+                        </div>
+                      </Alert>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {ALL_PERMISSIONS.map((p) => (
                         <label key={p} className="flex items-start gap-2 text-xs cursor-pointer">
@@ -581,13 +756,12 @@ export function PolicyGroupsPage() {
                 <Button type="button" variant="outline" onClick={() => setOpen(false)}>
                   {t('common.cancel')}
                 </Button>
-                {step < 2 ? (
-                  <Button type="button" onClick={() => setStep((s) => (s + 1) as GroupStep)}>
+                {step < 4 && (
+                  <Button type="button" variant="outline" onClick={() => setStep((s) => (s + 1) as GroupStep)}>
                     {t('common.next')}
                   </Button>
-                ) : (
-                  <Button type="submit">{t('common.save')}</Button>
                 )}
+                <Button type="submit">{t('common.save')}</Button>
               </div>
             </div>
           </form>

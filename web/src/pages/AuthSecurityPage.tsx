@@ -522,13 +522,16 @@ export function AuthSecurityPage() {
                 </div>
               </div>
 
-              <Alert>
-                <div className="text-xs space-y-1">
-                  <div className="font-medium">{t('authSecurity.cliRecoveryTitle')}</div>
+              <details className="rounded-md border bg-muted/20 p-3">
+                <summary className="cursor-pointer text-xs font-medium">
+                  {t('authSecurity.cliRecoveryAdvancedTitle')}
+                </summary>
+                <div className="text-xs space-y-1 mt-2 text-muted-foreground">
+                  <div className="font-medium text-foreground">{t('authSecurity.cliRecoveryTitle')}</div>
                   <div className="font-mono">./ai-routing-server reset-2fa user@example.com</div>
                   <div className="font-mono">./ai-routing-server recover-admin admin@example.com</div>
                 </div>
-              </Alert>
+              </details>
             </CardContent>
           </Card>
         )}

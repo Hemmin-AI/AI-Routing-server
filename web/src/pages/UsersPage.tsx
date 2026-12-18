@@ -23,6 +23,7 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { EmptyState } from '@/components/EmptyState';
 
 export function UsersPage() {
   const { t } = useTranslation();
@@ -214,6 +215,13 @@ export function UsersPage() {
             <CardTitle>{t('users.accountsTab')}</CardTitle>
           </CardHeader>
           <CardContent>
+            {users.length === 0 ? (
+              <EmptyState
+                icon={<Users className="h-9 w-9" />}
+                title={t('users.emptyTitle')}
+                description={t('users.emptyDesc')}
+              />
+            ) : (
             <Table>
               <TableHeader>
                 <TableRow>
@@ -275,7 +283,13 @@ export function UsersPage() {
                         </Button>
                       )}
                       {canManageUsers && (
-                        <Button variant="outline" size="sm" onClick={() => openKeys(u)} title={t('users.keys')}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openKeys(u)}
+                          title={t('users.keys')}
+                          aria-label={t('users.keys')}
+                        >
                           <KeyRound className="h-3.5 w-3.5" />
                         </Button>
                       )}
@@ -285,6 +299,7 @@ export function UsersPage() {
                           size="sm"
                           onClick={() => handleReset2FA(u)}
                           title={t('users.reset2fa')}
+                          aria-label={t('users.reset2fa')}
                         >
                           <ShieldOff className="h-3.5 w-3.5" />
                         </Button>
@@ -294,6 +309,7 @@ export function UsersPage() {
                 ))}
               </TableBody>
             </Table>
+            )}
           </CardContent>
         </Card>
       ) : (
@@ -310,7 +326,17 @@ export function UsersPage() {
           </CardHeader>
           <CardContent>
             {invites.length === 0 ? (
-              <div className="text-sm text-muted-foreground">{t('invites.empty')}</div>
+              <EmptyState
+                icon={<Ticket className="h-9 w-9" />}
+                title={t('invites.emptyTitle')}
+                description={t('invites.empty')}
+                action={
+                  <Button onClick={() => setInviteOpen(true)}>
+                    <Plus className="h-4 w-4" />
+                    {t('invites.create')}
+                  </Button>
+                }
+              />
             ) : (
               <Table>
                 <TableHeader>
@@ -357,6 +383,8 @@ export function UsersPage() {
                             <Button
                               variant="destructive"
                               size="sm"
+                              aria-label={t('common.delete')}
+                              title={t('common.delete')}
                               onClick={async () => {
                                 await api.revokeInvite(inv.id);
                                 await load();

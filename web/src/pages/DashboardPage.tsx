@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ShieldCheck } from 'lucide-react';
-import { api, APIError, type AdminSummaryResponse, type PolicyGroup, type UsageTotals } from '@/lib/api';
+import { api, APIError, type AdminSummaryResponse, type PolicyGroup, type UsageTotals, type UserLogEntry } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost, type DisplaySettings } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
-import { formatQuotaModeLabel, formatResetCycleLabel } from '@/lib/labels';
+import { formatLogStatusLabel, formatQuotaModeLabel, formatResetCycleLabel } from '@/lib/labels';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
@@ -39,6 +39,7 @@ export function DashboardPage() {
   const [adminSummary, setAdminSummary] = useState<AdminSummaryResponse | null>(null);
   const [activeKeyCount, setActiveKeyCount] = useState(0);
   const [usageBlocked, setUsageBlocked] = useState(false);
+  const [recentLogs, setRecentLogs] = useState<UserLogEntry[]>([]);
 
   useEffect(() => {
     api
@@ -55,6 +56,12 @@ export function DashboardPage() {
       setUsageBlocked(true);
       return;
     }
+    if (hasPermission('self.usage')) {
+      api
+        .myLogs(new URLSearchParams({ limit: '5', offset: '0' }))
+        .then((res) => setRecentLogs(res.logs || []))
+        .catch(() => setRecentLogs([]));
+    }
     api
       .myUsage()
       .then((res) => {
@@ -66,7 +73,7 @@ export function DashboardPage() {
           setUsageBlocked(true);
         }
       });
-  }, [effectiveLogging]);
+  }, [effectiveLogging, hasPermission]);
 
   if (!data && !usageBlocked) {
     return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
@@ -91,73 +98,28 @@ export function DashboardPage() {
       adminSummary.virtual_model_count === 0 ||
       activeKeyCount === 0);
 
-  const checklistSteps: ChecklistStep[] =
-    canSetupAdmin && adminSummary
-      ? [
-          {
-            id: 'providers',
-            title: t('checklist.adminStep1Title'),
-            desc: t('checklist.adminStep1Desc', {
-              providers: adminSummary.provider_count,
-              upstreams: adminSummary.upstream_model_count,
-            }),
-            done: adminSummary.provider_count > 0 && adminSummary.upstream_model_count > 0,
-            to: '/admin/providers',
-            actionLabel: t('nav.providers'),
-          },
-          {
-            id: 'models',
-            title: t('checklist.adminStep2Title'),
-            desc: t('checklist.adminStep2Desc', { count: adminSummary.virtual_model_count }),
-            done: adminSummary.virtual_model_count > 0,
-            to: '/admin/models',
-            actionLabel: t('nav.virtualModels'),
-          },
-          {
-            id: 'groups',
-            title: t('checklist.adminStep3Title'),
-            desc:
-              adminSummary.default_user_group_quota_mode === 'unlimited' ||
-              adminSummary.default_user_group_quota_limit > 0
-                ? t('checklist.adminStep3OpenDesc')
-                : t('checklist.adminStep3ZeroDesc'),
-            done:
-              adminSummary.default_user_group_quota_mode === 'unlimited' ||
-              adminSummary.default_user_group_quota_limit > 0,
-            to: '/admin/groups',
-            actionLabel: t('nav.policyGroups'),
-          },
-          {
-            id: 'keys',
-            title: t('checklist.adminStep4Title'),
-            desc: t('checklist.adminStep4Desc', { count: activeKeyCount }),
-            done: activeKeyCount > 0,
-            to: '/keys',
-            actionLabel: t('nav.apiKeys'),
-          },
-        ]
-      : [
-          {
-            id: 'quota',
-            title: t('checklist.userStep1Title'),
-            desc: isBlockedZero ? t('dashboard.quotaZeroWarning') : t('checklist.userStep1ReadyDesc'),
-            done: !isBlockedZero,
-          },
-          {
-            id: 'keys',
-            title: t('checklist.userStep2Title'),
-            desc: t('checklist.adminStep4Desc', { count: activeKeyCount }),
-            done: activeKeyCount > 0,
-            to: '/keys',
-            actionLabel: t('nav.apiKeys'),
-          },
-          {
-            id: 'connect',
-            title: t('checklist.userStep3Title'),
-            desc: t('checklist.userStep3Desc'),
-            done: activeKeyCount > 0 && (data?.allowed_models?.length ?? 0) > 0,
-          },
-        ];
+  const checklistSteps: ChecklistStep[] = [
+    {
+      id: 'quota',
+      title: t('checklist.userStep1Title'),
+      desc: isBlockedZero ? t('dashboard.quotaZeroWarning') : t('checklist.userStep1ReadyDesc'),
+      done: !isBlockedZero,
+    },
+    {
+      id: 'keys',
+      title: t('checklist.userStep2Title'),
+      desc: t('checklist.adminStep4Desc', { count: activeKeyCount }),
+      done: activeKeyCount > 0,
+      to: '/keys',
+      actionLabel: t('nav.apiKeys'),
+    },
+    {
+      id: 'connect',
+      title: t('checklist.userStep3Title'),
+      desc: t('checklist.userStep3Desc'),
+      done: activeKeyCount > 0 && (data?.allowed_models?.length ?? 0) > 0,
+    },
+  ];
 
   return (
     <div className="space-y-6">
@@ -169,10 +131,21 @@ export function DashboardPage() {
       {isBlockedZero && <Alert variant="warning">{t('dashboard.quotaZeroWarning')}</Alert>}
       {usageBlocked && <Alert variant="warning">{t('dashboard.usageViewDisabled')}</Alert>}
 
-      {(adminSetupNeeded || (!isAdmin && activeKeyCount === 0)) && (
+      {adminSetupNeeded && (
+        <Alert variant="warning">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span>{t('dashboard.adminSetupNotice')}</span>
+            <Button asChild variant="outline" size="sm">
+              <Link to="/admin">{t('dashboard.goToAdminDashboard')}</Link>
+            </Button>
+          </div>
+        </Alert>
+      )}
+
+      {!isAdmin && activeKeyCount === 0 && (
         <QuickStartChecklist
-          title={canSetupAdmin ? t('checklist.adminTitle') : t('checklist.userTitle')}
-          description={canSetupAdmin ? t('checklist.adminDesc') : t('checklist.userDesc')}
+          title={t('checklist.userTitle')}
+          description={t('checklist.userDesc')}
           steps={checklistSteps}
         />
       )}
@@ -270,6 +243,47 @@ export function DashboardPage() {
           </CardContent>
         </Card>
       )}
+
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle>{t('dashboard.recentRequests')}</CardTitle>
+            <Button asChild variant="outline" size="sm">
+              <Link to="/logs">{t('dashboard.viewAllLogs')}</Link>
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {recentLogs.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{t('logs.noLogs')}</p>
+          ) : (
+            <div className="space-y-1.5">
+              {recentLogs.map((l) => (
+                <div
+                  key={l.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-mono font-medium truncate">{l.requested_model}</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {formatDateTime(l.created_at)} · {l.api_key_name || '-'}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <span className="text-muted-foreground">{formatTokens(l.total_tokens)} tok</span>
+                    <span className="font-medium">
+                      {l.is_byok ? <Badge variant="outline">BYOK</Badge> : formatCost(l.cost_nano_usd, data?.display)}
+                    </span>
+                    <Badge variant={l.status === 'success' ? 'success' : 'destructive'}>
+                      {formatLogStatusLabel(t, l.status)}
+                    </Badge>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <div className="grid gap-4 md:grid-cols-2">
         {data && (

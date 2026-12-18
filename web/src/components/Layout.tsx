@@ -19,6 +19,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   Users,
   X,
@@ -38,6 +39,12 @@ interface NavItem {
   show: boolean;
 }
 
+interface NavSection {
+  id: string;
+  title: string;
+  items: NavItem[];
+}
+
 function loadCollapsedSections(): Record<string, boolean> {
   try {
     const raw = localStorage.getItem('air_nav_collapsed');
@@ -47,6 +54,13 @@ function loadCollapsedSections(): Record<string, boolean> {
   } catch {
     return {};
   }
+}
+
+function isItemActive(to: string, pathname: string, search: string): boolean {
+  const [toPath, toQuery] = to.split('?');
+  if (pathname !== toPath) return false;
+  if (!toQuery) return search === '';
+  return search === `?${toQuery}`;
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -74,7 +88,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
   };
 
   const canViewAdminLogs = hasPermission('admin.logs.metadata') || hasPermission('admin.logs.scoped.metadata');
-
   const userNav: NavItem[] = [
     { to: '/', label: t('nav.dashboard'), icon: LayoutDashboard, show: true },
     { to: '/keys', label: t('nav.apiKeys'), icon: KeyRound, show: hasPermission('self.keys') || hasPermission('self.byok') },
@@ -84,8 +97,25 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   const adminOpsNav: NavItem[] = [
     { to: '/admin', label: t('nav.adminOverview'), icon: LayoutDashboard, show: canViewAdminLogs || isAdmin },
-    { to: '/admin/providers', label: t('nav.providers'), icon: Cpu, show: hasPermission('admin.providers') || hasPermission('admin.models') },
+    { to: '/admin/logs', label: t('nav.adminLogs'), icon: ScrollText, show: canViewAdminLogs },
+    { to: '/admin/audit', label: t('nav.auditLogs'), icon: ScrollText, show: hasPermission('admin.logs.metadata') },
+  ].filter((x) => x.show);
+
+  const adminRoutingNav: NavItem[] = [
+    {
+      to: '/admin/providers',
+      label: t('nav.providers'),
+      icon: Cpu,
+      show: hasPermission('admin.providers') || hasPermission('admin.models'),
+    },
+    {
+      to: '/admin/providers?tab=upstreams',
+      label: t('nav.upstreamModels'),
+      icon: Database,
+      show: hasPermission('admin.providers') || hasPermission('admin.models'),
+    },
     { to: '/admin/models', label: t('nav.virtualModels'), icon: Bot, show: hasPermission('admin.models') },
+    { to: '/admin/routing', label: t('nav.routingPolicy'), icon: SlidersHorizontal, show: hasPermission('admin.settings') },
   ].filter((x) => x.show);
 
   const adminUsersNav: NavItem[] = [
@@ -94,31 +124,41 @@ export function Layout({ children }: { children: React.ReactNode }) {
   ].filter((x) => x.show);
 
   const adminPrivacyNav: NavItem[] = [
-    { to: '/admin/logs', label: t('nav.adminLogs'), icon: ScrollText, show: canViewAdminLogs },
+    { to: '/admin/auth', label: t('nav.authSecurity'), icon: Lock, show: hasPermission('admin.settings') },
     { to: '/admin/logging', label: t('nav.loggingPolicy'), icon: Database, show: hasPermission('admin.settings') },
+    {
+      to: '/admin/logging?tab=masking',
+      label: t('nav.maskingPolicy'),
+      icon: ShieldCheck,
+      show: hasPermission('admin.settings'),
+    },
     { to: '/admin/legal', label: t('nav.legalDocs'), icon: FileText, show: hasPermission('admin.settings') },
   ].filter((x) => x.show);
 
   const adminSystemNav: NavItem[] = [
-    { to: '/admin/auth', label: t('nav.authSecurity'), icon: Lock, show: hasPermission('admin.settings') },
-    { to: '/admin/settings', label: t('nav.settings'), icon: Settings, show: hasPermission('admin.settings') },
+    { to: '/admin/settings', label: t('nav.systemGeneral'), icon: Settings, show: hasPermission('admin.settings') },
+    { to: '/admin/settings?tab=currency', label: t('nav.systemCurrency'), icon: Activity, show: hasPermission('admin.settings') },
+    { to: '/admin/settings?tab=smtp', label: t('nav.systemSMTP'), icon: Settings, show: hasPermission('admin.settings') },
   ].filter((x) => x.show);
 
   const showLegalLink = Boolean(legalConsent?.legal_enabled || status?.legal_enabled);
 
-  const navSections: Array<{ id: string; title: string; items: NavItem[] }> = [
+  const navSections: NavSection[] = [
     { id: 'user', title: t('nav.userSection'), items: userNav },
     ...(isAdmin
       ? [
           { id: 'ops', title: t('nav.adminOpsSection'), items: adminOpsNav },
+          { id: 'routing', title: t('nav.adminRoutingSection'), items: adminRoutingNav },
           { id: 'users', title: t('nav.adminUsersSection'), items: adminUsersNav },
           { id: 'privacy', title: t('nav.adminPrivacySection'), items: adminPrivacyNav },
           { id: 'system', title: t('nav.adminSystemSection'), items: adminSystemNav },
         ]
       : []),
-  ];
+  ].filter((sec) => sec.items.length > 0);
 
-  const activeSectionId = navSections.find((sec) => sec.items.some((item) => item.to === location.pathname))?.id;
+  const activeSectionId = navSections.find((sec) =>
+    sec.items.some((item) => isItemActive(item.to, location.pathname, location.search)),
+  )?.id;
 
   useEffect(() => {
     if (!activeSectionId) return;
@@ -146,7 +186,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     });
   };
 
-  const renderSection = (id: string, title: string, items: NavItem[]) => {
+  const renderSection = (section: NavSection) => {
+    const { id, title, items } = section;
     if (items.length === 0) return null;
     const isCollapsed = Boolean(collapsedSections[id]);
     return (
@@ -155,7 +196,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           type="button"
           aria-expanded={!isCollapsed}
           onClick={() => toggleSection(id)}
-          className="w-full flex items-center justify-between px-2 py-0.5 mb-0.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors rounded"
+          className="w-full flex items-center justify-between px-2 py-0.5 mb-0 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors rounded"
         >
           <span className="truncate">{title}</span>
           {isCollapsed ? (
@@ -168,13 +209,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <div className="space-y-0.5">
             {items.map((item) => {
               const Icon = item.icon;
-              const active = location.pathname === item.to;
+              const active = isItemActive(item.to, location.pathname, location.search);
               return (
                 <Link
                   key={item.to}
                   to={item.to}
                   className={cn(
-                    'flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] leading-5 font-medium transition-colors',
+                    'flex items-center gap-2 rounded-md px-2 py-1 text-[12.5px] leading-4 font-medium transition-colors',
                     active ? 'bg-primary text-primary-foreground' : 'text-foreground/80 hover:bg-accent',
                   )}
                 >
@@ -207,8 +248,21 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </Button>
       </div>
 
-      <nav className="flex-1 px-2.5 py-2 space-y-2.5 overflow-y-auto">
-        {navSections.map((sec) => renderSection(sec.id, sec.title, sec.items))}
+      <nav className="flex-1 px-2 py-1.5 space-y-1.5 overflow-y-auto">
+        {renderSection(navSections[0])}
+        {isAdmin && navSections.length > 1 && (
+          <>
+            <div className="flex items-center gap-1.5 px-2 pt-1.5 pb-0.5 border-t">
+              <Shield className="h-3.5 w-3.5 text-primary shrink-0" />
+              <span className="text-[11px] font-bold uppercase tracking-wider text-primary/90 truncate">
+                {t('nav.adminConsole')}
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {navSections.slice(1).map((sec) => renderSection(sec))}
+            </div>
+          </>
+        )}
       </nav>
 
       <div className="px-2.5 py-2 border-t space-y-1.5">

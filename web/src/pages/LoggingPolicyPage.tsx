@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
@@ -30,8 +31,20 @@ const PRESET_KEYS: Array<keyof MaskingPresets> = [
   'phone',
 ];
 
+type LoggingTab = 'policy' | 'retention' | 'masking';
+
+function parseLoggingTab(raw: string | null): LoggingTab {
+  if (raw === 'retention' || raw === 'masking') return raw;
+  return 'policy';
+}
+
 export function LoggingPolicyPage() {
   const { t } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = parseLoggingTab(searchParams.get('tab'));
+  const applyTab = (next: LoggingTab) => {
+    setSearchParams(next === 'policy' ? {} : { tab: next }, { replace: true });
+  };
   const { refreshProfile } = useAuth();
   const [savedSettings, setSavedSettings] = useState<SystemSettings | null>(null);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
@@ -218,10 +231,33 @@ export function LoggingPolicyPage() {
         <p className="text-sm text-muted-foreground mt-1">{t('logging.subtitle')}</p>
       </div>
 
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('logging.title')}>
+        {(
+          [
+            { id: 'policy', label: t('logging.tabPolicy') },
+            { id: 'retention', label: t('logging.tabRetention') },
+            { id: 'masking', label: t('logging.tabMasking') },
+          ] as Array<{ id: LoggingTab; label: string }>
+        ).map((item) => (
+          <Button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.id}
+            variant={tab === item.id ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => applyTab(item.id)}
+          >
+            {item.label}
+          </Button>
+        ))}
+      </div>
+
       {error && <Alert variant="destructive">{error}</Alert>}
       {notice && <Alert variant="success">{notice}</Alert>}
 
       <form onSubmit={handleSave} className="space-y-6">
+        {tab === 'policy' && (
         <Card>
           <CardHeader>
             <CardTitle>{t('logging.policyCardTitle')}</CardTitle>
@@ -268,7 +304,10 @@ export function LoggingPolicyPage() {
             ))}
           </CardContent>
         </Card>
+        )}
 
+        {tab === 'retention' && (
+        <>
         <Card>
           <CardHeader>
             <CardTitle>{t('logging.retentionTitle')}</CardTitle>
@@ -297,17 +336,6 @@ export function LoggingPolicyPage() {
                   />
                 </div>
               )}
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  loadPreview(effectiveRetentionDays);
-                  setConfirmRetentionOpen(true);
-                }}
-              >
-                <Play className="h-4 w-4" />
-                {t('logging.runRetentionNow')}
-              </Button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs">
@@ -355,6 +383,44 @@ export function LoggingPolicyPage() {
           </CardContent>
         </Card>
 
+        <Card className="border-destructive/50">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-destructive">
+              <AlertTriangle className="h-4 w-4" />
+              {t('logging.dangerZoneTitle')}
+            </CardTitle>
+            <CardDescription>{t('logging.dangerZoneDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/5 p-3">
+              <div className="text-xs space-y-1">
+                <div className="font-medium text-foreground">{t('logging.runRetentionNow')}</div>
+                <div className="text-muted-foreground">
+                  {t('logging.dangerZoneTargets', {
+                    bodies: preview?.expired_bodies ?? 0,
+                    states: preview?.expired_states ?? 0,
+                  })}
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                onClick={() => {
+                  loadPreview(effectiveRetentionDays);
+                  setConfirmRetentionOpen(true);
+                }}
+              >
+                <Play className="h-3.5 w-3.5" />
+                {t('logging.runRetentionNow')}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+        </>
+        )}
+
+        {tab === 'masking' && (
         <Card>
           <CardHeader>
             <div className="flex items-center justify-between gap-4">
@@ -419,7 +485,14 @@ export function LoggingPolicyPage() {
                       checked={rule.enabled}
                       onCheckedChange={(v) => updateCustomRule(idx, { enabled: v })}
                     />
-                    <Button type="button" variant="ghost" size="icon" onClick={() => removeCustomRule(idx)}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={t('common.delete')}
+                      title={t('common.delete')}
+                      onClick={() => removeCustomRule(idx)}
+                    >
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </div>
@@ -455,6 +528,7 @@ export function LoggingPolicyPage() {
             </div>
           </CardContent>
         </Card>
+        )}
 
         <div className="flex justify-end">
           <Button type="submit" disabled={!loggingDirty}>

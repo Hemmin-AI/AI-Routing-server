@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, KeyRound, Trash2 } from 'lucide-react';
+import { Activity, Eye, KeyRound, Trash2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import {
   api,
   APIError,
@@ -20,6 +21,7 @@ import { Button } from '@/components/ui/button';
 import { Alert } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ConversationBodyDialog } from '@/components/ConversationBodyDialog';
+import { EmptyState } from '@/components/EmptyState';
 
 export function UsageLogsPage() {
   const { t } = useTranslation();
@@ -185,7 +187,16 @@ export function UsageLogsPage() {
         </CardHeader>
         <CardContent>
           {logs.length === 0 ? (
-            <div className="text-sm text-muted-foreground">{t('logs.noLogs')}</div>
+            <EmptyState
+              icon={<Activity className="h-9 w-9" />}
+              title={t('logs.emptyUserTitle')}
+              description={t('logs.noLogs')}
+              action={
+                <Button asChild variant="outline" size="sm">
+                  <Link to="/keys">{t('nav.apiKeys')}</Link>
+                </Button>
+              }
+            />
           ) : (
             <Table>
               <TableHeader>

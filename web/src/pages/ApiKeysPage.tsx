@@ -317,7 +317,7 @@ export function ApiKeysPage() {
             <div className="flex flex-wrap gap-2">
               {!byokSystemEnabled && canManageSettings && (
                 <Button asChild variant="outline" size="sm">
-                  <Link to="/admin/settings#routing">{t('byok.goToSystemSettings')}</Link>
+                  <Link to="/admin/routing">{t('byok.goToSystemSettings')}</Link>
                 </Button>
               )}
               {!hasBYOKPerm && canManageGroups && (

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ShieldCheck, UserCircle2, Database } from 'lucide-react';
 import { api, APIError } from '@/lib/api';
@@ -12,8 +12,20 @@ import { Label } from '@/components/ui/label';
 import { Alert } from '@/components/ui/alert';
 import { TotpModal } from '@/components/TotpModal';
 
+type AccountTab = 'profile' | 'security' | 'privacy';
+
+function parseAccountTab(raw: string | null): AccountTab {
+  if (raw === 'security' || raw === 'privacy') return raw;
+  return 'profile';
+}
+
 export function AccountSecurityPage() {
   const { t } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = parseAccountTab(searchParams.get('tab'));
+  const applyTab = (next: AccountTab) => {
+    setSearchParams(next === 'profile' ? {} : { tab: next }, { replace: true });
+  };
   const { user, effectiveLogging, totpStatus, hasPermission, refreshProfile } = useAuth();
   const [totpOpen, setTotpOpen] = useState(false);
   const [savingPref, setSavingPref] = useState(false);
@@ -47,7 +59,30 @@ export function AccountSecurityPage() {
       {error && <Alert variant="destructive">{error}</Alert>}
       {notice && <Alert variant="success">{notice}</Alert>}
 
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('account.title')}>
+        {(
+          [
+            { id: 'profile', label: t('account.tabProfile') },
+            { id: 'security', label: t('account.tabSecurity') },
+            { id: 'privacy', label: t('account.tabPrivacy') },
+          ] as Array<{ id: AccountTab; label: string }>
+        ).map((item) => (
+          <Button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.id}
+            variant={tab === item.id ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => applyTab(item.id)}
+          >
+            {item.label}
+          </Button>
+        ))}
+      </div>
+
       {/* Profile Summary Card */}
+      {tab === 'profile' && (
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -85,8 +120,10 @@ export function AccountSecurityPage() {
           </dl>
         </CardContent>
       </Card>
+      )}
 
       {/* 2FA Card */}
+      {tab === 'security' && (
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -125,9 +162,10 @@ export function AccountSecurityPage() {
           </CardContent>
         )}
       </Card>
+      )}
 
       {/* Conversation Logging & Data Sharing Card */}
-      {effectiveLogging && (
+      {tab === 'privacy' && effectiveLogging && (
         <Card>
           <CardHeader>
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -187,6 +225,10 @@ export function AccountSecurityPage() {
             )}
           </CardContent>
         </Card>
+      )}
+
+      {tab === 'privacy' && !effectiveLogging && (
+        <Alert>{t('account.privacyUnavailable')}</Alert>
       )}
 
       <TotpModal open={totpOpen} onOpenChange={setTotpOpen} />

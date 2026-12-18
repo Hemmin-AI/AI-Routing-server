@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Pencil, Plug, Plus, Trash2 } from 'lucide-react';
 import { api, APIError, type ProviderInstance, type UpstreamModel } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatMTokToUSDInput, parseUSDInputToMTokNano } from '@/lib/currency';
@@ -15,6 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { EmptyState } from '@/components/EmptyState';
 
 const ADAPTER_TYPES = [
   'openai_chat',
@@ -46,6 +48,11 @@ interface KeyPoolDraft {
 
 export function ProvidersPage() {
   const { t } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = searchParams.get('tab') === 'upstreams' ? 'upstreams' : 'providers';
+  const applyTab = (next: 'providers' | 'upstreams') => {
+    setSearchParams(next === 'upstreams' ? { tab: 'upstreams' } : {}, { replace: true });
+  };
   const { hasPermission } = useAuth();
   const canManageProviders = hasPermission('admin.providers');
   const canManageModels = hasPermission('admin.models');
@@ -292,15 +299,18 @@ export function ProvidersPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold">{t('providers.title')}</h1>
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold break-keep">{t('providers.title')}</h1>
+          <p className="text-sm text-muted-foreground mt-1">{t('providers.subtitle')}</p>
+        </div>
         <div className="flex gap-2">
-          {canManageModels && (
+          {canManageModels && tab === 'upstreams' && (
             <Button variant="outline" onClick={() => openNewUM('')} disabled={providers.length === 0}>
               <Plus className="h-4 w-4" />
               {t('providers.addUpstream')}
             </Button>
           )}
-          {canManageProviders && (
+          {canManageProviders && tab === 'providers' && (
             <Button onClick={openNewProvider}>
               <Plus className="h-4 w-4" />
               {t('providers.addProvider')}
@@ -309,15 +319,55 @@ export function ProvidersPage() {
         </div>
       </div>
 
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('providers.title')}>
+        <Button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'providers'}
+          variant={tab === 'providers' ? 'default' : 'outline'}
+          size="sm"
+          onClick={() => applyTab('providers')}
+        >
+          {t('providers.instancesTitle')}
+        </Button>
+        <Button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'upstreams'}
+          variant={tab === 'upstreams' ? 'default' : 'outline'}
+          size="sm"
+          onClick={() => applyTab('upstreams')}
+        >
+          {t('providers.upstreamModels')}
+        </Button>
+      </div>
+
       {error && <Alert variant="destructive">{error}</Alert>}
       {compatNotice && <Alert variant="success">{compatNotice}</Alert>}
 
+      {tab === 'providers' && (
       <Card>
         <CardHeader>
           <CardTitle>{t('providers.instancesTitle')}</CardTitle>
           <CardDescription>{t('providers.instanceCount', { count: providers.length })}</CardDescription>
         </CardHeader>
         <CardContent>
+          {providers.length === 0 ? (
+            <EmptyState
+              icon={<Plug className="h-9 w-9" />}
+              title={t('providers.emptyTitle')}
+              description={t('providers.emptyDesc')}
+              hint={t('providers.emptyHint')}
+              action={
+                canManageProviders ? (
+                  <Button onClick={openNewProvider}>
+                    <Plus className="h-4 w-4" />
+                    {t('providers.addProvider')}
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
           <Table>
             <TableHeader>
               <TableRow>
@@ -360,12 +410,20 @@ export function ProvidersPage() {
                   <TableCell className="flex gap-1.5">
                     {canManageProviders && (
                       <>
-                        <Button variant="outline" size="sm" onClick={() => openEditProvider(p)}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={t('common.edit')}
+                          title={t('common.edit')}
+                          onClick={() => openEditProvider(p)}
+                        >
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
                         <Button
                           variant="destructive"
                           size="sm"
+                          aria-label={t('common.delete')}
+                          title={t('common.delete')}
                           onClick={async () => {
                             await api.deleteProvider(p.id);
                             await load();
@@ -380,14 +438,42 @@ export function ProvidersPage() {
               ))}
             </TableBody>
           </Table>
+          )}
         </CardContent>
       </Card>
+      )}
 
+      {tab === 'upstreams' && (
+      <>
       <Card>
         <CardHeader>
           <CardTitle>{t('providers.upstreamModels')}</CardTitle>
         </CardHeader>
         <CardContent>
+          {upstreams.length === 0 ? (
+            <EmptyState
+              icon={<Plug className="h-9 w-9" />}
+              title={t('providers.upstreamEmptyTitle')}
+              description={
+                providers.length === 0
+                  ? t('providers.upstreamNeedsProvider')
+                  : t('providers.upstreamEmptyDesc')
+              }
+              action={
+                canManageModels && providers.length > 0 ? (
+                  <Button variant="outline" onClick={() => openNewUM('')}>
+                    <Plus className="h-4 w-4" />
+                    {t('providers.addUpstream')}
+                  </Button>
+                ) : canManageProviders && providers.length === 0 ? (
+                  <Button variant="outline" onClick={openNewProvider}>
+                    <Plus className="h-4 w-4" />
+                    {t('providers.addProvider')}
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
           <Table>
             <TableHeader>
               <TableRow>
@@ -416,12 +502,20 @@ export function ProvidersPage() {
                   <TableCell className="flex gap-1.5">
                     {canManageModels && (
                       <>
-                        <Button variant="outline" size="sm" onClick={() => openEditUM(u)}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={t('common.edit')}
+                          title={t('common.edit')}
+                          onClick={() => openEditUM(u)}
+                        >
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
                         <Button
                           variant="destructive"
                           size="sm"
+                          aria-label={t('common.delete')}
+                          title={t('common.delete')}
                           onClick={async () => {
                             await api.deleteUpstreamModel(u.id);
                             await load();
@@ -436,6 +530,7 @@ export function ProvidersPage() {
               ))}
             </TableBody>
           </Table>
+          )}
         </CardContent>
       </Card>
 
@@ -482,6 +577,8 @@ export function ProvidersPage() {
             </details>
           </CardContent>
         </Card>
+      )}
+      </>
       )}
 
       <Dialog open={provOpen} onOpenChange={setProvOpen}>

@@ -20,6 +20,7 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { EmptyState } from '@/components/EmptyState';
 import { MarkdownView } from '@/components/MarkdownView';
 import { LegalSummaryBanner } from '@/components/LegalSummaryBanner';
 import { pickLegalTranslation } from '@/components/LegalViewerModal';
@@ -195,6 +196,19 @@ export function LegalDocumentsPage() {
           <CardDescription>{t('legal.documentsListDesc')}</CardDescription>
         </CardHeader>
         <CardContent>
+          {docs.length === 0 ? (
+            <EmptyState
+              icon={<FileText className="h-9 w-9" />}
+              title={t('legal.emptyTitle')}
+              description={t('legal.emptyDesc')}
+              action={
+                <Button onClick={openNew}>
+                  <Plus className="h-4 w-4" />
+                  {t('legal.addDocument')}
+                </Button>
+              }
+            />
+          ) : (
           <Table>
             <TableHeader>
               <TableRow>
@@ -233,12 +247,20 @@ export function LegalDocumentsPage() {
                       </Badge>
                     </TableCell>
                     <TableCell className="flex gap-1.5">
-                      <Button variant="outline" size="sm" onClick={() => openEdit(d)}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label={t('common.edit')}
+                        title={t('common.edit')}
+                        onClick={() => openEdit(d)}
+                      >
                         <Pencil className="h-3.5 w-3.5" />
                       </Button>
                       <Button
                         variant="destructive"
                         size="sm"
+                        aria-label={t('common.delete')}
+                        title={t('common.delete')}
                         onClick={async () => {
                           try {
                             await api.deleteLegalDocument(d.id);
@@ -256,6 +278,7 @@ export function LegalDocumentsPage() {
               })}
             </TableBody>
           </Table>
+          )}
         </CardContent>
       </Card>
 

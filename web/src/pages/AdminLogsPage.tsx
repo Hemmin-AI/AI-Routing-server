@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronUp, Download, Eye, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Eye, ScrollText, SlidersHorizontal, Trash2 } from 'lucide-react';
 import {
   api,
   APIError,
@@ -26,6 +26,7 @@ import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ConversationBodyDialog } from '@/components/ConversationBodyDialog';
+import { EmptyState } from '@/components/EmptyState';
 
 const PROTOCOL_OPTIONS = [
   'openai_chat',
@@ -38,7 +39,7 @@ const PROTOCOL_OPTIONS = [
 
 const STATUS_OPTIONS = ['success', 'error', 'quota_exceeded', 'rate_limited', 'aborted'];
 
-export function AdminLogsPage() {
+export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'requests' | 'audit' } = {}) {
   const { t } = useTranslation();
   const { display, hasPermission } = useAuth();
   const canAudit = hasPermission('admin.logs.metadata');
@@ -46,7 +47,8 @@ export function AdminLogsPage() {
   const canHardDelete = hasPermission('admin.logs.delete');
   const canExport = hasPermission('admin.logs.export');
 
-  const [tab, setTab] = useState<'requests' | 'audit'>('requests');
+  const auditOnly = initialTab === 'audit';
+  const [tab, setTab] = useState<'requests' | 'audit'>(initialTab);
   const [scopeAll, setScopeAll] = useState(true);
   const [users, setUsers] = useState<User[]>([]);
   const [policyGroups, setPolicyGroups] = useState<PolicyGroup[]>([]);
@@ -324,19 +326,23 @@ export function AdminLogsPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">{t('nav.adminLogs')}</h1>
-          <p className="text-sm text-muted-foreground mt-1">{t('logs.adminSubtitle')}</p>
+          <h1 className="text-2xl font-bold">{auditOnly ? t('nav.auditLogs') : t('nav.adminLogs')}</h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            {auditOnly ? t('logs.auditSubtitle') : t('logs.adminSubtitle')}
+          </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant={tab === 'requests' ? 'default' : 'outline'} size="sm" onClick={() => setTab('requests')}>
-            {t('logs.requestLogsTab')}
-          </Button>
-          {canAudit && (
-            <Button variant={tab === 'audit' ? 'default' : 'outline'} size="sm" onClick={() => setTab('audit')}>
-              {t('logs.auditLogsTab')}
+        {!auditOnly && (
+          <div className="flex flex-wrap gap-2">
+            <Button variant={tab === 'requests' ? 'default' : 'outline'} size="sm" onClick={() => setTab('requests')}>
+              {t('logs.requestLogsTab')}
             </Button>
-          )}
-        </div>
+            {canAudit && (
+              <Button variant={tab === 'audit' ? 'default' : 'outline'} size="sm" onClick={() => setTab('audit')}>
+                {t('logs.auditLogsTab')}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
       {!scopeAll && <Alert variant="warning">{t('logs.scopedBanner')}</Alert>}
@@ -540,111 +546,114 @@ export function AdminLogsPage() {
             </div>
           </CardHeader>
           <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  {canHardDelete && (
-                    <TableHead className="w-8">
-                      <input
-                        type="checkbox"
-                        aria-label="Select all deletable logs"
-                        checked={deletableLogs.length > 0 && selectedLogIDs.length === deletableLogs.length}
-                        disabled={deletableLogs.length === 0}
-                        onChange={toggleSelectAll}
-                      />
-                    </TableHead>
-                  )}
-                  <TableHead>{t('common.createdAt')}</TableHead>
-                  <TableHead>{t('logs.accountKeyCol')}</TableHead>
-                  <TableHead>{t('logs.requestedModel')}</TableHead>
-                  <TableHead>{t('logs.routingTarget')}</TableHead>
-                  <TableHead>{t('common.tokens')}</TableHead>
-                  <TableHead>{t('common.cost')}</TableHead>
-                  <TableHead>{t('common.status')}</TableHead>
-                  <TableHead>{t('logs.bodyColumn')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {logs.map((l) => {
-                  const bodyAvailable = l.body_logged && !l.body_hard_deleted_at && !l.body_expired_at;
-                  return (
-                    <TableRow key={l.id}>
+            {logs.length === 0 ? (
+              <EmptyState
+                icon={<ScrollText className="h-9 w-9" />}
+                title={t('logs.emptyTitle')}
+                description={t('logs.emptyDesc')}
+              />
+            ) : (
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
                       {canHardDelete && (
-                        <TableCell>
+                        <TableHead className="w-8">
                           <input
                             type="checkbox"
-                            disabled={!bodyAvailable}
-                            checked={selectedLogIDs.includes(l.id)}
-                            onChange={() => toggleSelectLog(l.id)}
+                            aria-label="Select all deletable logs"
+                            checked={deletableLogs.length > 0 && selectedLogIDs.length === deletableLogs.length}
+                            disabled={deletableLogs.length === 0}
+                            onChange={toggleSelectAll}
                           />
-                        </TableCell>
+                        </TableHead>
                       )}
-                      <TableCell className="text-xs whitespace-nowrap">{formatDateTime(l.created_at)}</TableCell>
-                      <TableCell className="text-xs">
-                        <div className="font-medium">{l.user_email}</div>
-                        <div className="text-muted-foreground">{l.api_key_name || '-'}</div>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        <div className="flex flex-wrap items-center gap-1">
-                          <span>{l.requested_model}</span>
-                          {l.context_1m && <Badge variant="outline">1M</Badge>}
-                          {l.is_byok && <Badge variant="secondary">BYOK</Badge>}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        <div>{l.provider_name}</div>
-                        <div className="font-mono text-muted-foreground">{l.upstream_model_id}</div>
-                        {(l.fallback_attempts || 0) > 0 && (
-                          <Badge variant="warning" className="mt-0.5">
-                            {t('logs.fallbackCount', { count: l.fallback_attempts })}
-                          </Badge>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-xs">{formatTokens(l.total_tokens)}</TableCell>
-                      <TableCell className="text-xs">
-                        {l.usage_status === 'unknown' ? (
-                          <Badge variant="warning">{t('logs.unknown')}</Badge>
-                        ) : (
-                          formatCost(l.cost_nano_usd, display)
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1">
-                          <Badge variant={l.status === 'success' ? 'success' : 'destructive'}>
-                            {formatLogStatusLabel(t, l.status)} ({l.http_status})
-                          </Badge>
-                          {l.user_deleted_at && <Badge variant="warning">{t('logs.userSoftDeletedBadge')}</Badge>}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        <div className="flex flex-wrap items-center gap-1">
-                          <Badge variant="outline">{formatBodyReasonLabel(t, l.body_log_reason)}</Badge>
-                          {bodyAvailable && canViewBody && (
-                            <Button variant="outline" size="sm" onClick={() => openAdminBody(l.id)}>
-                              <Eye className="h-3.5 w-3.5" />
-                              {t('logs.viewBody')}
-                            </Button>
-                          )}
-                          {l.body_hard_deleted_at && (
-                            <Badge variant="destructive">{t('logs.bodyHardDeleted')}</Badge>
-                          )}
-                          {l.body_expired_at && !l.body_hard_deleted_at && (
-                            <Badge variant="secondary">{t('logs.bodyExpired')}</Badge>
-                          )}
-                        </div>
-                      </TableCell>
+                      <TableHead>{t('common.createdAt')}</TableHead>
+                      <TableHead>{t('logs.accountKeyCol')}</TableHead>
+                      <TableHead>{t('logs.requestedModel')}</TableHead>
+                      <TableHead>{t('logs.routingTarget')}</TableHead>
+                      <TableHead>{t('common.tokens')}</TableHead>
+                      <TableHead>{t('common.cost')}</TableHead>
+                      <TableHead>{t('common.status')}</TableHead>
+                      <TableHead>{t('logs.bodyColumn')}</TableHead>
                     </TableRow>
-                  );
-                })}
-                {logs.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={canHardDelete ? 9 : 8} className="text-center text-sm text-muted-foreground py-8">
-                      {t('common.noData')}
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
+                  </TableHeader>
+                  <TableBody>
+                    {logs.map((l) => {
+                      const bodyAvailable = l.body_logged && !l.body_hard_deleted_at && !l.body_expired_at;
+                      return (
+                        <TableRow key={l.id}>
+                          {canHardDelete && (
+                            <TableCell>
+                              <input
+                                type="checkbox"
+                                disabled={!bodyAvailable}
+                                checked={selectedLogIDs.includes(l.id)}
+                                onChange={() => toggleSelectLog(l.id)}
+                              />
+                            </TableCell>
+                          )}
+                          <TableCell className="text-xs whitespace-nowrap">{formatDateTime(l.created_at)}</TableCell>
+                          <TableCell className="text-xs">
+                            <div className="font-medium">{l.user_email}</div>
+                            <div className="text-muted-foreground">{l.api_key_name || '-'}</div>
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span>{l.requested_model}</span>
+                              {l.context_1m && <Badge variant="outline">1M</Badge>}
+                              {l.is_byok && <Badge variant="secondary">BYOK</Badge>}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            <div>{l.provider_name}</div>
+                            <div className="font-mono text-muted-foreground">{l.upstream_model_id}</div>
+                            {(l.fallback_attempts || 0) > 0 && (
+                              <Badge variant="warning" className="mt-0.5">
+                                {t('logs.fallbackCount', { count: l.fallback_attempts })}
+                              </Badge>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs">{formatTokens(l.total_tokens)}</TableCell>
+                          <TableCell className="text-xs">
+                            {l.usage_status === 'unknown' ? (
+                              <Badge variant="warning">{t('logs.unknown')}</Badge>
+                            ) : (
+                              formatCost(l.cost_nano_usd, display)
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap gap-1">
+                              <Badge variant={l.status === 'success' ? 'success' : 'destructive'}>
+                                {formatLogStatusLabel(t, l.status)} ({l.http_status})
+                              </Badge>
+                              {l.user_deleted_at && <Badge variant="warning">{t('logs.userSoftDeletedBadge')}</Badge>}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge variant="outline">{formatBodyReasonLabel(t, l.body_log_reason)}</Badge>
+                              {bodyAvailable && canViewBody && (
+                                <Button variant="outline" size="sm" onClick={() => openAdminBody(l.id)}>
+                                  <Eye className="h-3.5 w-3.5" />
+                                  {t('logs.viewBody')}
+                                </Button>
+                              )}
+                              {l.body_hard_deleted_at && (
+                                <Badge variant="destructive">{t('logs.bodyHardDeleted')}</Badge>
+                              )}
+                              {l.body_expired_at && !l.body_hard_deleted_at && (
+                                <Badge variant="secondary">{t('logs.bodyExpired')}</Badge>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            )}
           </CardContent>
         </Card>
       ) : (
@@ -653,30 +662,38 @@ export function AdminLogsPage() {
             <CardTitle>{t('logs.auditLogsTab')}</CardTitle>
           </CardHeader>
           <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('common.createdAt')}</TableHead>
-                  <TableHead>{t('logs.auditActorCol')}</TableHead>
-                  <TableHead>{t('logs.auditActionCol')}</TableHead>
-                  <TableHead>{t('logs.auditTargetCol')}</TableHead>
-                  <TableHead>{t('logs.auditDetailsCol')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {auditLogs.map((a) => (
-                  <TableRow key={a.id}>
-                    <TableCell className="text-xs whitespace-nowrap">{formatDateTime(a.created_at)}</TableCell>
-                    <TableCell className="text-xs">{a.actor_email || '-'}</TableCell>
-                    <TableCell className="font-mono text-xs">{a.action}</TableCell>
-                    <TableCell className="text-xs">
-                      {a.target_type} ({a.target_id.slice(0, 8)})
-                    </TableCell>
-                    <TableCell className="font-mono text-xs max-w-md truncate">{JSON.stringify(a.details)}</TableCell>
+            {auditLogs.length === 0 ? (
+              <EmptyState
+                icon={<ScrollText className="h-9 w-9" />}
+                title={t('logs.auditEmptyTitle')}
+                description={t('logs.auditEmptyDesc')}
+              />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('common.createdAt')}</TableHead>
+                    <TableHead>{t('logs.auditActorCol')}</TableHead>
+                    <TableHead>{t('logs.auditActionCol')}</TableHead>
+                    <TableHead>{t('logs.auditTargetCol')}</TableHead>
+                    <TableHead>{t('logs.auditDetailsCol')}</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {auditLogs.map((a) => (
+                    <TableRow key={a.id}>
+                      <TableCell className="text-xs whitespace-nowrap">{formatDateTime(a.created_at)}</TableCell>
+                      <TableCell className="text-xs">{a.actor_email || '-'}</TableCell>
+                      <TableCell className="font-mono text-xs">{a.action}</TableCell>
+                      <TableCell className="text-xs">
+                        {a.target_type} ({a.target_id.slice(0, 8)})
+                      </TableCell>
+                      <TableCell className="font-mono text-xs max-w-md truncate">{JSON.stringify(a.details)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
           </CardContent>
         </Card>
       )}

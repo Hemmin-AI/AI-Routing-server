@@ -17,6 +17,7 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { EmptyState } from '@/components/EmptyState';
 
 const BYOK_ADAPTERS = [
   'openai_chat',
@@ -208,7 +209,7 @@ export function ApiKeysPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">{t('keys.title')}</h1>
+          <h1 className="text-xl sm:text-2xl font-bold break-keep">{t('keys.title')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('keys.desc')}</p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -239,68 +240,145 @@ export function ApiKeysPage() {
           <CardContent>
             {loading ? (
               <div className="text-sm text-muted-foreground">{t('common.loading')}</div>
+            ) : keys.length === 0 ? (
+              <EmptyState
+                icon={<KeyRound className="h-9 w-9" />}
+                title={t('keys.emptyTitle')}
+                description={t('keys.emptyDesc')}
+                action={
+                  <Button onClick={() => setCreateOpen(true)}>
+                    <Plus className="h-4 w-4" />
+                    {t('keys.issue')}
+                  </Button>
+                }
+              />
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('keys.keyName')}</TableHead>
-                    <TableHead>{t('keys.prefix')}</TableHead>
-                    <TableHead>{t('keys.forcedModel')}</TableHead>
-                    <TableHead>{t('byok.modeLabel')}</TableHead>
-                    <TableHead>{t('common.status')}</TableHead>
-                    <TableHead>{t('keys.subLimitMode')}</TableHead>
-                    <TableHead>{t('keys.usage')}</TableHead>
-                    <TableHead>{t('common.lastUsed')}</TableHead>
-                    <TableHead>{t('common.actions')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <>
+                <div className="hidden md:block">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>{t('keys.keyName')}</TableHead>
+                        <TableHead>{t('keys.prefix')}</TableHead>
+                        <TableHead>{t('keys.forcedModel')}</TableHead>
+                        <TableHead>{t('byok.modeLabel')}</TableHead>
+                        <TableHead>{t('common.status')}</TableHead>
+                        <TableHead>{t('keys.subLimitMode')}</TableHead>
+                        <TableHead>{t('keys.usage')}</TableHead>
+                        <TableHead>{t('common.lastUsed')}</TableHead>
+                        <TableHead>{t('common.actions')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {keys.map((k) => (
+                        <TableRow key={k.id}>
+                          <TableCell className="font-medium">{k.name}</TableCell>
+                          <TableCell className="font-mono text-xs">{k.key_prefix}…</TableCell>
+                          <TableCell className="text-xs">
+                            {k.forced_model ? (
+                              <Badge variant="outline" className="font-mono">
+                                {k.forced_model}
+                              </Badge>
+                            ) : (
+                              <span className="text-muted-foreground">{t('common.none')}</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            <Badge variant="outline">{t(`byok.mode_${k.byok_mode || 'auto'}`)}</Badge>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant={k.status === 'active' ? 'success' : 'secondary'}>
+                              {k.status === 'active' ? t('common.active') : t('common.revoked')}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {k.sub_limit_mode === 'none'
+                              ? t('common.none')
+                              : k.sub_limit_mode === 'tokens'
+                                ? `${formatTokens(k.sub_limit_value)} tok`
+                                : formatCost(k.sub_limit_value, display)}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {formatTokens(k.used_tokens)} tok · {formatCost(k.used_nano_usd, display)}
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {formatDateTime(k.last_used_at)}
+                          </TableCell>
+                          <TableCell>
+                            {k.status === 'active' && (
+                              <Button variant="destructive" size="sm" onClick={() => handleRevoke(k.id)}>
+                                <Trash2 className="h-3.5 w-3.5" />
+                                {t('common.revoke')}
+                              </Button>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+                <div className="md:hidden space-y-2.5">
                   {keys.map((k) => (
-                    <TableRow key={k.id}>
-                      <TableCell className="font-medium">{k.name}</TableCell>
-                      <TableCell className="font-mono text-xs">{k.key_prefix}…</TableCell>
-                      <TableCell className="text-xs">
-                        {k.forced_model ? (
-                          <Badge variant="outline" className="font-mono">
-                            {k.forced_model}
+                    <div key={k.id} className="rounded-lg border p-3 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{k.name}</div>
+                          <div className="font-mono text-xs text-muted-foreground">{k.key_prefix}…</div>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                          <Badge variant={k.status === 'active' ? 'success' : 'secondary'}>
+                            {k.status === 'active' ? t('common.active') : t('common.revoked')}
                           </Badge>
-                        ) : (
-                          <span className="text-muted-foreground">{t('common.none')}</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        <Badge variant="outline">{t(`byok.mode_${k.byok_mode || 'auto'}`)}</Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={k.status === 'active' ? 'success' : 'secondary'}>
-                          {k.status === 'active' ? t('common.active') : t('common.revoked')}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        {k.sub_limit_mode === 'none'
-                          ? t('common.none')
-                          : k.sub_limit_mode === 'tokens'
-                            ? `${formatTokens(k.sub_limit_value)} tok`
-                            : formatCost(k.sub_limit_value, display)}
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        {formatTokens(k.used_tokens)} tok · {formatCost(k.used_nano_usd, display)}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {formatDateTime(k.last_used_at)}
-                      </TableCell>
-                      <TableCell>
-                        {k.status === 'active' && (
-                          <Button variant="destructive" size="sm" onClick={() => handleRevoke(k.id)}>
-                            <Trash2 className="h-3.5 w-3.5" />
-                            {t('common.revoke')}
-                          </Button>
-                        )}
-                      </TableCell>
-                    </TableRow>
+                          {k.status === 'active' && (
+                            <Button variant="destructive" size="sm" onClick={() => handleRevoke(k.id)}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                              {t('common.revoke')}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                        <div>
+                          <dt className="text-muted-foreground">{t('keys.forcedModel')}</dt>
+                          <dd className="font-medium mt-0.5 break-all">
+                            {k.forced_model ? (
+                              <span className="font-mono">{k.forced_model}</span>
+                            ) : (
+                              <span className="text-muted-foreground">{t('common.none')}</span>
+                            )}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-muted-foreground">{t('byok.modeLabel')}</dt>
+                          <dd className="mt-0.5">
+                            <Badge variant="outline">{t(`byok.mode_${k.byok_mode || 'auto'}`)}</Badge>
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-muted-foreground">{t('keys.subLimitMode')}</dt>
+                          <dd className="font-medium mt-0.5">
+                            {k.sub_limit_mode === 'none'
+                              ? t('common.none')
+                              : k.sub_limit_mode === 'tokens'
+                                ? `${formatTokens(k.sub_limit_value)} tok`
+                                : formatCost(k.sub_limit_value, display)}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-muted-foreground">{t('keys.usage')}</dt>
+                          <dd className="font-medium mt-0.5">
+                            {formatTokens(k.used_tokens)} tok · {formatCost(k.used_nano_usd, display)}
+                          </dd>
+                        </div>
+                        <div className="col-span-2">
+                          <dt className="text-muted-foreground">{t('common.lastUsed')}</dt>
+                          <dd className="font-medium mt-0.5">{formatDateTime(k.last_used_at)}</dd>
+                        </div>
+                      </dl>
+                    </div>
                   ))}
-                </TableBody>
-              </Table>
+                </div>
+              </>
             )}
           </CardContent>
         </Card>
@@ -343,8 +421,20 @@ export function ApiKeysPage() {
           <CardContent className="space-y-4">
             <Alert>{t('byok.policyRuleNotice')}</Alert>
             {byokKeys.length === 0 ? (
-              <div className="text-sm text-muted-foreground">{t('byok.empty')}</div>
+              <EmptyState
+                icon={<KeyRound className="h-9 w-9" />}
+                title={t('byok.emptyTitle')}
+                description={t('byok.empty')}
+                action={
+                  <Button onClick={openNewBYOK}>
+                    <Plus className="h-4 w-4" />
+                    {t('byok.addKey')}
+                  </Button>
+                }
+              />
             ) : (
+              <>
+              <div className="hidden md:block">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -383,12 +473,20 @@ export function ApiKeysPage() {
                         </Badge>
                       </TableCell>
                       <TableCell className="flex gap-1.5">
-                        <Button variant="outline" size="sm" onClick={() => openEditBYOK(bk)}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={t('common.edit')}
+                          title={t('common.edit')}
+                          onClick={() => openEditBYOK(bk)}
+                        >
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
                         <Button
                           variant="destructive"
                           size="sm"
+                          aria-label={t('common.delete')}
+                          title={t('common.delete')}
                           onClick={async () => {
                             await api.deleteBYOK(bk.id);
                             await load();
@@ -401,6 +499,70 @@ export function ApiKeysPage() {
                   ))}
                 </TableBody>
               </Table>
+              </div>
+              <div className="md:hidden space-y-2.5">
+                {byokKeys.map((bk) => (
+                  <div key={bk.id} className="rounded-lg border p-3 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">{bk.name}</div>
+                        <div className="font-mono text-xs text-muted-foreground">{bk.key_prefix} 🔒</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Badge variant={bk.enabled ? 'success' : 'secondary'}>
+                          {bk.enabled ? t('common.enabled') : t('common.disabled')}
+                        </Badge>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={t('common.edit')}
+                          title={t('common.edit')}
+                          onClick={() => openEditBYOK(bk)}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          aria-label={t('common.delete')}
+                          title={t('common.delete')}
+                          onClick={async () => {
+                            await api.deleteBYOK(bk.id);
+                            await load();
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                    <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                      <div>
+                        <dt className="text-muted-foreground">{t('providers.adapterType')}</dt>
+                        <dd className="mt-0.5">
+                          <Badge variant="outline">{formatAdapterLabel(t, bk.adapter_type)}</Badge>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted-foreground">{t('byok.priorityColumn')}</dt>
+                        <dd className="font-medium mt-0.5">
+                          {bk.prefer_byok ? t('byok.preferYes') : t('byok.preferFallback')}
+                        </dd>
+                      </div>
+                      <div className="col-span-2">
+                        <dt className="text-muted-foreground">{t('byok.modelsColumn')}</dt>
+                        <dd className="flex flex-wrap gap-1 mt-0.5">
+                          {(bk.allowed_models || []).map((m) => (
+                            <Badge key={m} variant="secondary" className="font-mono text-[11px]">
+                              {m}
+                            </Badge>
+                          ))}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+                ))}
+              </div>
+              </>
             )}
           </CardContent>
         </Card>

@@ -5,8 +5,8 @@ import { KeyRound, ShieldAlert } from 'lucide-react';
 import { api, APIError, type SystemSettings } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Alert } from '@/components/ui/alert';
 import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
@@ -69,21 +69,25 @@ export function RoutingPolicyPage() {
       <form onSubmit={handleSave} className="space-y-4">
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <KeyRound className="h-4 w-4 text-primary" />
-              {t('routingPolicy.byokCardTitle')}
-            </CardTitle>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <CardTitle className="flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-primary" />
+                {t('routingPolicy.byokCardTitle')}
+              </CardTitle>
+              <div className="flex items-center gap-2">
+                <Badge variant={byokEnabled ? 'success' : 'secondary'}>
+                  {byokEnabled ? t('common.enabled') : t('common.disabled')}
+                </Badge>
+                <Switch
+                  checked={byokEnabled}
+                  onCheckedChange={setByokEnabled}
+                  aria-label={t('routingPolicy.byokCardTitle')}
+                />
+              </div>
+            </div>
             <CardDescription>{t('routingPolicy.byokCardDesc')}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="flex items-center justify-between gap-4 border rounded-md p-3">
-              <div>
-                <Label>{t('authSecurity.byokEnabled')}</Label>
-                <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.byokEnabledDesc')}</div>
-              </div>
-              <Switch checked={byokEnabled} onCheckedChange={setByokEnabled} />
-            </div>
-
             {!byokEnabled && (
               <Alert variant="warning">
                 <div className="flex items-start gap-2 text-xs">

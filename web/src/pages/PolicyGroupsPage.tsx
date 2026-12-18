@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
@@ -22,7 +22,8 @@ import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/EmptyState';
 
@@ -88,7 +89,8 @@ export function PolicyGroupsPage() {
   const [resetCycle, setResetCycle] = useState<'daily' | 'monthly_day' | 'signup_interval' | 'never'>('monthly_day');
   const [resetDay, setResetDay] = useState(1);
   const [resetInterval, setResetInterval] = useState(30);
-  const [rpmLimit, setRpmLimit] = useState(0);
+  const [rpmUnlimited, setRpmUnlimited] = useState(true);
+  const [rpmInput, setRpmInput] = useState('60');
   const [allowAllModels, setAllowAllModels] = useState(true);
   const [allowedModelIDs, setAllowedModelIDs] = useState<string[]>([]);
   const [permissions, setPermissions] = useState<string[]>(['self.keys', 'self.usage', 'self.byok']);
@@ -98,6 +100,8 @@ export function PolicyGroupsPage() {
   const [logSelfViewOv, setLogSelfViewOv] = useState<TriState>('inherit');
   const [logSelfDeleteOv, setLogSelfDeleteOv] = useState<TriState>('inherit');
   const [logSelfUsageOv, setLogSelfUsageOv] = useState<TriState>('inherit');
+  const [baselineSnapshot, setBaselineSnapshot] = useState('');
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -144,7 +148,8 @@ export function PolicyGroupsPage() {
     setResetCycle('monthly_day');
     setResetDay(1);
     setResetInterval(30);
-    setRpmLimit(0);
+    setRpmUnlimited(true);
+    setRpmInput('60');
     setAllowAllModels(true);
     setAllowedModelIDs([]);
     setPermissions(['self.keys', 'self.usage', 'self.byok']);
@@ -165,7 +170,8 @@ export function PolicyGroupsPage() {
     setResetCycle(tpl.reset_cycle);
     setResetDay(1);
     setResetInterval(30);
-    setRpmLimit(0);
+    setRpmUnlimited(true);
+    setRpmInput('60');
     setAllowAllModels(true);
     setAllowedModelIDs([]);
     setPermissions(tpl.permissions);
@@ -185,7 +191,8 @@ export function PolicyGroupsPage() {
     setResetCycle(g.reset_cycle);
     setResetDay(g.reset_day);
     setResetInterval(g.reset_interval_days);
-    setRpmLimit(g.rpm_limit);
+    setRpmUnlimited(g.rpm_limit === 0);
+    setRpmInput(String(g.rpm_limit > 0 ? g.rpm_limit : 60));
     setAllowAllModels(g.allow_all_models);
     setAllowedModelIDs(g.allowed_model_ids || []);
     setPermissions(g.permissions || []);
@@ -198,6 +205,83 @@ export function PolicyGroupsPage() {
     setOpen(true);
   };
 
+  const quotaNum = Number(quotaInput);
+  const quotaInvalid =
+    quotaPreset === 'limits' &&
+    (!quotaInput.trim() ||
+      !Number.isFinite(quotaNum) ||
+      quotaNum <= 0 ||
+      (quotaMode === 'tokens' && !Number.isInteger(quotaNum)));
+  const rpmNum = Number(rpmInput);
+  const rpmInvalid =
+    !rpmUnlimited &&
+    (!rpmInput.trim() || !Number.isFinite(rpmNum) || rpmNum < 1 || !Number.isInteger(rpmNum));
+
+  const formSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        slug,
+        name,
+        description,
+        quotaPreset,
+        quotaMode,
+        quotaInput,
+        resetCycle,
+        resetDay,
+        resetInterval,
+        rpmUnlimited,
+        rpmInput,
+        allowAllModels,
+        allowedModelIDs,
+        permissions,
+        logViewGroupIDs,
+        logForceOv,
+        logUserChoiceOv,
+        logSelfViewOv,
+        logSelfDeleteOv,
+        logSelfUsageOv,
+      }),
+    [
+      slug,
+      name,
+      description,
+      quotaPreset,
+      quotaMode,
+      quotaInput,
+      resetCycle,
+      resetDay,
+      resetInterval,
+      rpmUnlimited,
+      rpmInput,
+      allowAllModels,
+      allowedModelIDs,
+      permissions,
+      logViewGroupIDs,
+      logForceOv,
+      logUserChoiceOv,
+      logSelfViewOv,
+      logSelfDeleteOv,
+      logSelfUsageOv,
+    ],
+  );
+
+  useEffect(() => {
+    if (open) {
+      setBaselineSnapshot(formSnapshot);
+      setConfirmDiscardOpen(false);
+    } else {
+      setBaselineSnapshot('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const modalDirty = open && baselineSnapshot !== '' && formSnapshot !== baselineSnapshot;
+
+  const requestClose = () => {
+    if (modalDirty) setConfirmDiscardOpen(true);
+    else setOpen(false);
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -207,6 +291,16 @@ export function PolicyGroupsPage() {
       return;
     }
 
+    if (quotaInvalid) {
+      setStep(1);
+      setError(t('groups.quotaInvalidError'));
+      return;
+    }
+    if (rpmInvalid) {
+      setStep(1);
+      setError(t('groups.rpmInvalidError'));
+      return;
+    }
     const num = Number(quotaInput) || 0;
     const effectiveMode = quotaPreset === 'unlimited' ? 'unlimited' : quotaPreset === 'none' ? 'tokens' : quotaMode;
     const quotaLimit =
@@ -225,7 +319,7 @@ export function PolicyGroupsPage() {
       reset_cycle: resetCycle,
       reset_day: Number(resetDay) || 1,
       reset_interval_days: Number(resetInterval) || 30,
-      rpm_limit: Number(rpmLimit) || 0,
+      rpm_limit: rpmUnlimited ? 0 : Math.round(rpmNum),
       tpm_limit: 0,
       allow_all_models: allowAllModels,
       allowed_model_ids: allowAllModels ? [] : allowedModelIDs,
@@ -266,6 +360,24 @@ export function PolicyGroupsPage() {
     permissions.includes('admin.logs.scoped.metadata') || permissions.includes('admin.logs.scoped.body');
   const byokPermissionEnabled = permissions.includes('self.byok');
   const byokGloballyDisabled = Boolean(systemSettings && !systemSettings.byok_enabled);
+
+  const chooseQuotaPreset = (preset: QuotaPreset) => {
+    setQuotaPreset(preset);
+    if (preset === 'limits') {
+      const cur = Number(quotaInput);
+      if (!quotaInput.trim() || !Number.isFinite(cur) || cur <= 0) {
+        setQuotaInput(quotaMode === 'usd' ? '10' : '1000');
+      }
+    }
+  };
+
+  const changeQuotaMode = (next: 'tokens' | 'usd') => {
+    setQuotaMode(next);
+    const cur = Number(quotaInput);
+    if (next === 'tokens' && Number.isFinite(cur) && !Number.isInteger(cur)) {
+      setQuotaInput(String(Math.max(1, Math.round(cur))));
+    }
+  };
 
   const stepLabels: Array<{ idx: GroupStep; label: string }> = [
     { idx: 0, label: t('groups.stepBasic') },
@@ -322,56 +434,104 @@ export function PolicyGroupsPage() {
               }
             />
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('common.name')}</TableHead>
-                  <TableHead>{t('groups.quotaMode')}</TableHead>
-                  <TableHead>{t('groups.resetCycle')}</TableHead>
-                  <TableHead>{t('groups.modelsCol')}</TableHead>
-                  <TableHead>{t('groups.logScopeCol')}</TableHead>
-                  <TableHead>{t('common.actions')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+            <>
+              <div className="hidden md:block">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('common.name')}</TableHead>
+                    <TableHead>{t('groups.quotaMode')}</TableHead>
+                    <TableHead>{t('groups.resetCycle')}</TableHead>
+                    <TableHead>{t('groups.modelsCol')}</TableHead>
+                    <TableHead>{t('groups.logScopeCol')}</TableHead>
+                    <TableHead>{t('common.actions')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {groups.map((g) => (
+                    <TableRow key={g.id}>
+                      <TableCell>
+                        <div className="font-medium">{g.name}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {g.slug} {g.is_system && <Badge variant="secondary">{t('groups.systemProtected')}</Badge>}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {g.quota_mode === 'unlimited'
+                          ? t('common.unlimited')
+                          : g.quota_mode === 'tokens'
+                            ? g.quota_limit === 0
+                              ? t('groups.quotaNone')
+                              : `${formatTokens(g.quota_limit)} tok`
+                            : formatCost(g.quota_limit, display)}
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {formatResetCycleLabel(t, g.reset_cycle, g.reset_day, g.reset_interval_days)}
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {g.allow_all_models
+                          ? t('common.all')
+                          : t('groups.modelCount', { count: (g.allowed_model_ids || []).length })}
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {g.permissions.includes('*') || g.permissions.includes('admin.logs.metadata') ? (
+                          <Badge variant="outline">{t('groups.logScopeAll')}</Badge>
+                        ) : (g.log_view_group_ids || []).length > 0 ? (
+                          <Badge variant="secondary">
+                            {t('groups.logScopeGroups', { count: g.log_view_group_ids.length })}
+                          </Badge>
+                        ) : (
+                          <span className="text-muted-foreground">-</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            aria-label={t('common.edit')}
+                            title={t('common.edit')}
+                            onClick={() => openEdit(g)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          {!g.is_system && (
+                            <Button
+                              variant="destructive"
+                              size="sm"
+                              aria-label={t('common.delete')}
+                              title={t('common.delete')}
+                              onClick={async () => {
+                                try {
+                                  await api.deletePolicyGroup(g.id);
+                                  await load();
+                                } catch (err) {
+                                  setError(err instanceof APIError ? err.message : 'Delete failed');
+                                }
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              </div>
+              <div className="md:hidden space-y-2.5">
                 {groups.map((g) => (
-                  <TableRow key={g.id}>
-                    <TableCell>
-                      <div className="font-medium">{g.name}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {g.slug} {g.is_system && <Badge variant="secondary">{t('groups.systemProtected')}</Badge>}
+                  <div key={g.id} className="rounded-lg border p-3 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-medium flex flex-wrap items-center gap-1.5">
+                          <span className="truncate">{g.name}</span>
+                          {g.is_system && <Badge variant="secondary">{t('groups.systemProtected')}</Badge>}
+                        </div>
+                        <div className="text-xs text-muted-foreground font-mono truncate">{g.slug}</div>
                       </div>
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      {g.quota_mode === 'unlimited'
-                        ? t('common.unlimited')
-                        : g.quota_mode === 'tokens'
-                          ? g.quota_limit === 0
-                            ? t('groups.quotaNone')
-                            : `${formatTokens(g.quota_limit)} tok`
-                          : formatCost(g.quota_limit, display)}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      {formatResetCycleLabel(t, g.reset_cycle, g.reset_day, g.reset_interval_days)}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      {g.allow_all_models
-                        ? t('common.all')
-                        : t('groups.modelCount', { count: (g.allowed_model_ids || []).length })}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      {g.permissions.includes('*') || g.permissions.includes('admin.logs.metadata') ? (
-                        <Badge variant="outline">{t('groups.logScopeAll')}</Badge>
-                      ) : (g.log_view_group_ids || []).length > 0 ? (
-                        <Badge variant="secondary">
-                          {t('groups.logScopeGroups', { count: g.log_view_group_ids.length })}
-                        </Badge>
-                      ) : (
-                        <span className="text-muted-foreground">-</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex gap-1.5">
+                      <div className="flex gap-1.5 shrink-0">
                         <Button
                           variant="outline"
                           size="sm"
@@ -400,16 +560,58 @@ export function PolicyGroupsPage() {
                           </Button>
                         )}
                       </div>
-                    </TableCell>
-                  </TableRow>
+                    </div>
+                    <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
+                      <div>
+                        <dt className="text-muted-foreground">{t('groups.quotaMode')}</dt>
+                        <dd className="font-medium mt-0.5">
+                          {g.quota_mode === 'unlimited'
+                            ? t('common.unlimited')
+                            : g.quota_mode === 'tokens'
+                              ? g.quota_limit === 0
+                                ? t('groups.quotaNone')
+                                : `${formatTokens(g.quota_limit)} tok`
+                              : formatCost(g.quota_limit, display)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted-foreground">{t('groups.resetCycle')}</dt>
+                        <dd className="font-medium mt-0.5">
+                          {formatResetCycleLabel(t, g.reset_cycle, g.reset_day, g.reset_interval_days)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted-foreground">{t('groups.modelsCol')}</dt>
+                        <dd className="font-medium mt-0.5">
+                          {g.allow_all_models
+                            ? t('common.all')
+                            : t('groups.modelCount', { count: (g.allowed_model_ids || []).length })}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted-foreground">{t('groups.logScopeCol')}</dt>
+                        <dd className="font-medium mt-0.5">
+                          {g.permissions.includes('*') || g.permissions.includes('admin.logs.metadata') ? (
+                            <Badge variant="outline">{t('groups.logScopeAll')}</Badge>
+                          ) : (g.log_view_group_ids || []).length > 0 ? (
+                            <Badge variant="secondary">
+                              {t('groups.logScopeGroups', { count: g.log_view_group_ids.length })}
+                            </Badge>
+                          ) : (
+                            <span className="text-muted-foreground">-</span>
+                          )}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
                 ))}
-              </TableBody>
-            </Table>
+              </div>
+            </>
           )}
         </CardContent>
       </Card>
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={(next) => (next ? setOpen(true) : requestClose())}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? editing.name : t('groups.addGroup')}</DialogTitle>
@@ -506,7 +708,7 @@ export function PolicyGroupsPage() {
                           name="quota-preset"
                           className="mt-0.5"
                           checked={quotaPreset === opt.id}
-                          onChange={() => setQuotaPreset(opt.id)}
+                          onChange={() => chooseQuotaPreset(opt.id)}
                         />
                         <span>
                           <span className="block text-xs font-medium">{opt.label}</span>
@@ -521,7 +723,7 @@ export function PolicyGroupsPage() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <Label>{t('groups.quotaUnit')}</Label>
-                      <Select value={quotaMode} onChange={(e) => setQuotaMode(e.target.value as 'tokens' | 'usd')}>
+                      <Select value={quotaMode} onChange={(e) => changeQuotaMode(e.target.value as 'tokens' | 'usd')}>
                         <option value="tokens">{t('common.tokens')}</option>
                         <option value="usd">USD ($)</option>
                       </Select>
@@ -529,12 +731,21 @@ export function PolicyGroupsPage() {
                     <div className="space-y-1">
                       <Label>{t('groups.quotaLimit')}</Label>
                       <Input
+                        id="group-quota-input"
                         type="number"
                         step={quotaMode === 'usd' ? '0.01' : '1'}
-                        min="0"
+                        min={quotaMode === 'usd' ? '0.01' : '1'}
                         value={quotaInput}
+                        aria-invalid={quotaPreset === 'limits' && quotaInvalid}
                         onChange={(e) => setQuotaInput(e.target.value)}
                       />
+                      {quotaInvalid && (
+                        <p className="text-xs text-destructive">
+                          {quotaMode === 'tokens'
+                            ? t('groups.quotaInvalidTokensError')
+                            : t('groups.quotaInvalidUsdError')}
+                        </p>
+                      )}
                     </div>
                   </div>
                 )}
@@ -581,25 +792,29 @@ export function PolicyGroupsPage() {
 
                 <div className="space-y-1.5">
                   <Label>{t('groups.rpmLimit')}</Label>
-                  <div className="flex items-center gap-2">
-                    <label className="flex items-center gap-2 text-xs cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={rpmLimit === 0}
-                        onChange={(e) => setRpmLimit(e.target.checked ? 0 : rpmLimit || 60)}
-                      />
-                      {t('groups.rpmUnlimited')}
-                    </label>
-                  </div>
-                  {rpmLimit > 0 && (
-                    <div className="flex items-center gap-2 max-w-xs">
-                      <Input
-                        type="number"
-                        min="1"
-                        value={rpmLimit}
-                        onChange={(e) => setRpmLimit(Number(e.target.value))}
-                      />
-                      <span className="text-xs text-muted-foreground whitespace-nowrap">RPM</span>
+                  <label className="flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rpmUnlimited}
+                      onChange={(e) => setRpmUnlimited(e.target.checked)}
+                    />
+                    {t('groups.rpmUnlimited')}
+                  </label>
+                  {!rpmUnlimited && (
+                    <div className="space-y-1 max-w-xs">
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="group-rpm-input"
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={rpmInput}
+                          aria-invalid={rpmInvalid}
+                          onChange={(e) => setRpmInput(e.target.value)}
+                        />
+                        <span className="text-xs text-muted-foreground whitespace-nowrap">RPM</span>
+                      </div>
+                      {rpmInvalid && <p className="text-xs text-destructive">{t('groups.rpmInvalidError')}</p>}
                     </div>
                   )}
                 </div>
@@ -753,7 +968,7 @@ export function PolicyGroupsPage() {
                 )}
               </div>
               <div className="flex gap-2">
-                <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+                <Button type="button" variant="outline" onClick={requestClose}>
                   {t('common.cancel')}
                 </Button>
                 {step < 4 && (
@@ -767,6 +982,32 @@ export function PolicyGroupsPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <Dialog open={confirmDiscardOpen} onOpenChange={setConfirmDiscardOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('groups.discardCloseTitle')}</DialogTitle>
+            <DialogDescription>{t('groups.discardCloseDesc')}</DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setConfirmDiscardOpen(false)}>
+              {t('groups.keepEditing')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                setConfirmDiscardOpen(false);
+                setOpen(false);
+              }}
+            >
+              {t('groups.discardCloseButton')}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <UnsavedChangesDialog when={modalDirty} />
     </div>
   );
 }

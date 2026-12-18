@@ -203,7 +203,9 @@
     "prefix": "Prefix",
     "usage": "Accumulated Usage",
     "createdTitle": "API Key Created",
-    "createdNotice": "For security, the full secret key is shown only once. Copy and store it safely now."
+    "createdNotice": "For security, the full secret key is shown only once. Copy and store it safely now.",
+    "emptyTitle": "No API keys issued yet",
+    "emptyDesc": "Issue your first router API key to use with AI clients."
   },
   "byok": {
     "tabTitle": "Personal Provider Keys (BYOK)",
@@ -230,7 +232,8 @@
     "mode_shared_only": "Shared Only",
     "mode_byok_only": "BYOK Only",
     "sharedLabel": "Shared",
-    "usageSummary": "Personal Key (BYOK) Calls: {{reqs}} req · {{tokens}} tokens (exempt from shared quota)"
+    "usageSummary": "Personal Key (BYOK) Calls: {{reqs}} req · {{tokens}} tokens (exempt from shared quota)",
+    "emptyTitle": "No personal provider keys registered yet"
   },
   "totp": {
     "title": "Two-Factor Authentication (TOTP 2FA)",
@@ -457,7 +460,15 @@
     "emptyTitle": "No policy groups yet",
     "emptyDesc": "Create a policy group to define quota and permission scope.",
     "namePlaceholder": "e.g., Engineering",
-    "noModelsHint": "Register virtual models first."
+    "noModelsHint": "Register virtual models first.",
+    "quotaInvalidError": "Enter a valid quota greater than 0 when Usage Limit is selected.",
+    "quotaInvalidTokensError": "Enter an integer of 1 or more (tokens).",
+    "quotaInvalidUsdError": "Enter a USD amount greater than 0.",
+    "rpmInvalidError": "Enter an integer of 1 or more for RPM, or select Unlimited.",
+    "discardCloseTitle": "Unsaved Changes",
+    "discardCloseDesc": "Closing now will discard your edits to this policy group.",
+    "keepEditing": "Keep Editing",
+    "discardCloseButton": "Discard & Close"
   },
   "users": {
     "title": "Users & Invites",
@@ -725,7 +736,13 @@
     "tabMasking": "Sensitive Data Masking",
     "dangerZoneTitle": "Danger Zone",
     "dangerZoneDesc": "Permanently delete expired conversation bodies and response states. Preview targets before running.",
-    "dangerZoneTargets": "Targets: {{bodies}} bodies · {{states}} states"
+    "dangerZoneTargets": "Targets: {{bodies}} bodies · {{states}} states",
+    "policySavedNotice": "Logging policy saved.",
+    "retentionSavedNotice": "Retention settings saved.",
+    "maskingSavedNotice": "Sensitive data masking settings saved.",
+    "savePolicy": "Save Logging Policy",
+    "saveRetention": "Save Retention Settings",
+    "saveMasking": "Save Masking Settings"
   },
   "legal": {
     "adminTitle": "Legal & Notices",
@@ -777,11 +794,11 @@
   "routingPolicy": {
     "title": "Routing Policy",
     "subtitle": "Configure global routing policies such as personal provider keys (BYOK).",
-    "byokCardTitle": "Allow Personal Provider Keys (BYOK) Globally",
-    "byokCardDesc": "Allow users to register their own provider API keys and call models without consuming shared quota.",
-    "byokDisabledImpact": "BYOK is disabled globally. Even if a policy group grants BYOK permission, no group can use it right now.",
+    "byokCardTitle": "Personal Provider Keys (BYOK)",
+    "byokCardDesc": "Allow users to register their own API keys and call models without consuming shared quota.",
+    "byokDisabledImpact": "BYOK is currently unavailable in all policy groups. When enabled, users with the group BYOK permission can use it.",
     "byokGroupNote": "Per-user BYOK access is further controlled by each policy group's \"Manage own Provider BYOK\" permission.",
-    "goToPolicyGroups": "Go to policy group permissions",
+    "goToPolicyGroups": "Go to Policy Group Management",
     "savedNotice": "Routing policy saved."
   }
 }

@@ -156,9 +156,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
       : []),
   ].filter((sec) => sec.items.length > 0);
 
-  const activeSectionId = navSections.find((sec) =>
+  const activeSection = navSections.find((sec) =>
     sec.items.some((item) => isItemActive(item.to, location.pathname, location.search)),
-  )?.id;
+  );
+  const activeSectionId = activeSection?.id;
+  const activeNavItem = activeSection?.items.find((item) =>
+    isItemActive(item.to, location.pathname, location.search),
+  );
 
   useEffect(() => {
     if (!activeSectionId) return;
@@ -341,6 +345,18 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </aside>
 
       <main className="flex-1 min-w-0 p-4 md:p-6 overflow-x-hidden max-w-7xl mx-auto w-full">
+        {location.pathname.startsWith('/admin') && activeSection && activeNavItem && (
+          <nav
+            aria-label="Breadcrumb"
+            className="mb-3 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+          >
+            <span>{t('nav.adminConsole')}</span>
+            <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{activeSection.title}</span>
+            <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="font-medium text-foreground">{activeNavItem.label}</span>
+          </nav>
+        )}
         {children}
       </main>
       <LegalConsentModal />

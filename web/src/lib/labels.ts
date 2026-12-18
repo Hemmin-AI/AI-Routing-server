@@ -49,6 +49,13 @@ const BODY_REASON_KEY_MAP: Record<string, string> = {
   none: 'labels.bodyReason_disabled',
 };
 
+const DOC_TYPE_KEY_MAP: Record<string, string> = {
+  terms: 'labels.docType_terms',
+  privacy: 'labels.docType_privacy',
+  logging_notice: 'labels.docType_logging_notice',
+  custom: 'labels.docType_custom',
+};
+
 export function formatPermissionLabel(t: TFunction, perm: string): string {
   const k = PERM_KEY_MAP[perm];
   return k ? t(k) : perm;
@@ -109,4 +116,9 @@ export function formatLogStatusLabel(t: TFunction, status: string): string {
 export function formatBodyReasonLabel(t: TFunction, reason: string): string {
   const k = BODY_REASON_KEY_MAP[reason];
   return k ? t(k) : reason;
+}
+
+export function formatDocTypeLabel(t: TFunction, docType: string): string {
+  const k = DOC_TYPE_KEY_MAP[docType];
+  return k ? t(k) : docType;
 }

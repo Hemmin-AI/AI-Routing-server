@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next';
 import {
   Activity,
   Bot,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Database,
   FileText,
@@ -36,6 +38,17 @@ interface NavItem {
   show: boolean;
 }
 
+function loadCollapsedSections(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem('air_nav_collapsed');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export function Layout({ children }: { children: React.ReactNode }) {
   const { t, i18n } = useTranslation();
   const { user, status, effectiveLogging, legalConsent, totpStatus, isAdmin, hasPermission, logout } = useAuth();
@@ -43,6 +56,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const [dark, setDark] = useState(() => localStorage.getItem('air_theme') === 'dark');
   const [legalViewerOpen, setLegalViewerOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(loadCollapsedSections);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -92,47 +106,100 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   const showLegalLink = Boolean(legalConsent?.legal_enabled || status?.legal_enabled);
 
-  const renderSection = (title: string, items: NavItem[]) => {
+  const navSections: Array<{ id: string; title: string; items: NavItem[] }> = [
+    { id: 'user', title: t('nav.userSection'), items: userNav },
+    ...(isAdmin
+      ? [
+          { id: 'ops', title: t('nav.adminOpsSection'), items: adminOpsNav },
+          { id: 'users', title: t('nav.adminUsersSection'), items: adminUsersNav },
+          { id: 'privacy', title: t('nav.adminPrivacySection'), items: adminPrivacyNav },
+          { id: 'system', title: t('nav.adminSystemSection'), items: adminSystemNav },
+        ]
+      : []),
+  ];
+
+  const activeSectionId = navSections.find((sec) => sec.items.some((item) => item.to === location.pathname))?.id;
+
+  useEffect(() => {
+    if (!activeSectionId) return;
+    setCollapsedSections((prev) => {
+      if (!prev[activeSectionId]) return prev;
+      const next = { ...prev, [activeSectionId]: false };
+      try {
+        localStorage.setItem('air_nav_collapsed', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, [activeSectionId]);
+
+  const toggleSection = (id: string) => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      try {
+        localStorage.setItem('air_nav_collapsed', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const renderSection = (id: string, title: string, items: NavItem[]) => {
     if (items.length === 0) return null;
+    const isCollapsed = Boolean(collapsedSections[id]);
     return (
-      <div>
-        <div className="px-2 mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          {title}
-        </div>
-        <div className="space-y-1">
-          {items.map((item) => {
-            const Icon = item.icon;
-            const active = location.pathname === item.to;
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className={cn(
-                  'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors',
-                  active ? 'bg-primary text-primary-foreground' : 'text-foreground/80 hover:bg-accent',
-                )}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </Link>
-            );
-          })}
-        </div>
+      <div key={id}>
+        <button
+          type="button"
+          aria-expanded={!isCollapsed}
+          onClick={() => toggleSection(id)}
+          className="w-full flex items-center justify-between px-2 py-0.5 mb-0.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors rounded"
+        >
+          <span className="truncate">{title}</span>
+          {isCollapsed ? (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+          )}
+        </button>
+        {!isCollapsed && (
+          <div className="space-y-0.5">
+            {items.map((item) => {
+              const Icon = item.icon;
+              const active = location.pathname === item.to;
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  className={cn(
+                    'flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] leading-5 font-medium transition-colors',
+                    active ? 'bg-primary text-primary-foreground' : 'text-foreground/80 hover:bg-accent',
+                  )}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   };
 
   const sidebarContent = (
     <>
-      <div className="p-4 border-b flex items-center justify-between gap-2">
+      <div className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="font-bold text-base tracking-tight truncate">{t('appTitle')}</div>
-          <div className="text-xs text-muted-foreground mt-0.5 truncate">{t('appSubtitle')}</div>
+          <div className="font-bold text-sm tracking-tight truncate">{t('appTitle')}</div>
+          <div className="text-[11px] text-muted-foreground truncate">{t('appSubtitle')}</div>
         </div>
         <Button
           variant="ghost"
           size="icon"
-          className="md:hidden shrink-0"
+          className="md:hidden shrink-0 h-8 w-8"
           aria-label={t('common.close')}
           onClick={() => setMobileMenuOpen(false)}
         >
@@ -140,40 +207,36 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </Button>
       </div>
 
-      <nav className="flex-1 p-3 space-y-5 overflow-y-auto">
-        {renderSection(t('nav.userSection'), userNav)}
-        {isAdmin && renderSection(t('nav.adminOpsSection'), adminOpsNav)}
-        {isAdmin && renderSection(t('nav.adminUsersSection'), adminUsersNav)}
-        {isAdmin && renderSection(t('nav.adminPrivacySection'), adminPrivacyNav)}
-        {isAdmin && renderSection(t('nav.adminSystemSection'), adminSystemNav)}
+      <nav className="flex-1 px-2.5 py-2 space-y-2.5 overflow-y-auto">
+        {navSections.map((sec) => renderSection(sec.id, sec.title, sec.items))}
       </nav>
 
-      <div className="p-3 border-t space-y-2">
+      <div className="px-2.5 py-2 border-t space-y-1.5">
         <Link
           to="/account"
-          className="block rounded-md px-2 py-1.5 text-xs hover:bg-accent transition-colors"
+          className="block rounded-md px-2 py-1 text-xs leading-tight hover:bg-accent transition-colors"
         >
           <div className="font-medium truncate">{user?.display_name}</div>
-          <div className="text-muted-foreground truncate">{user?.email}</div>
+          <div className="text-[11px] text-muted-foreground truncate">{user?.email}</div>
         </Link>
         {showLegalLink && (
           <button
             type="button"
             onClick={() => setLegalViewerOpen(true)}
-            className="w-full text-left px-2 py-1 text-xs text-muted-foreground hover:text-foreground underline"
+            className="w-full text-left px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground underline"
           >
             {t('legal.footerLink')}
           </button>
         )}
-        <div className="flex items-center gap-1.5">
-          <Button variant="outline" size="sm" className="flex-1" onClick={toggleLang}>
+        <div className="flex items-center gap-1">
+          <Button variant="outline" size="sm" className="flex-1 h-8 text-xs" onClick={toggleLang}>
             {i18n.language === 'ko' ? 'EN' : '한국어'}
           </Button>
-          <Button variant="outline" size="icon" onClick={() => setDark((d) => !d)}>
-            {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setDark((d) => !d)}>
+            {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
           </Button>
-          <Button variant="ghost" size="icon" onClick={logout} title={t('auth.logout')}>
-            <LogOut className="h-4 w-4" />
+          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={logout} title={t('auth.logout')}>
+            <LogOut className="h-3.5 w-3.5" />
           </Button>
         </div>
       </div>

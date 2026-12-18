@@ -317,7 +317,7 @@ export function ApiKeysPage() {
             <div className="flex flex-wrap gap-2">
               {!byokSystemEnabled && canManageSettings && (
                 <Button asChild variant="outline" size="sm">
-                  <Link to="/admin/settings">{t('byok.goToSystemSettings')}</Link>
+                  <Link to="/admin/settings#routing">{t('byok.goToSystemSettings')}</Link>
                 </Button>
               )}
               {!hasBYOKPerm && canManageGroups && (
@@ -530,11 +530,11 @@ export function ApiKeysPage() {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <Label>Header Name</Label>
+                  <Label>{t('providers.headerName')}</Label>
                   <Input value={bHeaderName} onChange={(e) => setBHeaderName(e.target.value)} placeholder="X-Api-Key" />
                 </div>
                 <div>
-                  <Label>Header Value</Label>
+                  <Label>{t('providers.headerValue')}</Label>
                   <Input
                     type="password"
                     required={!editingBYOK}

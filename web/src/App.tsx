@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { createBrowserRouter, Navigate, Route, RouterProvider, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { Layout } from '@/components/Layout';
 import { AuthPage } from '@/pages/AuthPage';
@@ -57,12 +57,17 @@ function AppRoutes() {
   );
 }
 
+const router = createBrowserRouter([
+  {
+    path: '*',
+    element: <AppRoutes />,
+  },
+]);
+
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <AppRoutes />
-      </BrowserRouter>
+      <RouterProvider router={router} />
     </AuthProvider>
   );
 }

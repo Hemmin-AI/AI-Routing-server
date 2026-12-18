@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
@@ -19,6 +19,7 @@ import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 
 const PRESET_KEYS: Array<keyof MaskingPresets> = [
   'llm_api_keys',
@@ -32,6 +33,7 @@ const PRESET_KEYS: Array<keyof MaskingPresets> = [
 export function LoggingPolicyPage() {
   const { t } = useTranslation();
   const { refreshProfile } = useAuth();
+  const [savedSettings, setSavedSettings] = useState<SystemSettings | null>(null);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [retentionSelect, setRetentionSelect] = useState('0');
   const [customRetentionDays, setCustomRetentionDays] = useState('30');
@@ -72,6 +74,7 @@ export function LoggingPolicyPage() {
     api
       .adminSettings()
       .then((s) => {
+        setSavedSettings(s);
         setSettings(s);
         const days = s.log_retention_days || 0;
         if ([0, 30, 90, 365].includes(days)) {
@@ -90,11 +93,27 @@ export function LoggingPolicyPage() {
     loadPreview(effectiveRetentionDays);
   }, [effectiveRetentionDays, settings, loadPreview]);
 
-  if (!settings) {
+  const loggingDirty = useMemo(() => {
+    if (!savedSettings || !settings) return false;
+    return (
+      settings.log_force_enabled !== savedSettings.log_force_enabled ||
+      settings.log_user_opt_in_allowed !== savedSettings.log_user_opt_in_allowed ||
+      settings.log_self_view_allowed !== savedSettings.log_self_view_allowed ||
+      settings.log_self_delete_allowed !== savedSettings.log_self_delete_allowed ||
+      settings.log_self_usage_allowed !== savedSettings.log_self_usage_allowed ||
+      effectiveRetentionDays !== (savedSettings.log_retention_days || 0) ||
+      settings.masking_enabled !== savedSettings.masking_enabled ||
+      JSON.stringify(settings.masking_presets) !== JSON.stringify(savedSettings.masking_presets) ||
+      JSON.stringify(settings.masking_custom_rules || []) !==
+        JSON.stringify(savedSettings.masking_custom_rules || [])
+    );
+  }, [savedSettings, settings, effectiveRetentionDays]);
+
+  if (!settings || !savedSettings) {
     return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
   }
 
-  const retentionUnsaved = effectiveRetentionDays !== (settings.log_retention_days || 0);
+  const retentionUnsaved = effectiveRetentionDays !== (savedSettings.log_retention_days || 0);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,6 +131,7 @@ export function LoggingPolicyPage() {
         masking_presets: settings.masking_presets,
         masking_custom_rules: settings.masking_custom_rules,
       });
+      setSavedSettings(updated);
       setSettings(updated);
       setNotice(t('logging.savedNotice'));
       await Promise.all([refreshProfile(), loadPreview(updated.log_retention_days)]);
@@ -130,6 +150,7 @@ export function LoggingPolicyPage() {
         const updated = await api.updateAdminSettings({
           log_retention_days: effectiveRetentionDays,
         });
+        setSavedSettings(updated);
         setSettings(updated);
         await refreshProfile();
       }
@@ -436,9 +457,13 @@ export function LoggingPolicyPage() {
         </Card>
 
         <div className="flex justify-end">
-          <Button type="submit">{t('common.save')}</Button>
+          <Button type="submit" disabled={!loggingDirty}>
+            {t('common.save')}
+          </Button>
         </div>
       </form>
+
+      <UnsavedChangesDialog when={loggingDirty} />
 
       <Dialog open={confirmRetentionOpen} onOpenChange={setConfirmRetentionOpen}>
         <DialogContent>

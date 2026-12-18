@@ -604,7 +604,7 @@ export function ProvidersPage() {
             {pAuthType === 'custom_header' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <Label>Header Name</Label>
+                  <Label>{t('providers.headerName')}</Label>
                   <Input
                     value={pHeaderName}
                     onChange={(e) => setPHeaderName(e.target.value)}
@@ -612,7 +612,7 @@ export function ProvidersPage() {
                   />
                 </div>
                 <div>
-                  <Label>Header Value</Label>
+                  <Label>{t('providers.headerValue')}</Label>
                   <Input
                     type="password"
                     value={pHeaderValue}
@@ -664,11 +664,11 @@ export function ProvidersPage() {
           </DialogHeader>
           <form onSubmit={saveUM} className="space-y-3">
             <div>
-              <Label>Provider</Label>
+              <Label>{t('providers.providerCol')}</Label>
               <Select value={umProvID} onChange={(e) => setUmProvID(e.target.value)}>
                 {providers.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} ({p.adapter_type})
+                    {p.name} ({formatAdapterLabel(t, p.adapter_type)})
                   </option>
                 ))}
               </Select>

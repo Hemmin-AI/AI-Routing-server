@@ -9,6 +9,7 @@ import {
   type LoggingSummary,
 } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
+import { formatDocTypeLabel } from '@/lib/labels';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -217,7 +218,7 @@ export function LegalDocumentsPage() {
                       </div>
                       <div className="text-xs text-muted-foreground font-mono">{d.slug}</div>
                     </TableCell>
-                    <TableCell className="text-xs font-mono">{d.doc_type}</TableCell>
+                    <TableCell className="text-xs">{formatDocTypeLabel(t, d.doc_type)}</TableCell>
                     <TableCell>
                       <Badge variant="outline">v{d.version}</Badge>
                     </TableCell>
@@ -277,10 +278,10 @@ export function LegalDocumentsPage() {
                   value={docType}
                   onChange={(e) => setDocType(e.target.value as 'terms' | 'privacy' | 'logging_notice' | 'custom')}
                 >
-                  <option value="terms">terms</option>
-                  <option value="privacy">privacy</option>
-                  <option value="logging_notice">logging_notice</option>
-                  <option value="custom">custom</option>
+                  <option value="terms">{formatDocTypeLabel(t, 'terms')}</option>
+                  <option value="privacy">{formatDocTypeLabel(t, 'privacy')}</option>
+                  <option value="logging_notice">{formatDocTypeLabel(t, 'logging_notice')}</option>
+                  <option value="custom">{formatDocTypeLabel(t, 'custom')}</option>
                 </Select>
               </div>
               <div>

@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Mail, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Mail, RefreshCw } from 'lucide-react';
 import { api, APIError, type SystemSettings } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
+import { cn } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -11,6 +13,8 @@ import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 
 const TIMEZONE_PRESETS = ['system', 'UTC', 'Asia/Seoul', 'Asia/Tokyo', 'America/New_York', 'Europe/London'];
 
@@ -23,10 +27,13 @@ const CURRENCY_LABELS: Record<string, string> = {
 
 export function SystemSettingsPage() {
   const { t } = useTranslation();
+  const location = useLocation();
   const { refreshProfile } = useAuth();
   const [savedSettings, setSavedSettings] = useState<SystemSettings | null>(null);
   const [draft, setDraft] = useState<SystemSettings | null>(null);
   const [smtpPassword, setSmtpPassword] = useState('');
+  const [highlightedSection, setHighlightedSection] = useState<string | null>(null);
+  const [confirmDisableSMTPOpen, setConfirmDisableSMTPOpen] = useState(false);
 
   const [savingGeneral, setSavingGeneral] = useState(false);
   const [savingSMTP, setSavingSMTP] = useState(false);
@@ -67,9 +74,33 @@ export function SystemSettingsPage() {
     );
   }, [savedSettings, draft, smtpPassword]);
 
+  const hasDraft = Boolean(draft);
+  useEffect(() => {
+    if (!hasDraft || !location.hash) return;
+    const id = location.hash.replace(/^#/, '');
+    if (!id) return;
+    const frame = window.requestAnimationFrame(() => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        setHighlightedSection(id);
+      }
+    });
+    const timer = window.setTimeout(() => {
+      setHighlightedSection((prev) => (prev === id ? null : prev));
+    }, 2000);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [location.hash, hasDraft]);
+
   if (!draft || !savedSettings) {
     return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
   }
+
+  const isUSD = draft.display_currency === 'USD';
+  const willDisableEmailVerification = !draft.smtp_enabled && savedSettings.email_verification_required;
 
   const handleSaveGeneral = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -110,9 +141,7 @@ export function SystemSettingsPage() {
     }
   };
 
-  const handleSaveSMTP = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!smtpDirty) return;
+  const performSaveSMTP = async () => {
     setSavingSMTP(true);
     setError('');
     setSavedNotice('');
@@ -141,6 +170,7 @@ export function SystemSettingsPage() {
           : updated,
       );
       setSmtpPassword('');
+      setConfirmDisableSMTPOpen(false);
       setSavedNotice(t('settings.smtpSavedNotice'));
       await refreshProfile();
     } catch (err) {
@@ -148,6 +178,16 @@ export function SystemSettingsPage() {
     } finally {
       setSavingSMTP(false);
     }
+  };
+
+  const handleSaveSMTP = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!smtpDirty) return;
+    if (willDisableEmailVerification) {
+      setConfirmDisableSMTPOpen(true);
+      return;
+    }
+    await performSaveSMTP();
   };
 
   const refreshRate = async () => {
@@ -208,7 +248,7 @@ export function SystemSettingsPage() {
 
       {error && <Alert variant="destructive">{error}</Alert>}
       {savedNotice && <Alert variant="success">{savedNotice}</Alert>}
-      {draft.exchange_rate_mode === 'auto' && draft.auto_exchange_rate_error && (
+      {!isUSD && draft.exchange_rate_mode === 'auto' && draft.auto_exchange_rate_error && (
         <Alert variant="warning">
           {t('settings.rateWarning')} {draft.auto_exchange_rate_error}
         </Alert>
@@ -216,7 +256,13 @@ export function SystemSettingsPage() {
 
       {/* Independent Form 1: Timezone, Billing/Currency & Key/Routing Policy (BYOK) */}
       <form onSubmit={handleSaveGeneral} className="space-y-5">
-        <Card>
+        <Card
+          id="timezone"
+          className={cn(
+            'scroll-mt-6 transition-shadow duration-300',
+            highlightedSection === 'timezone' && 'ring-2 ring-primary/60',
+          )}
+        >
           <CardHeader>
             <CardTitle>{t('settings.sectionTimezoneTitle')}</CardTitle>
             <CardDescription>{t('settings.sectionTimezoneDesc')}</CardDescription>
@@ -246,7 +292,13 @@ export function SystemSettingsPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card
+          id="billing"
+          className={cn(
+            'scroll-mt-6 transition-shadow duration-300',
+            highlightedSection === 'billing' && 'ring-2 ring-primary/60',
+          )}
+        >
           <CardHeader>
             <CardTitle>{t('settings.sectionBillingTitle')}</CardTitle>
             <CardDescription>{t('settings.sectionBillingDesc')}</CardDescription>
@@ -265,21 +317,25 @@ export function SystemSettingsPage() {
                   <option value="EUR">EUR (€)</option>
                 </Select>
               </div>
-              <div className="space-y-1.5">
-                <Label>{t('settings.exchangeMode')}</Label>
-                <Select
-                  value={draft.exchange_rate_mode}
-                  onChange={(e) =>
-                    setDraft({ ...draft, exchange_rate_mode: e.target.value as 'fixed' | 'auto' })
-                  }
-                >
-                  <option value="fixed">{t('settings.exchangeModeFixed')}</option>
-                  <option value="auto">{t('settings.exchangeModeAuto')}</option>
-                </Select>
-              </div>
+              {!isUSD && (
+                <div className="space-y-1.5">
+                  <Label>{t('settings.exchangeMode')}</Label>
+                  <Select
+                    value={draft.exchange_rate_mode}
+                    onChange={(e) =>
+                      setDraft({ ...draft, exchange_rate_mode: e.target.value as 'fixed' | 'auto' })
+                    }
+                  >
+                    <option value="fixed">{t('settings.exchangeModeFixed')}</option>
+                    <option value="auto">{t('settings.exchangeModeAuto')}</option>
+                  </Select>
+                </div>
+              )}
             </div>
 
-            {draft.exchange_rate_mode === 'fixed' ? (
+            {isUSD ? (
+              <p className="text-xs text-muted-foreground">{t('settings.usdBaseCurrencyNote')}</p>
+            ) : draft.exchange_rate_mode === 'fixed' ? (
               <div className="space-y-1.5">
                 <Label>{t('settings.fixedRateWithCurrency', { currency: currencyLabel })}</Label>
                 <Input
@@ -315,7 +371,13 @@ export function SystemSettingsPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card
+          id="routing"
+          className={cn(
+            'scroll-mt-6 transition-shadow duration-300',
+            highlightedSection === 'routing' && 'ring-2 ring-primary/60',
+          )}
+        >
           <CardHeader>
             <CardTitle>{t('settings.sectionRoutingPolicyTitle')}</CardTitle>
             <CardDescription>{t('settings.sectionRoutingPolicyDesc')}</CardDescription>
@@ -343,7 +405,13 @@ export function SystemSettingsPage() {
 
       {/* Independent Form 2: Mail Server (SMTP) */}
       <form onSubmit={handleSaveSMTP} className="space-y-4">
-        <Card>
+        <Card
+          id="smtp"
+          className={cn(
+            'scroll-mt-6 transition-shadow duration-300',
+            highlightedSection === 'smtp' && 'ring-2 ring-primary/60',
+          )}
+        >
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -370,9 +438,13 @@ export function SystemSettingsPage() {
               />
             </div>
 
+            {willDisableEmailVerification && (
+              <Alert variant="warning">{t('settings.smtpDisableEmailVerifWarning')}</Alert>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2 space-y-1.5">
-                <Label>SMTP Host</Label>
+                <Label>{t('settings.smtpHost')}</Label>
                 <Input
                   value={draft.smtp_config.host}
                   onChange={(e) =>
@@ -385,7 +457,7 @@ export function SystemSettingsPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>Port</Label>
+                <Label>{t('settings.smtpPort')}</Label>
                 <Input
                   type="number"
                   value={draft.smtp_config.port}
@@ -401,7 +473,7 @@ export function SystemSettingsPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
-                <Label>TLS Mode</Label>
+                <Label>{t('settings.smtpTlsMode')}</Label>
                 <Select
                   value={draft.smtp_config.tls_mode}
                   onChange={(e) =>
@@ -414,13 +486,13 @@ export function SystemSettingsPage() {
                     })
                   }
                 >
-                  <option value="starttls">STARTTLS (587)</option>
-                  <option value="implicit_tls">Implicit TLS (465)</option>
-                  <option value="none">None (Plain)</option>
+                  <option value="starttls">{t('settings.tlsStarttls')}</option>
+                  <option value="implicit_tls">{t('settings.tlsImplicit')}</option>
+                  <option value="none">{t('settings.tlsNone')}</option>
                 </Select>
               </div>
               <div className="space-y-1.5">
-                <Label>Username</Label>
+                <Label>{t('settings.smtpUsername')}</Label>
                 <Input
                   value={draft.smtp_config.username}
                   onChange={(e) =>
@@ -505,6 +577,38 @@ export function SystemSettingsPage() {
           </Button>
         </div>
       </form>
+
+      <Dialog open={confirmDisableSMTPOpen} onOpenChange={setConfirmDisableSMTPOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 text-amber-500" />
+              {t('settings.smtpDisableConfirmTitle')}
+            </DialogTitle>
+            <DialogDescription>{t('settings.smtpDisableConfirmDesc')}</DialogDescription>
+          </DialogHeader>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={savingSMTP}
+              onClick={() => setConfirmDisableSMTPOpen(false)}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={savingSMTP}
+              onClick={performSaveSMTP}
+            >
+              {savingSMTP ? t('common.loading') : t('settings.smtpDisableConfirmButton')}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <UnsavedChangesDialog when={generalDirty || smtpDirty} />
     </div>
   );
 }

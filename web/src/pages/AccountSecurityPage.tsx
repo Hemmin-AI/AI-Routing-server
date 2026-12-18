@@ -119,7 +119,7 @@ export function AccountSecurityPage() {
             <p className="text-xs text-muted-foreground">{t('account.totpDisabledByAdmin')}</p>
             {canManageAuthSettings && (
               <Button asChild variant="outline" size="sm">
-                <Link to="/admin/auth">{t('account.goToAuthSettings')}</Link>
+                <Link to="/admin/auth?tab=totp">{t('account.goToAuthSettings')}</Link>
               </Button>
             )}
           </CardContent>

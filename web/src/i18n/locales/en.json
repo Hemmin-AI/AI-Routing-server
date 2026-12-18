@@ -34,7 +34,11 @@
     "all": "All",
     "memo": "Memo",
     "previous": "Previous",
-    "next": "Next"
+    "next": "Next",
+    "unsavedDialogTitle": "Unsaved Changes",
+    "unsavedDialogDesc": "Leaving this page without saving will discard your edits.",
+    "stayAndEdit": "Keep Editing",
+    "discardAndLeave": "Discard & Leave"
   },
   "labels": {
     "perm_self_keys": "Manage own Router API Keys",
@@ -77,7 +81,11 @@
     "bodyReason_forced": "Admin Forced",
     "bodyReason_user_opt_in": "User Opt-In",
     "bodyReason_disabled": "Not Recorded",
-    "bodyReason_opt_out": "User Opt-Out"
+    "bodyReason_opt_out": "User Opt-Out",
+    "docType_terms": "Terms of Service",
+    "docType_privacy": "Privacy Policy",
+    "docType_logging_notice": "Conversation Logging Notice",
+    "docType_custom": "Custom Document"
   },
   "auth": {
     "login": "Sign In",
@@ -321,6 +329,8 @@
     "keyPoolHelp": "Distributes calls round-robin across keys and automatically rotates to the next key on pre-response HTTP 429.",
     "keyPoolBadge": "{{count}} Keys in Pool",
     "addPoolKey": "Add Key",
+    "headerName": "Header Name",
+    "headerValue": "Header Value",
     "extraHeaders": "Extra Headers (JSON)",
     "insertHeaderExample": "Insert Example",
     "extraHeadersHelp": "Optional JSON object of static headers (e.g., OpenRouter HTTP-Referer / X-Title). Keep {} if unused.",
@@ -485,14 +495,21 @@
     "autoCreateUsers": "Auto-Provision Users on First SSO Sign-In",
     "autoCreateUsersDesc": "New SSO users are placed in the default 'User' policy group (safe 0-quota default).",
     "oidcManualOverrides": "Advanced: Manual Discovery Endpoint Overrides (Optional)",
+    "oidcScopes": "Scopes",
+    "oidcRedirectUrl": "Redirect URL (Callback)",
     "oidcTestButton": "Test OIDC Discovery & JWKS",
     "oidcTestSuccess": "Discovery & JWKS verified successfully ({{count}} public keys loaded).",
     "samlTitle": "Enterprise SAML 2.0 Single Sign-On",
     "samlDesc": "Built-in SAML 2.0 Service Provider with pure-Go Exc-C14N RSA-SHA256 XML-DSig verification.",
     "samlEnabled": "Enable SAML 2.0 SSO",
     "samlEnabledDesc": "Register the SP Metadata URL and ACS URL below in your enterprise Identity Provider.",
+    "samlIdpMetadataXml": "IdP Metadata XML",
     "samlMetadataHint": "Pasting IdP Metadata XML automatically extracts Entity ID, SSO URL, and X.509 certificate upon save or test.",
     "samlManualOverrides": "Advanced: Manual Endpoints, X.509 Certificate & Attribute Mapping (Optional)",
+    "samlAcsUrlOverride": "ACS URL Override",
+    "samlIdpCertPem": "IdP X.509 Signing Certificate (PEM)",
+    "samlAttrEmail": "Email Attribute Name",
+    "samlAttrName": "Display Name Attribute",
     "samlTestButton": "Validate SAML Metadata & X.509 Certificate"
   },
   "settings": {
@@ -536,7 +553,19 @@
     "rateWarning": "Latest exchange rate refresh failed — retaining last known rate:",
     "anthropicBeta": "Anthropic [1m] Context Beta Header",
     "anthropicBetaHelp": "Requests with a trailing [1m] model suffix merge this beta header on Anthropic upstreams and strip it on non-Anthropic targets.",
-    "resetDefault": "Reset Default"
+    "resetDefault": "Reset Default",
+    "usdBaseCurrencyNote": "USD ($) is the native settlement currency, so no exchange rate configuration is needed.",
+    "smtpDisableEmailVerifWarning": "Email verification is currently required for signups. Saving with the mail server disabled will also disable email verification.",
+    "smtpDisableConfirmTitle": "Disable Mail Server (SMTP)?",
+    "smtpDisableConfirmDesc": "Email verification is currently required for new signups. Disabling the mail server will also turn off the email verification requirement.",
+    "smtpDisableConfirmButton": "Disable",
+    "smtpHost": "SMTP Host",
+    "smtpPort": "Port",
+    "smtpTlsMode": "TLS Mode",
+    "tlsStarttls": "STARTTLS (587)",
+    "tlsImplicit": "Implicit TLS (465)",
+    "tlsNone": "None (Plain)",
+    "smtpUsername": "SMTP Username"
   },
   "checklist": {
     "progress": "{{done}} / {{total}} done",

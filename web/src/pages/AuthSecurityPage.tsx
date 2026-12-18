@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, FileCheck, Globe, KeyRound, Network, ShieldCheck } from 'lucide-react';
 import { api, APIError, type SystemSettings } from '@/lib/api';
@@ -13,8 +13,18 @@ import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 
 type AuthSectionTab = 'signup' | 'totp' | 'oidc' | 'saml' | 'network';
+
+const VALID_TABS: AuthSectionTab[] = ['signup', 'totp', 'oidc', 'saml', 'network'];
+
+function parseTab(raw: string | null): AuthSectionTab {
+  if (raw && (VALID_TABS as string[]).includes(raw)) {
+    return raw as AuthSectionTab;
+  }
+  return 'signup';
+}
 
 function parseList(raw: string, stripAt = false): string[] {
   return raw
@@ -37,7 +47,8 @@ function sameStringList(a: string[] | undefined, b: string[] | undefined): boole
 export function AuthSecurityPage() {
   const { t } = useTranslation();
   const { refreshProfile } = useAuth();
-  const [tab, setTab] = useState<AuthSectionTab>('signup');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [tab, setTab] = useState<AuthSectionTab>(() => parseTab(searchParams.get('tab')));
   const [pendingTab, setPendingTab] = useState<AuthSectionTab | null>(null);
 
   const [savedSettings, setSavedSettings] = useState<SystemSettings | null>(null);
@@ -110,15 +121,17 @@ export function AuthSecurityPage() {
   const anyDirty = Object.values(dirtyByTab).some(Boolean);
   const currentTabDirty = dirtyByTab[tab];
 
+  const queryTabParam = searchParams.get('tab');
   useEffect(() => {
-    if (!anyDirty) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [anyDirty]);
+    const nextFromQuery = parseTab(queryTabParam);
+    if (nextFromQuery === tab) return;
+    if (currentTabDirty) {
+      setPendingTab(nextFromQuery);
+    } else {
+      setTab(nextFromQuery);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryTabParam]);
 
   if (!draft || !savedSettings) {
     return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
@@ -200,6 +213,11 @@ export function AuthSecurityPage() {
     }
   };
 
+  const applyTab = (nextTab: AuthSectionTab) => {
+    setTab(nextTab);
+    setSearchParams(nextTab === 'signup' ? {} : { tab: nextTab }, { replace: true });
+  };
+
   const requestTabChange = (nextTab: AuthSectionTab) => {
     if (nextTab === tab) return;
     setError('');
@@ -208,13 +226,20 @@ export function AuthSecurityPage() {
       setPendingTab(nextTab);
       return;
     }
-    setTab(nextTab);
+    applyTab(nextTab);
+  };
+
+  const cancelPendingTab = () => {
+    setPendingTab(null);
+    if (parseTab(searchParams.get('tab')) !== tab) {
+      setSearchParams(tab === 'signup' ? {} : { tab }, { replace: true });
+    }
   };
 
   const confirmDiscardAndSwitch = () => {
     if (!pendingTab) return;
     resetTabDraft(tab);
-    setTab(pendingTab);
+    applyTab(pendingTab);
     setPendingTab(null);
   };
 
@@ -440,7 +465,7 @@ export function AuthSecurityPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>{t('authSecurity.emailVerificationRequiresSMTP')}</span>
                       <Button asChild variant="outline" size="sm">
-                        <Link to="/admin/settings">{t('authSecurity.goToSMTPSettings')}</Link>
+                        <Link to="/admin/settings#smtp">{t('authSecurity.goToSMTPSettings')}</Link>
                       </Button>
                     </div>
                   </Alert>
@@ -588,7 +613,7 @@ export function AuthSecurityPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label>Scopes</Label>
+                  <Label>{t('authSecurity.oidcScopes')}</Label>
                   <Input
                     value={draft.oidc_config.scopes}
                     onChange={(e) =>
@@ -601,7 +626,7 @@ export function AuthSecurityPage() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label>Redirect URL (Callback)</Label>
+                  <Label>{t('authSecurity.oidcRedirectUrl')}</Label>
                   <div className="flex gap-1.5">
                     <Input
                       value={draft.oidc_config.redirect_url}
@@ -763,7 +788,7 @@ export function AuthSecurityPage() {
               </div>
 
               <div className="space-y-1.5">
-                <Label>IdP Metadata XML</Label>
+                <Label>{t('authSecurity.samlIdpMetadataXml')}</Label>
                 <textarea
                   className="w-full min-h-[110px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
                   value={draft.saml_config.idp_metadata_xml}
@@ -814,7 +839,7 @@ export function AuthSecurityPage() {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-xs">ACS URL Override</Label>
+                      <Label className="text-xs">{t('authSecurity.samlAcsUrlOverride')}</Label>
                       <Input
                         value={draft.saml_config.acs_url}
                         onChange={(e) =>
@@ -853,7 +878,7 @@ export function AuthSecurityPage() {
                   </div>
 
                   <div className="space-y-1">
-                    <Label className="text-xs">IdP X.509 Signing Certificate (PEM)</Label>
+                    <Label className="text-xs">{t('authSecurity.samlIdpCertPem')}</Label>
                     <textarea
                       className="w-full min-h-[96px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
                       value={draft.saml_config.idp_cert_pem}
@@ -869,7 +894,7 @@ export function AuthSecurityPage() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label className="text-xs">Email Attribute Name</Label>
+                      <Label className="text-xs">{t('authSecurity.samlAttrEmail')}</Label>
                       <Input
                         value={draft.saml_config.attr_email}
                         onChange={(e) =>
@@ -882,7 +907,7 @@ export function AuthSecurityPage() {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-xs">Display Name Attribute</Label>
+                      <Label className="text-xs">{t('authSecurity.samlAttrName')}</Label>
                       <Input
                         value={draft.saml_config.attr_name}
                         onChange={(e) =>
@@ -980,14 +1005,14 @@ export function AuthSecurityPage() {
         </div>
       </form>
 
-      <Dialog open={pendingTab !== null} onOpenChange={(open) => !open && setPendingTab(null)}>
+      <Dialog open={pendingTab !== null} onOpenChange={(open) => !open && cancelPendingTab()}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>{t('authSecurity.unsavedDialogTitle')}</DialogTitle>
             <DialogDescription>{t('authSecurity.unsavedDialogDesc')}</DialogDescription>
           </DialogHeader>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setPendingTab(null)}>
+            <Button type="button" variant="outline" onClick={cancelPendingTab}>
               {t('authSecurity.stayAndEdit')}
             </Button>
             <Button type="button" variant="destructive" onClick={confirmDiscardAndSwitch}>
@@ -996,6 +1021,8 @@ export function AuthSecurityPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <UnsavedChangesDialog when={anyDirty} />
     </div>
   );
 }

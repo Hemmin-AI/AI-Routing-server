@@ -34,7 +34,11 @@
     "all": "전체",
     "memo": "메모",
     "previous": "이전",
-    "next": "다음"
+    "next": "다음",
+    "unsavedDialogTitle": "저장하지 않은 변경 사항이 있습니다",
+    "unsavedDialogDesc": "현재 화면에서 수정한 내용을 저장하지 않고 이동하면 변경 사항이 사라집니다.",
+    "stayAndEdit": "계속 편집",
+    "discardAndLeave": "변경 사항 버리고 이동"
   },
   "labels": {
     "perm_self_keys": "본인 API Key 발급·폐기",
@@ -77,7 +81,11 @@
     "bodyReason_forced": "관리자 강제",
     "bodyReason_user_opt_in": "사용자 선택",
     "bodyReason_disabled": "미기록",
-    "bodyReason_opt_out": "사용자 미동의"
+    "bodyReason_opt_out": "사용자 미동의",
+    "docType_terms": "이용약관",
+    "docType_privacy": "개인정보 처리방침",
+    "docType_logging_notice": "대화 기록 고지",
+    "docType_custom": "사용자 정의 문서"
   },
   "auth": {
     "login": "로그인",
@@ -321,6 +329,8 @@
     "keyPoolHelp": "여러 키를 등록하면 요청을 라운드 로빈으로 분산하고, 응답 시작 전 HTTP 429 발생 시 다음 키로 자동 재시도합니다.",
     "keyPoolBadge": "키 풀 {{count}}개",
     "addPoolKey": "키 추가",
+    "headerName": "헤더 이름",
+    "headerValue": "헤더 비밀값",
     "extraHeaders": "추가 헤더 (JSON)",
     "insertHeaderExample": "예시 채우기",
     "extraHeadersHelp": "OpenRouter의 HTTP-Referer/X-Title 등 고정 헤더를 JSON 객체로 입력합니다. 필요 없으면 {}를 유지하세요.",
@@ -485,14 +495,21 @@
     "autoCreateUsers": "최초 SSO 로그인 시 계정 자동 생성",
     "autoCreateUsersDesc": "자동 생성된 계정은 안전 기본값(할당량 0)의 기본 «사용자» 정책 그룹에 배정됩니다.",
     "oidcManualOverrides": "고급 설정: Discovery 엔드포인트 수동 덮어쓰기 (선택)",
+    "oidcScopes": "요청 범위 (Scopes)",
+    "oidcRedirectUrl": "콜백 URL (Redirect URL)",
     "oidcTestButton": "OIDC Discovery & JWKS 연결 테스트",
     "oidcTestSuccess": "Discovery 및 JWKS 검증 성공 (공개키 {{count}}개 확인)",
     "samlTitle": "엔터프라이즈 SAML 2.0 SSO 연동",
     "samlDesc": "XML-DSig(RSA-SHA256) 서명 검증이 내장된 SAML 2.0 SP(Service Provider) 설정입니다.",
     "samlEnabled": "SAML 2.0 로그인 활성화",
     "samlEnabledDesc": "아래 SP Metadata URL과 ACS URL을 IdP(Okta, Entra ID 등)에 등록하세요.",
+    "samlIdpMetadataXml": "IdP 메타데이터 XML",
     "samlMetadataHint": "IdP Metadata XML을 붙여 넣으면 저장·테스트 시 Entity ID, SSO URL, X.509 인증서가 자동 추출됩니다.",
     "samlManualOverrides": "고급 설정: 수동 엔드포인트 · X.509 인증서 · 속성 매핑 (선택)",
+    "samlAcsUrlOverride": "ACS URL 수동 지정 (선택)",
+    "samlIdpCertPem": "IdP X.509 서명 인증서 (PEM)",
+    "samlAttrEmail": "이메일 속성명",
+    "samlAttrName": "표시 이름 속성명",
     "samlTestButton": "SAML 메타데이터 및 X.509 인증서 검증"
   },
   "settings": {
@@ -536,7 +553,19 @@
     "rateWarning": "최근 자동 환율 갱신 실패 — 마지막 정상 환율을 유지 중입니다:",
     "anthropicBeta": "Anthropic [1m] 확장 컨텍스트 베타 헤더",
     "anthropicBetaHelp": "모델명 끝에 [1m]이 붙은 요청은 Anthropic 업스트림 호출 시 이 베타 헤더를 자동 병합하고, 비-Anthropic 교차 호출 시 제거합니다.",
-    "resetDefault": "기본값 복원"
+    "resetDefault": "기본값 복원",
+    "usdBaseCurrencyNote": "USD($)는 기본 정산 화폐이므로 별도의 환율 설정이 필요하지 않습니다.",
+    "smtpDisableEmailVerifWarning": "현재 회원가입 시 이메일 인증이 필수로 설정되어 있습니다. 메일 서버를 비활성화하여 저장하면 이메일 인증 필수 정책도 함께 해제됩니다.",
+    "smtpDisableConfirmTitle": "메일 서버를 비활성화하시겠습니까?",
+    "smtpDisableConfirmDesc": "현재 회원가입 시 이메일 인증이 필수로 설정되어 있습니다. 메일 서버를 비활성화하면 이메일 인증 정책도 함께 해제됩니다.",
+    "smtpDisableConfirmButton": "비활성화",
+    "smtpHost": "SMTP 호스트",
+    "smtpPort": "포트",
+    "smtpTlsMode": "TLS 보안 모드",
+    "tlsStarttls": "STARTTLS (587)",
+    "tlsImplicit": "Implicit TLS (465)",
+    "tlsNone": "암호화 없음 (평문)",
+    "smtpUsername": "SMTP 사용자명"
   },
   "checklist": {
     "progress": "{{done}} / {{total}} 완료",

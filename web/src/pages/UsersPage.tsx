@@ -319,10 +319,12 @@ export function UsersPage() {
               <CardTitle>{t('invites.title')}</CardTitle>
               <CardDescription>{t('invites.desc')}</CardDescription>
             </div>
-            <Button onClick={() => setInviteOpen(true)}>
-              <Plus className="h-4 w-4" />
-              {t('invites.create')}
-            </Button>
+            {invites.length > 0 && (
+              <Button onClick={() => setInviteOpen(true)}>
+                <Plus className="h-4 w-4" />
+                {t('invites.create')}
+              </Button>
+            )}
           </CardHeader>
           <CardContent>
             {invites.length === 0 ? (

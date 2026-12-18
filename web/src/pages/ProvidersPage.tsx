@@ -304,13 +304,13 @@ export function ProvidersPage() {
           <p className="text-sm text-muted-foreground mt-1">{t('providers.subtitle')}</p>
         </div>
         <div className="flex gap-2">
-          {canManageModels && tab === 'upstreams' && (
-            <Button variant="outline" onClick={() => openNewUM('')} disabled={providers.length === 0}>
+          {canManageModels && tab === 'upstreams' && upstreams.length > 0 && providers.length > 0 && (
+            <Button variant="outline" onClick={() => openNewUM('')}>
               <Plus className="h-4 w-4" />
               {t('providers.addUpstream')}
             </Button>
           )}
-          {canManageProviders && tab === 'providers' && (
+          {canManageProviders && tab === 'providers' && providers.length > 0 && (
             <Button onClick={openNewProvider}>
               <Plus className="h-4 w-4" />
               {t('providers.addProvider')}

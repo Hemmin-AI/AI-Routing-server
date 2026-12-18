@@ -205,7 +205,8 @@
     "createdTitle": "API Key가 발급되었습니다",
     "createdNotice": "보안상 키 원문은 지금 한 번만 표시됩니다. 반드시 안전한 곳에 복사해 두세요.",
     "emptyTitle": "발급된 API Key가 없습니다",
-    "emptyDesc": "AI 클라이언트에서 사용할 첫 번째 라우터 API Key를 발급해 보세요."
+    "emptyDesc": "AI 클라이언트에서 사용할 첫 번째 라우터 API Key를 발급해 보세요.",
+    "noPermissionNotice": "현재 소속된 정책 그룹에는 라우터 API Key 발급 권한이 없습니다."
   },
   "byok": {
     "tabTitle": "개인 프로바이더 키 (BYOK)",
@@ -214,8 +215,8 @@
     "disabledNotice": "현재 개인 프로바이더 키(BYOK) 기능을 사용할 수 없습니다.",
     "systemDisabledNotice": "관리자가 개인 프로바이더 키(BYOK) 기능을 전역 비활성화했습니다.",
     "noGroupPermissionNotice": "현재 소속된 정책 그룹에서는 개인 프로바이더 키(BYOK) 사용 권한이 부여되어 있지 않습니다.",
-    "goToSystemSettings": "시스템 설정 → 키 및 라우팅 정책으로 이동",
-    "goToPolicyGroups": "정책 그룹 권한 설정으로 이동",
+    "goToSystemSettings": "모델 및 라우팅 → 라우팅 정책으로 이동",
+    "goToPolicyGroups": "사용자 관리 → 정책 그룹 · 권한으로 이동",
     "policyRuleNotice": "BYOK 호출은 공용 할당량·잔액에서 차감되지 않고 별도 BYOK 통계로 집계되며, 서버의 대화 기록 및 마스킹 정책은 공용 호출과 동일하게 적용됩니다.",
     "addKey": "개인 프로바이더 키 추가",
     "editKey": "개인 프로바이더 키 수정",
@@ -463,12 +464,13 @@
     "noModelsHint": "먼저 가상 모델을 등록하세요.",
     "quotaInvalidError": "사용량 제한을 선택한 경우 0보다 큰 유효한 할당량을 입력해 주세요.",
     "quotaInvalidTokensError": "1 이상의 정수(토큰)를 입력해 주세요.",
-    "quotaInvalidUsdError": "0보다 큰 USD 금액을 입력해 주세요.",
+    "quotaInvalidUsdError": "0.01 USD 이상의 금액을 입력해 주세요.",
     "rpmInvalidError": "분당 요청 제한은 1 이상의 정수를 입력하거나 무제한을 선택해 주세요.",
     "discardCloseTitle": "저장하지 않은 변경 사항이 있습니다",
     "discardCloseDesc": "이 정책 그룹의 수정 내용을 저장하지 않고 닫으면 변경 사항이 사라집니다.",
     "keepEditing": "계속 편집",
-    "discardCloseButton": "변경 사항 버리고 닫기"
+    "discardCloseButton": "변경 사항 버리고 닫기",
+    "quotaUnitSeparateNote": "토큰 한도와 비용(USD) 한도는 각각 별도로 보관되므로 단위를 바꿔도 입력값이 서로 덮어쓰이지 않습니다."
   },
   "users": {
     "title": "사용자 및 초대",
@@ -742,7 +744,10 @@
     "maskingSavedNotice": "민감정보 마스킹 설정이 저장되었습니다.",
     "savePolicy": "기록 정책 저장",
     "saveRetention": "보관 기간 저장",
-    "saveMasking": "마스킹 설정 저장"
+    "saveMasking": "마스킹 설정 저장",
+    "retentionInvalidError": "보관 기간은 1 이상의 정수(일)를 입력해 주세요.",
+    "retentionShortenWarning": "보관 기간이 {{saved}}에서 {{next}}(으)로 단축됩니다. 만료 정리 실행 시 더 많은 대화 본문이 삭제될 수 있습니다(현재 대상 {{bodies}}건).",
+    "retentionDeletionIncreaseWarning": "만료 정리 대상이 기존 {{before}}건에서 변경 후 {{after}}건으로 증가합니다."
   },
   "legal": {
     "adminTitle": "약관 및 고지",

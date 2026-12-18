@@ -205,7 +205,8 @@
     "createdTitle": "API Key Created",
     "createdNotice": "For security, the full secret key is shown only once. Copy and store it safely now.",
     "emptyTitle": "No API keys issued yet",
-    "emptyDesc": "Issue your first router API key to use with AI clients."
+    "emptyDesc": "Issue your first router API key to use with AI clients.",
+    "noPermissionNotice": "Your current policy group does not grant permission to issue router API keys."
   },
   "byok": {
     "tabTitle": "Personal Provider Keys (BYOK)",
@@ -214,8 +215,8 @@
     "disabledNotice": "Personal provider keys (BYOK) are currently unavailable.",
     "systemDisabledNotice": "The administrator has globally disabled Personal Provider Keys (BYOK).",
     "noGroupPermissionNotice": "Your current policy group does not grant permission to use Personal Provider Keys (BYOK).",
-    "goToSystemSettings": "Open System Settings → Key & Routing Policy",
-    "goToPolicyGroups": "Open Policy Group Permissions",
+    "goToSystemSettings": "Open Models & Routing → Routing Policy",
+    "goToPolicyGroups": "Open User Management → Policy Groups & Permissions",
     "policyRuleNotice": "BYOK calls do not deduct from shared quotas or balances and are tracked separately, while server conversation logging and masking policies apply identically.",
     "addKey": "Add Personal Provider Key",
     "editKey": "Edit Personal Provider Key",
@@ -463,12 +464,13 @@
     "noModelsHint": "Register virtual models first.",
     "quotaInvalidError": "Enter a valid quota greater than 0 when Usage Limit is selected.",
     "quotaInvalidTokensError": "Enter an integer of 1 or more (tokens).",
-    "quotaInvalidUsdError": "Enter a USD amount greater than 0.",
+    "quotaInvalidUsdError": "Enter an amount of at least 0.01 USD.",
     "rpmInvalidError": "Enter an integer of 1 or more for RPM, or select Unlimited.",
     "discardCloseTitle": "Unsaved Changes",
     "discardCloseDesc": "Closing now will discard your edits to this policy group.",
     "keepEditing": "Keep Editing",
-    "discardCloseButton": "Discard & Close"
+    "discardCloseButton": "Discard & Close",
+    "quotaUnitSeparateNote": "Token and cost (USD) limits are stored separately, so switching units will not overwrite each other."
   },
   "users": {
     "title": "Users & Invites",
@@ -742,7 +744,10 @@
     "maskingSavedNotice": "Sensitive data masking settings saved.",
     "savePolicy": "Save Logging Policy",
     "saveRetention": "Save Retention Settings",
-    "saveMasking": "Save Masking Settings"
+    "saveMasking": "Save Masking Settings",
+    "retentionInvalidError": "Enter a retention period of 1 or more whole days.",
+    "retentionShortenWarning": "Retention will be shortened from {{saved}} to {{next}}. Running retention cleanup may delete more conversation bodies (currently {{bodies}} targets).",
+    "retentionDeletionIncreaseWarning": "Expired retention targets increase from {{before}} to {{after}}."
   },
   "legal": {
     "adminTitle": "Legal & Notices",

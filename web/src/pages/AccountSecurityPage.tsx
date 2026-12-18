@@ -63,8 +63,12 @@ export function AccountSecurityPage() {
         {(
           [
             { id: 'profile', label: t('account.tabProfile') },
-            { id: 'security', label: t('account.tabSecurity') },
-            { id: 'privacy', label: t('account.tabPrivacy') },
+            ...(totpStatus?.system_enabled || tab === 'security'
+              ? [{ id: 'security' as const, label: t('account.tabSecurity') }]
+              : []),
+            ...(effectiveLogging || tab === 'privacy'
+              ? [{ id: 'privacy' as const, label: t('account.tabPrivacy') }]
+              : []),
           ] as Array<{ id: AccountTab; label: string }>
         ).map((item) => (
           <Button

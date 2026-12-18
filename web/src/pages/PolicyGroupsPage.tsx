@@ -85,7 +85,8 @@ export function PolicyGroupsPage() {
   const [description, setDescription] = useState('');
   const [quotaPreset, setQuotaPreset] = useState<QuotaPreset>('none');
   const [quotaMode, setQuotaMode] = useState<'tokens' | 'usd'>('tokens');
-  const [quotaInput, setQuotaInput] = useState('0');
+  const [quotaTokensInput, setQuotaTokensInput] = useState('1000');
+  const [quotaUsdInput, setQuotaUsdInput] = useState('10');
   const [resetCycle, setResetCycle] = useState<'daily' | 'monthly_day' | 'signup_interval' | 'never'>('monthly_day');
   const [resetDay, setResetDay] = useState(1);
   const [resetInterval, setResetInterval] = useState(30);
@@ -102,6 +103,12 @@ export function PolicyGroupsPage() {
   const [logSelfUsageOv, setLogSelfUsageOv] = useState<TriState>('inherit');
   const [baselineSnapshot, setBaselineSnapshot] = useState('');
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+
+  const quotaInput = quotaMode === 'usd' ? quotaUsdInput : quotaTokensInput;
+  const updateQuotaInput = (v: string) => {
+    if (quotaMode === 'usd') setQuotaUsdInput(v);
+    else setQuotaTokensInput(v);
+  };
 
   const load = useCallback(async () => {
     try {
@@ -144,7 +151,8 @@ export function PolicyGroupsPage() {
     setDescription('');
     setQuotaPreset('none');
     setQuotaMode('tokens');
-    setQuotaInput('0');
+    setQuotaTokensInput('1000');
+    setQuotaUsdInput('10');
     setResetCycle('monthly_day');
     setResetDay(1);
     setResetInterval(30);
@@ -166,7 +174,13 @@ export function PolicyGroupsPage() {
     const preset = quotaPresetOf(tpl.quota_mode, tpl.quota_limit);
     setQuotaPreset(preset);
     setQuotaMode(tpl.quota_mode === 'usd' ? 'usd' : 'tokens');
-    setQuotaInput(tpl.quota_mode === 'usd' ? String(nanoUSDToUSD(tpl.quota_limit)) : String(tpl.quota_limit));
+    if (tpl.quota_mode === 'usd') {
+      setQuotaUsdInput(String(nanoUSDToUSD(tpl.quota_limit)));
+      setQuotaTokensInput('1000');
+    } else {
+      setQuotaTokensInput(String(tpl.quota_limit));
+      setQuotaUsdInput('10');
+    }
     setResetCycle(tpl.reset_cycle);
     setResetDay(1);
     setResetInterval(30);
@@ -187,7 +201,13 @@ export function PolicyGroupsPage() {
     setDescription(g.description);
     setQuotaPreset(quotaPresetOf(g.quota_mode, g.quota_limit));
     setQuotaMode(g.quota_mode === 'usd' ? 'usd' : 'tokens');
-    setQuotaInput(g.quota_mode === 'usd' ? String(nanoUSDToUSD(g.quota_limit)) : String(g.quota_limit));
+    if (g.quota_mode === 'usd') {
+      setQuotaUsdInput(String(nanoUSDToUSD(g.quota_limit)));
+      setQuotaTokensInput('1000');
+    } else {
+      setQuotaTokensInput(String(g.quota_limit));
+      setQuotaUsdInput('10');
+    }
     setResetCycle(g.reset_cycle);
     setResetDay(g.reset_day);
     setResetInterval(g.reset_interval_days);
@@ -210,8 +230,7 @@ export function PolicyGroupsPage() {
     quotaPreset === 'limits' &&
     (!quotaInput.trim() ||
       !Number.isFinite(quotaNum) ||
-      quotaNum <= 0 ||
-      (quotaMode === 'tokens' && !Number.isInteger(quotaNum)));
+      (quotaMode === 'tokens' ? !Number.isInteger(quotaNum) || quotaNum < 1 : quotaNum < 0.01));
   const rpmNum = Number(rpmInput);
   const rpmInvalid =
     !rpmUnlimited &&
@@ -225,7 +244,8 @@ export function PolicyGroupsPage() {
         description,
         quotaPreset,
         quotaMode,
-        quotaInput,
+        quotaTokensInput,
+        quotaUsdInput,
         resetCycle,
         resetDay,
         resetInterval,
@@ -247,7 +267,8 @@ export function PolicyGroupsPage() {
       description,
       quotaPreset,
       quotaMode,
-      quotaInput,
+      quotaTokensInput,
+      quotaUsdInput,
       resetCycle,
       resetDay,
       resetInterval,
@@ -365,18 +386,16 @@ export function PolicyGroupsPage() {
     setQuotaPreset(preset);
     if (preset === 'limits') {
       const cur = Number(quotaInput);
-      if (!quotaInput.trim() || !Number.isFinite(cur) || cur <= 0) {
-        setQuotaInput(quotaMode === 'usd' ? '10' : '1000');
-      }
+      const valid =
+        quotaInput.trim() !== '' &&
+        Number.isFinite(cur) &&
+        (quotaMode === 'tokens' ? Number.isInteger(cur) && cur >= 1 : cur >= 0.01);
+      if (!valid) updateQuotaInput(quotaMode === 'usd' ? '10' : '1000');
     }
   };
 
   const changeQuotaMode = (next: 'tokens' | 'usd') => {
     setQuotaMode(next);
-    const cur = Number(quotaInput);
-    if (next === 'tokens' && Number.isFinite(cur) && !Number.isInteger(cur)) {
-      setQuotaInput(String(Math.max(1, Math.round(cur))));
-    }
   };
 
   const stepLabels: Array<{ idx: GroupStep; label: string }> = [
@@ -408,10 +427,12 @@ export function PolicyGroupsPage() {
           <h1 className="text-2xl font-bold">{t('groups.title')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('groups.subtitle')}</p>
         </div>
-        <Button onClick={openNew}>
-          <Plus className="h-4 w-4" />
-          {t('groups.addGroup')}
-        </Button>
+        {groups.length > 0 && (
+          <Button onClick={openNew}>
+            <Plus className="h-4 w-4" />
+            {t('groups.addGroup')}
+          </Button>
+        )}
       </div>
 
       {error && <Alert variant="destructive">{error}</Alert>}
@@ -737,7 +758,7 @@ export function PolicyGroupsPage() {
                         min={quotaMode === 'usd' ? '0.01' : '1'}
                         value={quotaInput}
                         aria-invalid={quotaPreset === 'limits' && quotaInvalid}
-                        onChange={(e) => setQuotaInput(e.target.value)}
+                        onChange={(e) => updateQuotaInput(e.target.value)}
                       />
                       {quotaInvalid && (
                         <p className="text-xs text-destructive">
@@ -748,6 +769,9 @@ export function PolicyGroupsPage() {
                       )}
                     </div>
                   </div>
+                )}
+                {quotaPreset === 'limits' && (
+                  <p className="text-[11px] text-muted-foreground">{t('groups.quotaUnitSeparateNote')}</p>
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

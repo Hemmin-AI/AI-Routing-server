@@ -65,12 +65,13 @@ function isItemActive(to: string, pathname: string, search: string): boolean {
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const { t, i18n } = useTranslation();
-  const { user, status, effectiveLogging, legalConsent, totpStatus, isAdmin, hasPermission, logout } = useAuth();
+  const { user, status, effectiveLogging, legalConsent, totpStatus, byokEnabled, isAdmin, hasPermission, logout } = useAuth();
   const location = useLocation();
   const [dark, setDark] = useState(() => localStorage.getItem('air_theme') === 'dark');
   const [legalViewerOpen, setLegalViewerOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(loadCollapsedSections);
+  const [mobileCollapsed, setMobileCollapsed] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -90,7 +91,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const canViewAdminLogs = hasPermission('admin.logs.metadata') || hasPermission('admin.logs.scoped.metadata');
   const userNav: NavItem[] = [
     { to: '/', label: t('nav.dashboard'), icon: LayoutDashboard, show: true },
-    { to: '/keys', label: t('nav.apiKeys'), icon: KeyRound, show: hasPermission('self.keys') || hasPermission('self.byok') },
+    { to: '/keys', label: t('nav.apiKeys'), icon: KeyRound, show: hasPermission('self.keys') || byokEnabled },
     { to: '/logs', label: t('nav.usageLogs'), icon: Activity, show: hasPermission('self.usage') },
     { to: '/account', label: t('nav.accountSecurity'), icon: ShieldCheck, show: true },
   ].filter((x) => x.show);
@@ -156,13 +157,25 @@ export function Layout({ children }: { children: React.ReactNode }) {
       : []),
   ].filter((sec) => sec.items.length > 0);
 
-  const activeSection = navSections.find((sec) =>
+  let activeSection = navSections.find((sec) =>
     sec.items.some((item) => isItemActive(item.to, location.pathname, location.search)),
   );
-  const activeSectionId = activeSection?.id;
-  const activeNavItem = activeSection?.items.find((item) =>
+  let activeNavItem = activeSection?.items.find((item) =>
     isItemActive(item.to, location.pathname, location.search),
   );
+  if (!activeSection) {
+    const fallback = navSections
+      .flatMap((sec) => sec.items.map((item) => ({ sec, item })))
+      .find(({ item }) => item.to.split('?')[0] === location.pathname);
+    if (fallback) {
+      activeSection = fallback.sec;
+      activeNavItem = fallback.item;
+    }
+  }
+  const activeSectionId = activeSection?.id;
+  const loggingRetentionSubcrumb =
+    location.pathname === '/admin/logging' &&
+    new URLSearchParams(location.search).get('tab') === 'retention';
 
   useEffect(() => {
     if (!activeSectionId) return;
@@ -178,7 +191,21 @@ export function Layout({ children }: { children: React.ReactNode }) {
     });
   }, [activeSectionId]);
 
-  const toggleSection = (id: string) => {
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const collapsed: Record<string, boolean> = {};
+    for (const sec of navSections) {
+      collapsed[sec.id] = sec.id !== activeSectionId;
+    }
+    setMobileCollapsed(collapsed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mobileMenuOpen]);
+
+  const toggleSection = (id: string, isMobile: boolean) => {
+    if (isMobile) {
+      setMobileCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
+      return;
+    }
     setCollapsedSections((prev) => {
       const next = { ...prev, [id]: !prev[id] };
       try {
@@ -190,17 +217,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
     });
   };
 
-  const renderSection = (section: NavSection) => {
+  const renderSection = (section: NavSection, isMobile: boolean) => {
     const { id, title, items } = section;
     if (items.length === 0) return null;
-    const isCollapsed = Boolean(collapsedSections[id]);
+    const isCollapsed = Boolean((isMobile ? mobileCollapsed : collapsedSections)[id]);
     return (
       <div key={id}>
         <button
           type="button"
           aria-expanded={!isCollapsed}
-          onClick={() => toggleSection(id)}
-          className="w-full flex items-center justify-between px-2 py-0.5 mb-0 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors rounded"
+          onClick={() => toggleSection(id, isMobile)}
+          className="w-full flex items-center justify-between px-2 py-2 md:py-0.5 mb-0 text-xs md:text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors rounded"
         >
           <span className="truncate">{title}</span>
           {isCollapsed ? (
@@ -213,13 +240,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <div className="space-y-0.5">
             {items.map((item) => {
               const Icon = item.icon;
-              const active = isItemActive(item.to, location.pathname, location.search);
+              const active = activeNavItem?.to === item.to;
               return (
                 <Link
                   key={item.to}
                   to={item.to}
+                  onClick={() => setMobileMenuOpen(false)}
                   className={cn(
-                    'flex items-center gap-2 rounded-md px-2 py-1 text-[12.5px] leading-4 font-medium transition-colors',
+                    'flex items-center gap-2 rounded-md px-2.5 py-3 md:px-2 md:py-1 text-sm md:text-[12.5px] leading-5 md:leading-4 font-medium transition-colors',
                     active ? 'bg-primary text-primary-foreground' : 'text-foreground/80 hover:bg-accent',
                   )}
                 >
@@ -234,7 +262,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     );
   };
 
-  const sidebarContent = (
+  const renderSidebar = (isMobile: boolean) => (
     <>
       <div className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2">
         <div className="min-w-0">
@@ -252,18 +280,18 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </Button>
       </div>
 
-      <nav className="flex-1 px-2 py-1.5 space-y-1.5 overflow-y-auto">
-        {renderSection(navSections[0])}
+      <nav className={cn('flex-1 px-2 space-y-1.5 overflow-y-auto', isMobile ? 'py-2' : 'py-1.5')}>
+        {renderSection(navSections[0], isMobile)}
         {isAdmin && navSections.length > 1 && (
           <>
-            <div className="flex items-center gap-1.5 px-2 pt-1.5 pb-0.5 border-t">
+            <div className="flex items-center gap-1.5 px-2 pt-2 md:pt-1.5 pb-0.5 border-t">
               <Shield className="h-3.5 w-3.5 text-primary shrink-0" />
-              <span className="text-[11px] font-bold uppercase tracking-wider text-primary/90 truncate">
+              <span className="text-xs md:text-[11px] font-bold uppercase tracking-wider text-primary/90 truncate">
                 {t('nav.adminConsole')}
               </span>
             </div>
             <div className="space-y-1.5">
-              {navSections.slice(1).map((sec) => renderSection(sec))}
+              {navSections.slice(1).map((sec) => renderSection(sec, isMobile))}
             </div>
           </>
         )}
@@ -334,14 +362,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
             onClick={() => setMobileMenuOpen(false)}
           />
           <aside className="relative z-50 w-72 max-w-[85vw] bg-card border-r flex flex-col h-full shadow-xl">
-            {sidebarContent}
+            {renderSidebar(true)}
           </aside>
         </div>
       )}
 
       {/* Desktop persistent left sidebar */}
       <aside className="hidden md:flex w-64 shrink-0 border-r bg-card flex-col sticky top-0 h-screen">
-        {sidebarContent}
+        {renderSidebar(false)}
       </aside>
 
       <main className="flex-1 min-w-0 p-4 md:p-6 overflow-x-hidden max-w-7xl mx-auto w-full">
@@ -355,6 +383,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <span>{activeSection.title}</span>
             <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span className="font-medium text-foreground">{activeNavItem.label}</span>
+            {loggingRetentionSubcrumb && (
+              <>
+                <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="font-medium text-foreground">{t('logging.tabRetention')}</span>
+              </>
+            )}
           </nav>
         )}
         {children}

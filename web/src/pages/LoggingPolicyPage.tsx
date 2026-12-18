@@ -51,6 +51,7 @@ export function LoggingPolicyPage() {
   const [retentionSelect, setRetentionSelect] = useState('0');
   const [customRetentionDays, setCustomRetentionDays] = useState('30');
   const [preview, setPreview] = useState<RetentionPreview | null>(null);
+  const [savedPreview, setSavedPreview] = useState<RetentionPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [confirmRetentionOpen, setConfirmRetentionOpen] = useState(false);
   const [runningRetention, setRunningRetention] = useState(false);
@@ -71,8 +72,16 @@ export function LoggingPolicyPage() {
     matched_rules: string[];
   } | null>(null);
 
-  const effectiveRetentionDays =
-    retentionSelect === 'custom' ? Math.max(1, Number(customRetentionDays) || 1) : Number(retentionSelect) || 0;
+  const customDaysNum = Number(customRetentionDays);
+  const customRetentionValid =
+    retentionSelect !== 'custom' ||
+    (customRetentionDays.trim() !== '' && Number.isInteger(customDaysNum) && customDaysNum >= 1);
+  const retentionInvalid = retentionSelect === 'custom' && !customRetentionValid;
+  const effectiveRetentionDays = retentionInvalid
+    ? savedSettings?.log_retention_days || 0
+    : retentionSelect === 'custom'
+      ? customDaysNum
+      : Number(retentionSelect) || 0;
 
   const loadPreview = useCallback(async (days?: number) => {
     setPreviewLoading(true);
@@ -100,6 +109,10 @@ export function LoggingPolicyPage() {
           setCustomRetentionDays(String(days));
         }
         loadPreview(days);
+        api
+          .retentionPreview(days)
+          .then(setSavedPreview)
+          .catch(() => {});
       })
       .catch((err) => setError(err instanceof APIError ? err.message : 'Failed to load settings'));
   }, [loadPreview]);
@@ -122,8 +135,8 @@ export function LoggingPolicyPage() {
 
   const retentionDirty = useMemo(() => {
     if (!savedSettings) return false;
-    return effectiveRetentionDays !== (savedSettings.log_retention_days || 0);
-  }, [savedSettings, effectiveRetentionDays]);
+    return retentionInvalid || effectiveRetentionDays !== (savedSettings.log_retention_days || 0);
+  }, [savedSettings, effectiveRetentionDays, retentionInvalid]);
 
   const maskingDirty = useMemo(() => {
     if (!savedSettings || !settings) return false;
@@ -142,6 +155,20 @@ export function LoggingPolicyPage() {
   }
 
   const retentionUnsaved = retentionDirty;
+  const savedRetentionDays = savedSettings.log_retention_days || 0;
+  const retentionDaysLabel = (days: number) =>
+    days > 0 ? t('logging.daysCount', { days }) : t('common.unlimited');
+  const retentionShortening =
+    retentionDirty &&
+    !retentionInvalid &&
+    effectiveRetentionDays > 0 &&
+    (savedRetentionDays === 0 || effectiveRetentionDays < savedRetentionDays);
+  const deletionIncrease = Boolean(
+    retentionShortening &&
+      preview &&
+      savedPreview &&
+      preview.expired_bodies > savedPreview.expired_bodies,
+  );
 
   const handleSavePolicy = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -181,6 +208,10 @@ export function LoggingPolicyPage() {
 
   const handleSaveRetention = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (retentionInvalid) {
+      setError(t('logging.retentionInvalidError'));
+      return;
+    }
     if (!retentionDirty) return;
     setSavingRetention(true);
     setError('');
@@ -192,7 +223,14 @@ export function LoggingPolicyPage() {
       setSavedSettings(updated);
       setSettings((prev) => (prev ? { ...prev, log_retention_days: updated.log_retention_days } : updated));
       setNotice(t('logging.retentionSavedNotice'));
-      await Promise.all([refreshProfile(), loadPreview(updated.log_retention_days)]);
+      await Promise.all([
+        refreshProfile(),
+        loadPreview(updated.log_retention_days),
+        api
+          .retentionPreview(updated.log_retention_days)
+          .then(setSavedPreview)
+          .catch(() => {}),
+      ]);
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Failed to save retention settings');
     } finally {
@@ -232,6 +270,10 @@ export function LoggingPolicyPage() {
   };
 
   const handleConfirmRunRetention = async (saveFirst: boolean) => {
+    if (retentionInvalid) {
+      setError(t('logging.retentionInvalidError'));
+      return;
+    }
     setError('');
     setNotice('');
     setRetentionSummary('');
@@ -244,6 +286,10 @@ export function LoggingPolicyPage() {
         setSavedSettings(updated);
         setSettings((prev) => (prev ? { ...prev, log_retention_days: updated.log_retention_days } : updated));
         await refreshProfile();
+        api
+          .retentionPreview(updated.log_retention_days)
+          .then(setSavedPreview)
+          .catch(() => {});
       }
       const res = await api.runRetention();
       setConfirmRetentionOpen(false);
@@ -412,14 +458,20 @@ export function LoggingPolicyPage() {
                     </Select>
                   </div>
                   {retentionSelect === 'custom' && (
-                    <div className="w-32">
-                      <Label>{t('logging.daysInput')}</Label>
+                    <div className="w-40 space-y-1">
+                      <Label htmlFor="logging-custom-days">{t('logging.daysInput')}</Label>
                       <Input
+                        id="logging-custom-days"
                         type="number"
                         min="1"
+                        step="1"
                         value={customRetentionDays}
+                        aria-invalid={retentionInvalid}
                         onChange={(e) => setCustomRetentionDays(e.target.value)}
                       />
+                      {retentionInvalid && (
+                        <p className="text-xs text-destructive">{t('logging.retentionInvalidError')}</p>
+                      )}
                     </div>
                   )}
                 </div>
@@ -465,11 +517,33 @@ export function LoggingPolicyPage() {
                   </p>
                 )}
 
+                {retentionShortening && (
+                  <Alert variant="warning">
+                    <div className="space-y-1 text-xs">
+                      <div>
+                        {t('logging.retentionShortenWarning', {
+                          saved: retentionDaysLabel(savedRetentionDays),
+                          next: retentionDaysLabel(effectiveRetentionDays),
+                          bodies: preview?.expired_bodies ?? 0,
+                        })}
+                      </div>
+                      {deletionIncrease && preview && savedPreview && (
+                        <div className="font-medium">
+                          {t('logging.retentionDeletionIncreaseWarning', {
+                            before: savedPreview.expired_bodies,
+                            after: preview.expired_bodies,
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </Alert>
+                )}
+
                 {retentionSummary && <Alert variant="success">{retentionSummary}</Alert>}
               </CardContent>
             </Card>
             <div className="flex justify-end">
-              <Button type="submit" disabled={!retentionDirty || savingRetention}>
+              <Button type="submit" disabled={!retentionDirty || savingRetention || retentionInvalid}>
                 {savingRetention ? t('common.loading') : t('logging.saveRetention')}
               </Button>
             </div>
@@ -498,7 +572,9 @@ export function LoggingPolicyPage() {
                   type="button"
                   variant="destructive"
                   size="sm"
+                  disabled={retentionInvalid}
                   onClick={() => {
+                    if (retentionInvalid) return;
                     loadPreview(effectiveRetentionDays);
                     setConfirmRetentionOpen(true);
                   }}
@@ -665,7 +741,30 @@ export function LoggingPolicyPage() {
             </div>
 
             {retentionUnsaved && (
-              <Alert variant="warning">{t('logging.retentionConfirmUnsavedWarning')}</Alert>
+              <Alert variant="warning">
+                <div className="space-y-1 text-xs">
+                  <div>{t('logging.retentionConfirmUnsavedWarning')}</div>
+                  {retentionShortening && (
+                    <>
+                      <div>
+                        {t('logging.retentionShortenWarning', {
+                          saved: retentionDaysLabel(savedRetentionDays),
+                          next: retentionDaysLabel(effectiveRetentionDays),
+                          bodies: preview?.expired_bodies ?? 0,
+                        })}
+                      </div>
+                      {deletionIncrease && preview && savedPreview && (
+                        <div className="font-medium">
+                          {t('logging.retentionDeletionIncreaseWarning', {
+                            before: savedPreview.expired_bodies,
+                            after: preview.expired_bodies,
+                          })}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </Alert>
             )}
 
             <div className="flex flex-wrap justify-end gap-2 pt-2">
@@ -676,7 +775,7 @@ export function LoggingPolicyPage() {
                 <Button
                   type="button"
                   variant="destructive"
-                  disabled={runningRetention}
+                  disabled={runningRetention || retentionInvalid}
                   onClick={() => handleConfirmRunRetention(true)}
                 >
                   {runningRetention ? t('common.loading') : t('logging.saveAndRunRetention')}
@@ -685,7 +784,7 @@ export function LoggingPolicyPage() {
                 <Button
                   type="button"
                   variant="destructive"
-                  disabled={runningRetention}
+                  disabled={runningRetention || retentionInvalid}
                   onClick={() => handleConfirmRunRetention(false)}
                 >
                   {runningRetention ? t('common.loading') : t('logging.confirmRunRetention')}

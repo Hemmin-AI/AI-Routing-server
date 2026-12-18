@@ -29,7 +29,7 @@ interface UsagePayload {
 
 export function DashboardPage() {
   const { t } = useTranslation();
-  const { user, isAdmin, hasPermission, effectiveLogging, totpStatus } = useAuth();
+  const { user, isAdmin, hasPermission, effectiveLogging, totpStatus, byokEnabled } = useAuth();
   const canSetupAdmin =
     isAdmin &&
     hasPermission('admin.providers') &&
@@ -41,15 +41,22 @@ export function DashboardPage() {
   const [usageBlocked, setUsageBlocked] = useState(false);
   const [recentLogs, setRecentLogs] = useState<UserLogEntry[]>([]);
 
+  const canRouterKeys = hasPermission('self.keys');
+  const canUseKeys = canRouterKeys || byokEnabled;
+
   useEffect(() => {
-    api
-      .myKeys()
-      .then((res) => setActiveKeyCount(res.keys.filter((k) => k.status === 'active').length))
-      .catch(() => {});
+    if (canRouterKeys) {
+      api
+        .myKeys()
+        .then((res) => setActiveKeyCount(res.keys.filter((k) => k.status === 'active').length))
+        .catch(() => {});
+    } else {
+      setActiveKeyCount(0);
+    }
     if (canSetupAdmin) {
       api.adminSummary().then(setAdminSummary).catch(() => {});
     }
-  }, [canSetupAdmin]);
+  }, [canSetupAdmin, canRouterKeys]);
 
   useEffect(() => {
     if (effectiveLogging && !effectiveLogging.self_usage_allowed) {
@@ -105,14 +112,20 @@ export function DashboardPage() {
       desc: isBlockedZero ? t('dashboard.quotaZeroWarning') : t('checklist.userStep1ReadyDesc'),
       done: !isBlockedZero,
     },
-    {
-      id: 'keys',
-      title: t('checklist.userStep2Title'),
-      desc: t('checklist.adminStep4Desc', { count: activeKeyCount }),
-      done: activeKeyCount > 0,
-      to: '/keys',
-      actionLabel: t('nav.apiKeys'),
-    },
+    ...(canUseKeys
+      ? [
+          {
+            id: 'keys',
+            title: canRouterKeys ? t('checklist.userStep2Title') : t('byok.tabTitle'),
+            desc: canRouterKeys
+              ? t('checklist.adminStep4Desc', { count: activeKeyCount })
+              : t('byok.desc'),
+            done: activeKeyCount > 0,
+            to: canRouterKeys ? '/keys' : '/keys?tab=byok',
+            actionLabel: canRouterKeys ? t('nav.apiKeys') : t('byok.addKey'),
+          },
+        ]
+      : []),
     {
       id: 'connect',
       title: t('checklist.userStep3Title'),
@@ -142,7 +155,7 @@ export function DashboardPage() {
         </Alert>
       )}
 
-      {!isAdmin && activeKeyCount === 0 && (
+      {!isAdmin && canUseKeys && activeKeyCount === 0 && (
         <QuickStartChecklist
           title={t('checklist.userTitle')}
           description={t('checklist.userDesc')}

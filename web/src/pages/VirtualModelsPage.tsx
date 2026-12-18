@@ -101,10 +101,12 @@ export function VirtualModelsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl sm:text-2xl font-bold break-keep">{t('models.title')}</h1>
-        <Button onClick={openNew}>
-          <Plus className="h-4 w-4" />
-          {t('models.addModel')}
-        </Button>
+        {models.length > 0 && (
+          <Button onClick={openNew}>
+            <Plus className="h-4 w-4" />
+            {t('models.addModel')}
+          </Button>
+        )}
       </div>
 
       {error && <Alert variant="destructive">{error}</Alert>}

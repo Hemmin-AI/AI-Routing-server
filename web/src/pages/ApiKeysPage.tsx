@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, APIError, type APIKey, type UserProviderKey } from '@/lib/api';
@@ -41,9 +41,18 @@ export function ApiKeysPage() {
   const { t } = useTranslation();
   const { display, byokEnabled, byokSystemEnabled, hasPermission } = useAuth();
   const hasBYOKPerm = hasPermission('self.byok');
+  const hasRouterPerm = hasPermission('self.keys');
   const canManageSettings = hasPermission('admin.settings');
   const canManageGroups = hasPermission('admin.groups');
-  const [tab, setTab] = useState<'router' | 'byok'>('router');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab');
+  const tab: 'router' | 'byok' =
+    rawTab === 'byok' ? 'byok' : rawTab === 'router' ? 'router' : hasRouterPerm ? 'router' : byokEnabled ? 'byok' : 'router';
+  const applyTab = (next: 'router' | 'byok') => {
+    setSearchParams(next === 'byok' ? { tab: 'byok' } : {}, { replace: true });
+  };
+  const showRouterTab = hasRouterPerm || tab === 'router';
+  const showByokTab = byokEnabled || tab === 'byok';
   const [keys, setKeys] = useState<APIKey[]>([]);
   const [byokKeys, setByokKeys] = useState<UserProviderKey[]>([]);
   const [loading, setLoading] = useState(true);
@@ -76,8 +85,12 @@ export function ApiKeysPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const kRes = await api.myKeys();
-      setKeys(kRes.keys);
+      if (hasRouterPerm) {
+        const kRes = await api.myKeys();
+        setKeys(kRes.keys);
+      } else {
+        setKeys([]);
+      }
       if (byokEnabled) {
         try {
           const bRes = await api.myBYOK();
@@ -85,13 +98,15 @@ export function ApiKeysPage() {
         } catch {
           setByokKeys([]);
         }
+      } else {
+        setByokKeys([]);
       }
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Failed to load keys');
     } finally {
       setLoading(false);
     }
-  }, [byokEnabled]);
+  }, [byokEnabled, hasRouterPerm]);
 
   useEffect(() => {
     load();
@@ -212,15 +227,33 @@ export function ApiKeysPage() {
           <h1 className="text-xl sm:text-2xl font-bold break-keep">{t('keys.title')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('keys.desc')}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant={tab === 'router' ? 'default' : 'outline'} size="sm" onClick={() => setTab('router')}>
-            <KeyRound className="h-4 w-4" />
-            {t('keys.routerKeysTab')}
-          </Button>
-          <Button variant={tab === 'byok' ? 'default' : 'outline'} size="sm" onClick={() => setTab('byok')}>
-            {t('byok.tabTitle')}
-          </Button>
-        </div>
+        {(showRouterTab || showByokTab) && (
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('keys.title')}>
+            {showRouterTab && (
+              <Button
+                variant={tab === 'router' ? 'default' : 'outline'}
+                size="sm"
+                role="tab"
+                aria-selected={tab === 'router'}
+                onClick={() => applyTab('router')}
+              >
+                <KeyRound className="h-4 w-4" />
+                {t('keys.routerKeysTab')}
+              </Button>
+            )}
+            {showByokTab && (
+              <Button
+                variant={tab === 'byok' ? 'default' : 'outline'}
+                size="sm"
+                role="tab"
+                aria-selected={tab === 'byok'}
+                onClick={() => applyTab('byok')}
+              >
+                {t('byok.tabTitle')}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
 
       {error && <Alert variant="destructive">{error}</Alert>}
@@ -232,14 +265,18 @@ export function ApiKeysPage() {
               <CardTitle>{t('keys.routerKeysTab')}</CardTitle>
               <CardDescription>{t('keys.keyCount', { count: keys.length })}</CardDescription>
             </div>
-            <Button onClick={() => setCreateOpen(true)}>
-              <Plus className="h-4 w-4" />
-              {t('keys.issue')}
-            </Button>
+            {hasRouterPerm && keys.length > 0 && (
+              <Button onClick={() => setCreateOpen(true)}>
+                <Plus className="h-4 w-4" />
+                {t('keys.issue')}
+              </Button>
+            )}
           </CardHeader>
           <CardContent>
             {loading ? (
               <div className="text-sm text-muted-foreground">{t('common.loading')}</div>
+            ) : !hasRouterPerm ? (
+              <Alert>{t('keys.noPermissionNotice')}</Alert>
             ) : keys.length === 0 ? (
               <EmptyState
                 icon={<KeyRound className="h-9 w-9" />}
@@ -413,10 +450,12 @@ export function ApiKeysPage() {
               <CardTitle>{t('byok.title')}</CardTitle>
               <CardDescription>{t('byok.desc')}</CardDescription>
             </div>
-            <Button onClick={openNewBYOK}>
-              <Plus className="h-4 w-4" />
-              {t('byok.addKey')}
-            </Button>
+            {byokKeys.length > 0 && (
+              <Button onClick={openNewBYOK}>
+                <Plus className="h-4 w-4" />
+                {t('byok.addKey')}
+              </Button>
+            )}
           </CardHeader>
           <CardContent className="space-y-4">
             <Alert>{t('byok.policyRuleNotice')}</Alert>

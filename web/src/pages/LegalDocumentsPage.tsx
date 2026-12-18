@@ -170,10 +170,12 @@ export function LegalDocumentsPage() {
           <h1 className="text-2xl font-bold">{t('legal.adminTitle')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('legal.adminSubtitle')}</p>
         </div>
-        <Button onClick={openNew}>
-          <Plus className="h-4 w-4" />
-          {t('legal.addDocument')}
-        </Button>
+        {docs.length > 0 && (
+          <Button onClick={openNew}>
+            <Plus className="h-4 w-4" />
+            {t('legal.addDocument')}
+          </Button>
+        )}
       </div>
 
       <Alert variant="warning">{t('legal.notLegalAdviceDisclaimer')}</Alert>

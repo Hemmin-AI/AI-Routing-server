@@ -238,3 +238,103 @@ func TestModelsEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestListModelsOpenAIReasoningMetadata(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[
+			{"id":"m-nested","owned_by":"x","reasoning":{"supported_efforts":["high","low"],"default_effort":"high","mandatory":true}},
+			{"id":"m-top","supported_reasoning_efforts":["minimal","medium","minimal"],"default_reasoning_effort":"MEDIUM"},
+			{"id":"m-cap","capabilities":{"reasoning_effort":{"values":["low","high"],"default":"low"}}},
+			{"id":"m-plain","owned_by":"x"}
+		]}`)
+	}))
+	defer srv.Close()
+
+	c := NewClientWithHTTP(srv.Client())
+	pi := domain.ProviderInstance{AdapterType: domain.ProtocolOpenAIChat, BaseURL: srv.URL}
+	models, err := c.ListModels(context.Background(), pi, routing.DecryptedCredentials{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	byID := map[string]Model{}
+	for _, m := range models {
+		byID[m.ID] = m
+	}
+	if got := byID["m-nested"].SupportedReasoningEfforts; fmt.Sprint(got) != "[low high]" || byID["m-nested"].DefaultReasoningEffort != "high" {
+		t.Fatalf("nested reasoning metadata wrong: %+v", byID["m-nested"])
+	}
+	if got := byID["m-top"].SupportedReasoningEfforts; fmt.Sprint(got) != "[minimal medium]" || byID["m-top"].DefaultReasoningEffort != "medium" {
+		t.Fatalf("top-level reasoning metadata wrong: %+v", byID["m-top"])
+	}
+	if got := byID["m-cap"].SupportedReasoningEfforts; fmt.Sprint(got) != "[low high]" || byID["m-cap"].DefaultReasoningEffort != "low" {
+		t.Fatalf("capabilities reasoning metadata wrong: %+v", byID["m-cap"])
+	}
+	if len(byID["m-plain"].SupportedReasoningEfforts) != 0 || byID["m-plain"].DefaultReasoningEffort != "" {
+		t.Fatalf("plain model should have no reasoning metadata: %+v", byID["m-plain"])
+	}
+}
+
+func TestListModelsAnthropicAndGeminiReasoningMetadata(t *testing.T) {
+	anthropicSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"claude-x","display_name":"Claude X","capabilities":{"reasoning":{"supported_efforts":["max","medium","low"],"default_effort":"medium"}}}],"has_more":false}`)
+	}))
+	defer anthropicSrv.Close()
+	c := NewClientWithHTTP(anthropicSrv.Client())
+	pi := domain.ProviderInstance{AdapterType: domain.ProtocolAnthropicMessages, BaseURL: anthropicSrv.URL, AuthType: domain.AuthTypeNone}
+	models, err := c.ListModels(context.Background(), pi, routing.DecryptedCredentials{})
+	if err != nil || len(models) != 1 {
+		t.Fatalf("anthropic list error: %v models=%+v", err, models)
+	}
+	if fmt.Sprint(models[0].SupportedReasoningEfforts) != "[low medium max]" || models[0].DefaultReasoningEffort != "medium" {
+		t.Fatalf("anthropic reasoning metadata wrong: %+v", models[0])
+	}
+
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"models":[{"name":"models/gemini-x","displayName":"Gemini X","thinkingConfig":{"supported_efforts":["high","low"],"default_effort":"high"}}]}`)
+	}))
+	defer geminiSrv.Close()
+	c2 := NewClientWithHTTP(geminiSrv.Client())
+	pi2 := domain.ProviderInstance{AdapterType: domain.ProtocolGeminiNative, BaseURL: geminiSrv.URL, AuthType: domain.AuthTypeNone}
+	models2, err := c2.ListModels(context.Background(), pi2, routing.DecryptedCredentials{})
+	if err != nil || len(models2) != 1 {
+		t.Fatalf("gemini list error: %v models=%+v", err, models2)
+	}
+	if models2[0].ID != "gemini-x" || fmt.Sprint(models2[0].SupportedReasoningEfforts) != "[low high]" || models2[0].DefaultReasoningEffort != "high" {
+		t.Fatalf("gemini reasoning metadata wrong: %+v", models2[0])
+	}
+}
+
+func TestLookupModelCapabilitiesDetailFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"detail-model","owned_by":"x"},{"id":"plain-model","owned_by":"x"}]}`)
+		case "/v1/models/detail-model":
+			fmt.Fprint(w, `{"id":"detail-model","reasoning":{"supported_efforts":["medium","high"],"default_effort":"medium"}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":{"message":"not found"}}`)
+		}
+	}))
+	defer srv.Close()
+	c := NewClientWithHTTP(srv.Client())
+	pi := domain.ProviderInstance{AdapterType: domain.ProtocolOpenAIChat, BaseURL: srv.URL, AuthType: domain.AuthTypeNone}
+
+	m, exists, metadata, err := c.LookupModelCapabilities(context.Background(), pi, routing.DecryptedCredentials{}, "detail-model")
+	if err != nil || !exists || !metadata {
+		t.Fatalf("detail lookup failed: err=%v exists=%v metadata=%v", err, exists, metadata)
+	}
+	if fmt.Sprint(m.SupportedReasoningEfforts) != "[medium high]" || m.DefaultReasoningEffort != "medium" {
+		t.Fatalf("detail capability wrong: %+v", m)
+	}
+
+	m2, exists2, metadata2, err2 := c.LookupModelCapabilities(context.Background(), pi, routing.DecryptedCredentials{}, "plain-model")
+	if err2 != nil || !exists2 || metadata2 || len(m2.SupportedReasoningEfforts) != 0 {
+		t.Fatalf("plain lookup wrong: %+v exists=%v metadata=%v err=%v", m2, exists2, metadata2, err2)
+	}
+
+	_, exists3, metadata3, err3 := c.LookupModelCapabilities(context.Background(), pi, routing.DecryptedCredentials{}, "missing-model")
+	if err3 != nil || exists3 || metadata3 {
+		t.Fatalf("missing lookup wrong: exists=%v metadata=%v err=%v", exists3, metadata3, err3)
+	}
+}

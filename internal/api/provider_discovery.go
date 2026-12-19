@@ -82,8 +82,10 @@ type importProviderModelsRequest struct {
 }
 
 type importProviderModelItem struct {
-	UpstreamModelID string `json:"upstream_model_id"`
-	DisplayName     string `json:"display_name"`
+	UpstreamModelID           string   `json:"upstream_model_id"`
+	DisplayName               string   `json:"display_name"`
+	SupportedReasoningEfforts []string `json:"supported_reasoning_efforts"`
+	DefaultReasoningEffort    string   `json:"default_reasoning_effort"`
 }
 
 // ImportProviderModels creates upstream models for a provider in bulk (skipping
@@ -129,9 +131,12 @@ func (h *AdminHandlers) ImportProviderModels(w http.ResponseWriter, r *http.Requ
 			continue
 		}
 		seen[modelID] = struct{}{}
+		efforts, defaultEffort := CleanReasoningCapabilities(m.SupportedReasoningEfforts, m.DefaultReasoningEffort)
 		items = append(items, repository.UpstreamModelImportItem{
-			UpstreamModelID: modelID,
-			DisplayName:     strings.TrimSpace(m.DisplayName),
+			UpstreamModelID:           modelID,
+			DisplayName:               strings.TrimSpace(m.DisplayName),
+			SupportedReasoningEfforts: efforts,
+			DefaultReasoningEffort:    defaultEffort,
 		})
 	}
 	if len(items) == 0 {

@@ -127,28 +127,28 @@ type CanonicalResponse struct {
 type CanonicalStreamEventType string
 
 const (
-	StreamEventMessageStart       CanonicalStreamEventType = "message_start"
-	StreamEventThinkingDelta      CanonicalStreamEventType = "thinking_delta"
-	StreamEventTextDelta          CanonicalStreamEventType = "text_delta"
-	StreamEventToolCallStart      CanonicalStreamEventType = "tool_call_start"
-	StreamEventToolCallArgsDelta  CanonicalStreamEventType = "tool_call_args_delta"
-	StreamEventToolCallEnd        CanonicalStreamEventType = "tool_call_end"
-	StreamEventUsage              CanonicalStreamEventType = "usage"
-	StreamEventMessageStop        CanonicalStreamEventType = "message_stop"
+	StreamEventMessageStart      CanonicalStreamEventType = "message_start"
+	StreamEventThinkingDelta     CanonicalStreamEventType = "thinking_delta"
+	StreamEventTextDelta         CanonicalStreamEventType = "text_delta"
+	StreamEventToolCallStart     CanonicalStreamEventType = "tool_call_start"
+	StreamEventToolCallArgsDelta CanonicalStreamEventType = "tool_call_args_delta"
+	StreamEventToolCallEnd       CanonicalStreamEventType = "tool_call_end"
+	StreamEventUsage             CanonicalStreamEventType = "usage"
+	StreamEventMessageStop       CanonicalStreamEventType = "message_stop"
 )
 
 type CanonicalStreamEvent struct {
-	Type        CanonicalStreamEventType
-	ResponseID  string
-	Model       string
-	Text        string
-	ToolIndex   int
-	ToolCallID  string
-	ToolName    string
-	ArgsDelta   string
-	StopReason  string
-	Usage       domain.UsageTokens
-	UsageKnown  bool
+	Type       CanonicalStreamEventType
+	ResponseID string
+	Model      string
+	Text       string
+	ToolIndex  int
+	ToolCallID string
+	ToolName   string
+	ArgsDelta  string
+	StopReason string
+	Usage      domain.UsageTokens
+	UsageKnown bool
 }
 
 type CanonicalEmbeddingRequest struct {
@@ -366,12 +366,20 @@ func reasoningEffortToBudget(r *CanonicalReasoning) int64 {
 		return r.BudgetTokens
 	}
 	switch strings.ToLower(strings.TrimSpace(r.Effort)) {
+	case "none":
+		return 0
+	case "minimal":
+		return 1024
 	case "low":
 		return 2048
 	case "medium":
 		return 8192
 	case "high":
 		return 16384
+	case "xhigh":
+		return 24576
+	case "max":
+		return 32768
 	default:
 		return 0
 	}
@@ -463,15 +471,15 @@ func boolValField(m map[string]any, key string) (bool, bool) {
 // StreamCollector accumulates canonical stream events into a complete CanonicalResponse
 // for response_states storage and conversation body logging.
 type StreamCollector struct {
-	respID       string
-	model        string
-	thinking     strings.Builder
-	text         strings.Builder
-	toolOrder    []int
-	tools        map[int]*CanonicalPart
-	stopReason   string
-	usage        domain.UsageTokens
-	usageKnown   bool
+	respID     string
+	model      string
+	thinking   strings.Builder
+	text       strings.Builder
+	toolOrder  []int
+	tools      map[int]*CanonicalPart
+	stopReason string
+	usage      domain.UsageTokens
+	usageKnown bool
 }
 
 func NewStreamCollector(respID, model string) *StreamCollector {

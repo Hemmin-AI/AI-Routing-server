@@ -862,6 +862,10 @@ func (h *AdminHandlers) CreateUpstreamModel(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
+	if err := normalizeUpstreamReasoningEfforts(&m); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
 	created, err := h.providers.CreateUpstreamModel(r.Context(), m)
 	if err != nil {
 		mapDomainError(w, err)
@@ -884,6 +888,10 @@ func (h *AdminHandlers) UpdateUpstreamModel(w http.ResponseWriter, r *http.Reque
 	m.ID = id
 	m.UpstreamModelID = strings.TrimSpace(m.UpstreamModelID)
 	if err := validateUpstreamPricing(&m); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	if err := normalizeUpstreamReasoningEfforts(&m); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}

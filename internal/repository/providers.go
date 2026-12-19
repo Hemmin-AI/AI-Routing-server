@@ -146,7 +146,9 @@ func (r *ProviderRepo) ListUpstreamModels(ctx context.Context) ([]domain.Upstrea
 		       u.cache_read_nano_usd_per_mtok, u.cache_write_nano_usd_per_mtok,
 		       u.reasoning_nano_usd_per_mtok, u.embedding_nano_usd_per_mtok,
 		       u.long_context_threshold_tokens, u.long_context_input_nano_usd_per_mtok,
-		       u.long_context_output_nano_usd_per_mtok, u.pricing_tiers, u.enabled, u.created_at, u.updated_at
+		       u.long_context_output_nano_usd_per_mtok, u.pricing_tiers,
+		       u.supported_reasoning_efforts, u.default_reasoning_effort,
+		       u.enabled, u.created_at, u.updated_at
 		FROM upstream_models u
 		JOIN provider_instances p ON p.id = u.provider_instance_id
 		ORDER BY p.name ASC, u.upstream_model_id ASC
@@ -175,7 +177,9 @@ func (r *ProviderRepo) GetUpstreamModel(ctx context.Context, id uuid.UUID) (doma
 		       u.cache_read_nano_usd_per_mtok, u.cache_write_nano_usd_per_mtok,
 		       u.reasoning_nano_usd_per_mtok, u.embedding_nano_usd_per_mtok,
 		       u.long_context_threshold_tokens, u.long_context_input_nano_usd_per_mtok,
-		       u.long_context_output_nano_usd_per_mtok, u.pricing_tiers, u.enabled, u.created_at, u.updated_at
+		       u.long_context_output_nano_usd_per_mtok, u.pricing_tiers,
+		       u.supported_reasoning_efforts, u.default_reasoning_effort,
+		       u.enabled, u.created_at, u.updated_at
 		FROM upstream_models u
 		JOIN provider_instances p ON p.id = u.provider_instance_id
 		WHERE u.id = $1
@@ -193,7 +197,9 @@ func scanUpstreamModel(row interface{ Scan(dest ...any) error }) (domain.Upstrea
 		&m.CacheReadNanoUSDPerMTok, &m.CacheWriteNanoUSDPerMTok,
 		&m.ReasoningNanoUSDPerMTok, &m.EmbeddingNanoUSDPerMTok,
 		&m.LongContextThresholdTokens, &m.LongContextInputNanoUSDPerMTok,
-		&m.LongContextOutputNanoUSDPerMTok, &tiersRaw, &m.Enabled, &m.CreatedAt, &m.UpdatedAt,
+		&m.LongContextOutputNanoUSDPerMTok, &tiersRaw,
+		&m.SupportedReasoningEfforts, &m.DefaultReasoningEffort,
+		&m.Enabled, &m.CreatedAt, &m.UpdatedAt,
 	)
 	if err != nil {
 		return m, mapPGError(err)
@@ -204,6 +210,9 @@ func scanUpstreamModel(row interface{ Scan(dest ...any) error }) (domain.Upstrea
 		if m.PricingTiers == nil {
 			m.PricingTiers = []domain.PricingTier{}
 		}
+	}
+	if m.SupportedReasoningEfforts == nil {
+		m.SupportedReasoningEfforts = []string{}
 	}
 	return m, nil
 }
@@ -233,14 +242,16 @@ func (r *ProviderRepo) CreateUpstreamModel(ctx context.Context, m domain.Upstrea
 			cache_read_nano_usd_per_mtok, cache_write_nano_usd_per_mtok,
 			reasoning_nano_usd_per_mtok, embedding_nano_usd_per_mtok,
 			long_context_threshold_tokens, long_context_input_nano_usd_per_mtok,
-			long_context_output_nano_usd_per_mtok, pricing_tiers, enabled
-		) VALUES ($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)
+			long_context_output_nano_usd_per_mtok, pricing_tiers,
+			supported_reasoning_efforts, default_reasoning_effort, enabled
+		) VALUES ($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::text[],$16,$17)
 	`, m.ID, m.ProviderInstanceID, m.UpstreamModelID, m.DisplayName,
 		m.InputNanoUSDPerMTok, m.OutputNanoUSDPerMTok,
 		m.CacheReadNanoUSDPerMTok, m.CacheWriteNanoUSDPerMTok,
 		m.ReasoningNanoUSDPerMTok, m.EmbeddingNanoUSDPerMTok,
 		m.LongContextThresholdTokens, m.LongContextInputNanoUSDPerMTok,
-		m.LongContextOutputNanoUSDPerMTok, marshalPricingTiers(m.PricingTiers), m.Enabled,
+		m.LongContextOutputNanoUSDPerMTok, marshalPricingTiers(m.PricingTiers),
+		normalizeEffortsArg(m.SupportedReasoningEfforts), strings.TrimSpace(m.DefaultReasoningEffort), m.Enabled,
 	)
 	if err != nil {
 		return m, mapPGError(err)
@@ -268,7 +279,9 @@ func (r *ProviderRepo) UpdateUpstreamModel(ctx context.Context, m domain.Upstrea
 		    long_context_input_nano_usd_per_mtok = $12,
 		    long_context_output_nano_usd_per_mtok = $13,
 		    pricing_tiers = $14::jsonb,
-		    enabled = $15,
+		    supported_reasoning_efforts = $15::text[],
+		    default_reasoning_effort = $16,
+		    enabled = $17,
 		    updated_at = now()
 		WHERE id = $1
 	`, m.ID, m.ProviderInstanceID, m.UpstreamModelID, m.DisplayName,
@@ -276,7 +289,8 @@ func (r *ProviderRepo) UpdateUpstreamModel(ctx context.Context, m domain.Upstrea
 		m.CacheReadNanoUSDPerMTok, m.CacheWriteNanoUSDPerMTok,
 		m.ReasoningNanoUSDPerMTok, m.EmbeddingNanoUSDPerMTok,
 		m.LongContextThresholdTokens, m.LongContextInputNanoUSDPerMTok,
-		m.LongContextOutputNanoUSDPerMTok, marshalPricingTiers(m.PricingTiers), m.Enabled,
+		m.LongContextOutputNanoUSDPerMTok, marshalPricingTiers(m.PricingTiers),
+		normalizeEffortsArg(m.SupportedReasoningEfforts), strings.TrimSpace(m.DefaultReasoningEffort), m.Enabled,
 	)
 	if err != nil {
 		return m, mapPGError(err)
@@ -285,6 +299,45 @@ func (r *ProviderRepo) UpdateUpstreamModel(ctx context.Context, m domain.Upstrea
 		return m, domain.ErrNotFound
 	}
 	return r.GetUpstreamModel(ctx, m.ID)
+}
+
+func normalizeEffortsArg(efforts []string) []string {
+	if efforts == nil {
+		return []string{}
+	}
+	out := make([]string, 0, len(efforts))
+	seen := make(map[string]struct{}, len(efforts))
+	for _, e := range efforts {
+		e = strings.ToLower(strings.TrimSpace(e))
+		if e == "" {
+			continue
+		}
+		if _, dup := seen[e]; dup {
+			continue
+		}
+		seen[e] = struct{}{}
+		out = append(out, e)
+	}
+	return out
+}
+
+// UpdateUpstreamModelCapabilities updates only the reasoning effort capability
+// metadata for an upstream model.
+func (r *ProviderRepo) UpdateUpstreamModelCapabilities(ctx context.Context, id uuid.UUID, efforts []string, defaultEffort string) (domain.UpstreamModel, error) {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE upstream_models
+		SET supported_reasoning_efforts = $2::text[],
+		    default_reasoning_effort = $3,
+		    updated_at = now()
+		WHERE id = $1
+	`, id, normalizeEffortsArg(efforts), strings.ToLower(strings.TrimSpace(defaultEffort)))
+	if err != nil {
+		return domain.UpstreamModel{}, mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.UpstreamModel{}, domain.ErrNotFound
+	}
+	return r.GetUpstreamModel(ctx, id)
 }
 
 // UpdateUpstreamModelsPricing updates only pricing-related columns for the given
@@ -329,8 +382,10 @@ func (r *ProviderRepo) UpdateUpstreamModelsPricing(ctx context.Context, models [
 
 // UpstreamModelImportItem describes one model selected for import from a provider.
 type UpstreamModelImportItem struct {
-	UpstreamModelID string
-	DisplayName     string
+	UpstreamModelID           string
+	DisplayName               string
+	SupportedReasoningEfforts []string
+	DefaultReasoningEffort    string
 }
 
 // ModelImportResult reports how many upstream and virtual models were created or skipped.
@@ -364,11 +419,13 @@ func (r *ProviderRepo) ImportUpstreamModels(ctx context.Context, providerID uuid
 			display = modelID
 		}
 		newID := uuid.New()
+		efforts := normalizeEffortsArg(item.SupportedReasoningEfforts)
+		defaultEffort := strings.ToLower(strings.TrimSpace(item.DefaultReasoningEffort))
 		tag, err := tx.Exec(ctx, `
-			INSERT INTO upstream_models (id, provider_instance_id, upstream_model_id, display_name, enabled)
-			VALUES ($1, $2, $3, $4, true)
+			INSERT INTO upstream_models (id, provider_instance_id, upstream_model_id, display_name, supported_reasoning_efforts, default_reasoning_effort, enabled)
+			VALUES ($1, $2, $3, $4, $5::text[], $6, true)
 			ON CONFLICT (provider_instance_id, upstream_model_id) DO NOTHING
-		`, newID, providerID, modelID, display)
+		`, newID, providerID, modelID, display, efforts, defaultEffort)
 		if err != nil {
 			return res, mapPGError(err)
 		}
@@ -382,6 +439,17 @@ func (r *ProviderRepo) ImportUpstreamModels(ctx context.Context, providerID uuid
 				SELECT id FROM upstream_models WHERE provider_instance_id = $1 AND upstream_model_id = $2
 			`, providerID, modelID).Scan(&upstreamID); err != nil {
 				return res, mapPGError(err)
+			}
+			if len(efforts) > 0 || defaultEffort != "" {
+				if _, err := tx.Exec(ctx, `
+					UPDATE upstream_models
+					SET supported_reasoning_efforts = CASE WHEN cardinality($2::text[]) > 0 THEN $2::text[] ELSE supported_reasoning_efforts END,
+					    default_reasoning_effort = CASE WHEN $3 <> '' THEN $3 ELSE default_reasoning_effort END,
+					    updated_at = now()
+					WHERE id = $1
+				`, upstreamID, efforts, defaultEffort); err != nil {
+					return res, mapPGError(err)
+				}
 			}
 		}
 

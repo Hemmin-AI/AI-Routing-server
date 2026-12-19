@@ -31,6 +31,19 @@ interface ChatMessage {
   elapsedMs?: number;
 }
 
+const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+function sortReasoningEfforts(values: string[]): string[] {
+  return [...values].sort((a, b) => {
+    const ai = EFFORT_ORDER.indexOf(a);
+    const bi = EFFORT_ORDER.indexOf(b);
+    if (ai === -1 && bi === -1) return a.localeCompare(b);
+    if (ai === -1) return 1;
+    if (bi === -1) return -1;
+    return ai - bi;
+  });
+}
+
 function newID(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -80,6 +93,7 @@ export function PlaygroundPage() {
   });
   const [systemPrompt, setSystemPrompt] = useState('');
   const [temperature, setTemperature] = useState('0.7');
+  const [reasoningEffort, setReasoningEffort] = useState('');
   const [maxTokens, setMaxTokens] = useState('');
   const [streamEnabled, setStreamEnabled] = useState(true);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -139,6 +153,15 @@ export function PlaygroundPage() {
     () => models.find((m) => m.name === selectedModel) || null,
     [models, selectedModel],
   );
+
+  const supportedEfforts = useMemo(
+    () => sortReasoningEfforts(currentModel?.supported_reasoning_efforts || []),
+    [currentModel],
+  );
+
+  useEffect(() => {
+    setReasoningEffort(currentModel?.default_reasoning_effort || '');
+  }, [currentModel]);
 
   const patchAssistant = (id: string, patch: Partial<ChatMessage>) => {
     setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, ...patch } : m)));
@@ -304,6 +327,9 @@ export function PlaygroundPage() {
     if (Number.isFinite(maxVal) && maxVal > 0) {
       body.max_tokens = maxVal;
     }
+    if (reasoningEffort && supportedEfforts.includes(reasoningEffort)) {
+      body.reasoning_effort = reasoningEffort;
+    }
 
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setInput('');
@@ -438,6 +464,26 @@ export function PlaygroundPage() {
                         {target.priority}. {target.provider_name || '-'} / {target.upstream_model_code || '-'}
                       </div>
                     ))}
+                  </div>
+                )}
+                {supportedEfforts.length > 0 && (
+                  <div className="space-y-1.5">
+                    <Label>{t('playground.reasoningEffort')}</Label>
+                    <Select value={reasoningEffort} onChange={(e) => setReasoningEffort(e.target.value)}>
+                      <option value="">{t('playground.reasoningEffortAuto')}</option>
+                      {supportedEfforts.map((effort) => (
+                        <option key={effort} value={effort}>
+                          {effort}
+                        </option>
+                      ))}
+                    </Select>
+                    <p className="text-[11px] text-muted-foreground">
+                      {currentModel?.default_reasoning_effort
+                        ? t('playground.reasoningEffortHelpWithDefault', {
+                            effort: currentModel.default_reasoning_effort,
+                          })
+                        : t('playground.reasoningEffortHelp')}
+                    </p>
                   </div>
                 )}
               </div>

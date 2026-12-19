@@ -229,6 +229,7 @@ func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/upstream-models", d.Admin.CreateUpstreamModel)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Put("/upstream-models/{id}", d.Admin.UpdateUpstreamModel)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Delete("/upstream-models/{id}", d.Admin.DeleteUpstreamModel)
+		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/upstream-models/{id}/refresh-capabilities", d.Admin.RefreshUpstreamModelCapabilities)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminProviders, domain.PermAdminModels)).Get("/pricing/openrouter/models", d.Admin.ListOpenRouterModels)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/upstream-models/openrouter-pricing", d.Admin.ApplyOpenRouterPricing)
 

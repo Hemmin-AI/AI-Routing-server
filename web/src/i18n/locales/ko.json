@@ -272,7 +272,11 @@
     "loadModelsFailed": "가상 모델 목록을 불러오지 못했습니다.",
     "modelRequired": "먼저 가상 모델을 선택해 주세요.",
     "errorFallback": "요청을 처리하지 못했습니다.",
-    "emptyResponse": "응답 내용이 비어 있습니다."
+    "emptyResponse": "응답 내용이 비어 있습니다.",
+    "reasoningEffort": "추론 강도 (reasoning_effort)",
+    "reasoningEffortAuto": "자동 (요청에 지정하지 않음)",
+    "reasoningEffortHelp": "프로바이더 모델 API에서 확인된 추론 강도 단계 중 하나를 선택합니다.",
+    "reasoningEffortHelpWithDefault": "프로바이더 모델 API에서 확인된 단계입니다. 프로바이더 기본값은 {{effort}}입니다."
   },
   "keys": {
     "title": "API Key 관리",
@@ -492,8 +496,7 @@
     "discoverImportAction": "선택한 모델 추가 ({{count}})",
     "discoverImported": "업스트림 모델 {{upstream}}개와 가상 모델 {{virtual}}개를 추가했습니다.",
     "discoverImportSkippedNote": "이미 존재하는 항목 {{count}}개는 건너뛰었습니다.",
-    "discoverPermissionReadOnly": "모델을 추가하려면 모델 관리 권한이 필요합니다."
-,
+    "discoverPermissionReadOnly": "모델을 추가하려면 모델 관리 권한이 필요합니다.",
     "saveUpstreamFailed": "업스트림 모델을 저장하지 못했습니다.",
     "pricingSection": "기본 단가 ($ / 1M tokens)",
     "tierSection": "장문 컨텍스트 구간별 단가",
@@ -524,7 +527,20 @@
     "orBulkConfirm": "가격 갱신",
     "orBulkFailed": "OpenRouter 가격을 적용하지 못했습니다.",
     "orBulkResult": "업스트림 모델 {{matched}}개의 가격을 갱신했습니다. 일치하지 않아 유지한 모델: {{unmatched}}개",
-    "orBulkUnmatchedDetails": "유지된 모델 목록 보기"
+    "orBulkUnmatchedDetails": "유지된 모델 목록 보기",
+    "reasoningEffortsCol": "추론 강도 단계",
+    "effortSection": "추론 강도 단계 (reasoning_effort)",
+    "effortSectionHelp": "모델을 제공하는 프로바이더의 모델 API에서 감지된 지원 단계입니다. 모델 불러오기 시 자동 기록되며 직접 수정할 수도 있습니다.",
+    "effortRefreshButton": "프로바이더에서 새로고침",
+    "effortRefreshFound": "프로바이더에서 추론 강도 단계 {{count}}개를 가져왔습니다. 저장을 눌러 반영하세요.",
+    "effortRefreshNone": "프로바이더 응답에서 추론 강도 정보를 찾지 못했습니다. 기존 값을 유지했으며 필요하면 직접 입력하세요.",
+    "effortRefreshFailed": "프로바이더에서 추론 강도 정보를 가져오지 못했습니다.",
+    "effortSupportedLabel": "지원 단계 (쉼표 구분)",
+    "effortDefaultLabel": "기본 단계",
+    "effortDefaultNone": "지정 안 함",
+    "effortDefaultShort": "기본: {{effort}}",
+    "effortDefaultNotSupported": "기본 추론 강도는 지원 단계 목록에 포함된 값이어야 합니다.",
+    "effortLevelsHint": "지원 단계가 비어 있으면 플레이그라운드에서 reasoning_effort 선택지를 표시하지 않습니다. 일반적으로 none, minimal, low, medium, high, xhigh, max 순서를 사용합니다."
   },
   "models": {
     "title": "가상 모델 · 별칭",

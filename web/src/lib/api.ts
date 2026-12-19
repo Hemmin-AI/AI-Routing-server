@@ -292,6 +292,8 @@ export interface DiscoveredProviderModel {
   id: string;
   display_name?: string;
   owned_by?: string;
+  supported_reasoning_efforts?: string[];
+  default_reasoning_effort?: string;
 }
 
 export interface ProviderModelImportResult {
@@ -330,6 +332,8 @@ export interface UpstreamModel {
   long_context_threshold_tokens: number;
   long_context_input_nano_usd_per_mtok: number;
   long_context_output_nano_usd_per_mtok: number;
+  supported_reasoning_efforts?: string[];
+  default_reasoning_effort?: string;
   enabled: boolean;
 }
 
@@ -337,6 +341,8 @@ export interface PlaygroundModel {
   name: string;
   description?: string;
   targets?: VirtualModelTarget[];
+  supported_reasoning_efforts?: string[];
+  default_reasoning_effort?: string;
 }
 
 export interface OpenRouterCatalogModel {
@@ -762,7 +768,12 @@ export const api = {
   importProviderModels: (
     id: string,
     body: {
-      models: Array<{ upstream_model_id: string; display_name?: string }>;
+      models: Array<{
+        upstream_model_id: string;
+        display_name?: string;
+        supported_reasoning_efforts?: string[];
+        default_reasoning_effort?: string;
+      }>;
       create_virtual_models: boolean;
     },
   ) =>
@@ -776,6 +787,11 @@ export const api = {
     request<UpstreamModel>('/admin/upstream-models', { method: 'POST', body: JSON.stringify(body) }),
   updateUpstreamModel: (id: string, body: unknown) =>
     request<UpstreamModel>(`/admin/upstream-models/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  refreshUpstreamModelCapabilities: (id: string) =>
+    request<{ model: UpstreamModel; metadata_found: boolean }>(
+      `/admin/upstream-models/${id}/refresh-capabilities`,
+      { method: 'POST' },
+    ),
   deleteUpstreamModel: (id: string) =>
     request<{ ok: boolean }>(`/admin/upstream-models/${id}`, { method: 'DELETE' }),
   adminOpenRouterModels: (refresh = false) =>

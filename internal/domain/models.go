@@ -418,6 +418,8 @@ type UpstreamModel struct {
 	ReasoningNanoUSDPerMTok         int64         `json:"reasoning_nano_usd_per_mtok"`
 	EmbeddingNanoUSDPerMTok         int64         `json:"embedding_nano_usd_per_mtok"`
 	PricingTiers                    []PricingTier `json:"pricing_tiers"`
+	SupportedReasoningEfforts       []string      `json:"supported_reasoning_efforts"`
+	DefaultReasoningEffort          string        `json:"default_reasoning_effort"`
 	LongContextThresholdTokens      int64         `json:"long_context_threshold_tokens"`
 	LongContextInputNanoUSDPerMTok  int64         `json:"long_context_input_nano_usd_per_mtok"`
 	LongContextOutputNanoUSDPerMTok int64         `json:"long_context_output_nano_usd_per_mtok"`

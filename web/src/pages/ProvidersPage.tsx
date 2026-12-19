@@ -27,6 +27,31 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/EmptyState';
 
+const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+function parseEffortInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,\s]+/)) {
+    const eff = part.trim().toLowerCase();
+    if (!eff || seen.has(eff)) continue;
+    seen.add(eff);
+    out.push(eff);
+  }
+  return sortEffortLevels(out);
+}
+
+function sortEffortLevels(values: string[]): string[] {
+  return [...values].sort((a, b) => {
+    const ai = EFFORT_ORDER.indexOf(a);
+    const bi = EFFORT_ORDER.indexOf(b);
+    if (ai === -1 && bi === -1) return a.localeCompare(b);
+    if (ai === -1) return 1;
+    if (bi === -1) return -1;
+    return ai - bi;
+  });
+}
+
 const ADAPTER_TYPES = [
   'openai_chat',
   'openai_responses',
@@ -141,6 +166,10 @@ export function ProvidersPage() {
   const [umReasoning, setUmReasoning] = useState('0');
   const [umEmbed, setUmEmbed] = useState('0');
   const [umTiers, setUmTiers] = useState<TierDraft[]>([]);
+  const [umEfforts, setUmEfforts] = useState('');
+  const [umDefaultEffort, setUmDefaultEffort] = useState('');
+  const [umCapNotice, setUmCapNotice] = useState('');
+  const [umCapRefreshing, setUmCapRefreshing] = useState(false);
   const [umError, setUmError] = useState('');
   const [umEnabled, setUmEnabled] = useState(true);
 
@@ -283,6 +312,8 @@ export function ProvidersPage() {
         models: dmSelectedModels.map((m) => ({
           upstream_model_id: m.id,
           display_name: m.display_name || m.id,
+          supported_reasoning_efforts: sortEffortLevels(m.supported_reasoning_efforts || []),
+          default_reasoning_effort: m.default_reasoning_effort || '',
         })),
         create_virtual_models: dmCreateVirtual,
       });
@@ -411,6 +442,7 @@ export function ProvidersPage() {
 
   const resetUmDialogAux = () => {
     setUmError('');
+    setUmCapNotice('');
     setOrPickerOpen(false);
     setOrError('');
     setOrNotice('');
@@ -461,6 +493,8 @@ export function ProvidersPage() {
     }
   };
 
+  const umEffortList = parseEffortInput(umEfforts);
+
   const openNewUM = (providerID: string) => {
     setEditingUM(null);
     setUmProvID(providerID || providers[0]?.id || '');
@@ -473,6 +507,8 @@ export function ProvidersPage() {
     setUmReasoning('0');
     setUmEmbed('0');
     setUmTiers([]);
+    setUmEfforts('');
+    setUmDefaultEffort('');
     setUmEnabled(true);
     resetUmDialogAux();
     setUmOpen(true);
@@ -505,9 +541,35 @@ export function ProvidersPage() {
             ]
           : [];
     setUmTiers(savedTiers);
+    setUmEfforts(sortEffortLevels(u.supported_reasoning_efforts || []).join(', '));
+    setUmDefaultEffort(u.default_reasoning_effort || '');
     setUmEnabled(u.enabled);
     resetUmDialogAux();
     setUmOpen(true);
+  };
+
+  const refreshUMCapabilities = async () => {
+    if (!editingUM) return;
+    setUmCapRefreshing(true);
+    setUmError('');
+    setUmCapNotice('');
+    try {
+      const res = await api.refreshUpstreamModelCapabilities(editingUM.id);
+      setEditingUM(res.model);
+      const efforts = sortEffortLevels(res.model.supported_reasoning_efforts || []);
+      setUmEfforts(efforts.join(', '));
+      setUmDefaultEffort(res.model.default_reasoning_effort || '');
+      setUmCapNotice(
+        res.metadata_found && efforts.length > 0
+          ? t('providers.effortRefreshFound', { count: efforts.length })
+          : t('providers.effortRefreshNone'),
+      );
+      await load();
+    } catch (err) {
+      setUmError(err instanceof APIError ? err.message : t('providers.effortRefreshFailed'));
+    } finally {
+      setUmCapRefreshing(false);
+    }
   };
 
   const saveUM = async (e: React.FormEvent) => {
@@ -537,6 +599,11 @@ export function ProvidersPage() {
       });
     }
     tiers.sort((a, b) => a.min_prompt_tokens - b.min_prompt_tokens);
+    const effortList = parseEffortInput(umEfforts);
+    if (umDefaultEffort && !effortList.includes(umDefaultEffort)) {
+      setUmError(t('providers.effortDefaultNotSupported'));
+      return;
+    }
     const firstTier = tiers[0];
     const payload = {
       provider_instance_id: umProvID,
@@ -552,6 +619,8 @@ export function ProvidersPage() {
       long_context_threshold_tokens: firstTier?.min_prompt_tokens ?? 0,
       long_context_input_nano_usd_per_mtok: firstTier?.input_nano_usd_per_mtok ?? 0,
       long_context_output_nano_usd_per_mtok: firstTier?.output_nano_usd_per_mtok ?? 0,
+      supported_reasoning_efforts: effortList,
+      default_reasoning_effort: umDefaultEffort,
       enabled: umEnabled,
     };
     try {
@@ -838,6 +907,7 @@ export function ProvidersPage() {
                 <TableHead>{t('providers.inputPrice')}</TableHead>
                 <TableHead>{t('providers.outputPrice')}</TableHead>
                 <TableHead>{t('providers.embeddingPrice')}</TableHead>
+                <TableHead>{t('providers.reasoningEffortsCol')}</TableHead>
                 <TableHead>{t('common.status')}</TableHead>
                 <TableHead>{t('common.actions')}</TableHead>
               </TableRow>
@@ -857,6 +927,30 @@ export function ProvidersPage() {
                   </TableCell>
                   <TableCell className="text-xs">${formatMTokToUSDInput(u.output_nano_usd_per_mtok)}</TableCell>
                   <TableCell className="text-xs">${formatMTokToUSDInput(u.embedding_nano_usd_per_mtok)}</TableCell>
+                  <TableCell className="text-xs">
+                    {(u.supported_reasoning_efforts?.length ?? 0) > 0 ? (
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap gap-1">
+                          {sortEffortLevels(u.supported_reasoning_efforts || []).map((effort) => (
+                            <Badge
+                              key={effort}
+                              variant={effort === u.default_reasoning_effort ? 'default' : 'secondary'}
+                              className="text-[10px]"
+                            >
+                              {effort}
+                            </Badge>
+                          ))}
+                        </div>
+                        {u.default_reasoning_effort && (
+                          <div className="text-[10px] text-muted-foreground">
+                            {t('providers.effortDefaultShort', { effort: u.default_reasoning_effort })}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-muted-foreground">-</span>
+                    )}
+                  </TableCell>
                   <TableCell>
                     <Badge variant={u.enabled ? 'success' : 'secondary'}>
                       {u.enabled ? t('common.enabled') : t('common.disabled')}
@@ -1207,6 +1301,24 @@ export function ProvidersPage() {
                             {m.display_name && m.display_name !== m.id && (
                               <div className="truncate text-[11px] text-muted-foreground">{m.display_name}</div>
                             )}
+                            {(m.supported_reasoning_efforts?.length ?? 0) > 0 && (
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {sortEffortLevels(m.supported_reasoning_efforts || []).map((effort) => (
+                                  <Badge
+                                    key={effort}
+                                    variant={effort === m.default_reasoning_effort ? 'default' : 'secondary'}
+                                    className="text-[10px]"
+                                    title={
+                                      effort === m.default_reasoning_effort
+                                        ? t('providers.effortDefaultShort', { effort })
+                                        : undefined
+                                    }
+                                  >
+                                    {effort}
+                                  </Badge>
+                                ))}
+                              </div>
+                            )}
                           </div>
                           {registered && (
                             <Badge variant="secondary" className="shrink-0 text-[10px]">
@@ -1468,6 +1580,55 @@ export function ProvidersPage() {
                 ))
               )}
               {umTiers.length > 0 && <p className="text-[11px] text-muted-foreground">{t('providers.tierInheritHelp')}</p>}
+            </div>
+            <div className="space-y-2 rounded-md border p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <Label>{t('providers.effortSection')}</Label>
+                  <p className="text-xs text-muted-foreground">{t('providers.effortSectionHelp')}</p>
+                </div>
+                {editingUM && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void refreshUMCapabilities()}
+                    disabled={umCapRefreshing}
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${umCapRefreshing ? 'animate-spin' : ''}`} />
+                    {umCapRefreshing ? t('common.loading') : t('providers.effortRefreshButton')}
+                  </Button>
+                )}
+              </div>
+              {umCapNotice && <Alert variant="success">{umCapNotice}</Alert>}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <Label className="text-xs">{t('providers.effortSupportedLabel')}</Label>
+                  <Input
+                    value={umEfforts}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setUmEfforts(next);
+                      if (umDefaultEffort && !parseEffortInput(next).includes(umDefaultEffort)) {
+                        setUmDefaultEffort('');
+                      }
+                    }}
+                    placeholder="none, low, medium, high"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">{t('providers.effortDefaultLabel')}</Label>
+                  <Select value={umDefaultEffort} onChange={(e) => setUmDefaultEffort(e.target.value)}>
+                    <option value="">{t('providers.effortDefaultNone')}</option>
+                    {umEffortList.map((effort) => (
+                      <option key={effort} value={effort}>
+                        {effort}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+              <p className="text-[11px] text-muted-foreground">{t('providers.effortLevelsHint')}</p>
             </div>
             {umError && <Alert variant="destructive">{umError}</Alert>}
             <div className="flex items-center gap-2">

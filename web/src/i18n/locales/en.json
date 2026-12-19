@@ -272,7 +272,11 @@
     "loadModelsFailed": "Failed to load virtual models.",
     "modelRequired": "Select a virtual model first.",
     "errorFallback": "Request failed.",
-    "emptyResponse": "The response was empty."
+    "emptyResponse": "The response was empty.",
+    "reasoningEffort": "Reasoning Effort (reasoning_effort)",
+    "reasoningEffortAuto": "Auto (omit from request)",
+    "reasoningEffortHelp": "Select one of the reasoning effort levels discovered from the provider's model API.",
+    "reasoningEffortHelpWithDefault": "Levels discovered from the provider's model API. Provider default is {{effort}}."
   },
   "keys": {
     "title": "API Key Management",
@@ -492,8 +496,7 @@
     "discoverImportAction": "Add Selected ({{count}})",
     "discoverImported": "Added {{upstream}} upstream models and {{virtual}} virtual models.",
     "discoverImportSkippedNote": "Skipped {{count}} items that already existed.",
-    "discoverPermissionReadOnly": "Model management permission is required to import models."
-,
+    "discoverPermissionReadOnly": "Model management permission is required to import models.",
     "saveUpstreamFailed": "Failed to save upstream model.",
     "pricingSection": "Base Pricing ($ / 1M tokens)",
     "tierSection": "Long-Context Pricing Tiers",
@@ -524,7 +527,20 @@
     "orBulkConfirm": "Update Pricing",
     "orBulkFailed": "Failed to apply OpenRouter pricing.",
     "orBulkResult": "Updated pricing for {{matched}} upstream model(s). {{unmatched}} model(s) had no match and were kept.",
-    "orBulkUnmatchedDetails": "Show unmatched models"
+    "orBulkUnmatchedDetails": "Show unmatched models",
+    "reasoningEffortsCol": "Reasoning Efforts",
+    "effortSection": "Reasoning Effort Levels (reasoning_effort)",
+    "effortSectionHelp": "Supported levels detected from the model-serving provider's model API. They are recorded automatically during model import and can also be edited manually.",
+    "effortRefreshButton": "Refresh from Provider",
+    "effortRefreshFound": "Fetched {{count}} reasoning effort level(s) from the provider. Click Save to apply.",
+    "effortRefreshNone": "No reasoning effort metadata was found in the provider response. Existing values were kept; enter them manually if needed.",
+    "effortRefreshFailed": "Failed to refresh reasoning effort metadata from the provider.",
+    "effortSupportedLabel": "Supported Levels (comma-separated)",
+    "effortDefaultLabel": "Default Level",
+    "effortDefaultNone": "Unspecified",
+    "effortDefaultShort": "Default: {{effort}}",
+    "effortDefaultNotSupported": "The default reasoning effort must be one of the supported levels.",
+    "effortLevelsHint": "When no supported levels are recorded, the Playground hides the reasoning_effort selector. Typical order is none, minimal, low, medium, high, xhigh, max."
   },
   "models": {
     "title": "Virtual Models & Aliases",

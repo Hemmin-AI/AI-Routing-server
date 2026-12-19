@@ -53,3 +53,31 @@ func TestEncodeGeminiExplicitNone(t *testing.T) {
 		t.Fatalf("positive budget wrong: %s", b3)
 	}
 }
+
+func TestOpenAIChatReasoningFieldVariants(t *testing.T) {
+	body := []byte(`{"choices":[{"message":{"content":"answer","reasoning_details":[{"type":"reasoning.text","text":"because"},{"type":"reasoning.encrypted","data":"opaque"}]}}]}`)
+	res, err := decodeOpenAIChatResponse(body, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Parts) != 2 || res.Parts[0].Type != "thinking" || res.Parts[0].Thinking != "because" || res.Parts[1].Text != "answer" {
+		t.Fatalf("non-stream reasoning_details not decoded: %+v", res.Parts)
+	}
+
+	stream := "data: {\"choices\":[{\"delta\":{\"reasoning\":\"step1\"}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"step2\"}]}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"reasoning\":\"dup\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"dup\"}]}}]}\n\n"
+	var thinking strings.Builder
+	err = streamParseOpenAIChat(strings.NewReader(stream), func(ev CanonicalStreamEvent) error {
+		if ev.Type == StreamEventThinkingDelta {
+			thinking.WriteString(ev.Text)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thinking.String() != "step1step2dup" {
+		t.Fatalf("stream reasoning fields wrong: %q", thinking.String())
+	}
+}

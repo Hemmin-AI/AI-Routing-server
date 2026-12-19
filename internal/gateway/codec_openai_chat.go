@@ -444,6 +444,48 @@ func encodeOpenAIChatRequest(req *CanonicalRequest) ([]byte, error) {
 	return json.Marshal(out)
 }
 
+func extractReasoningTextValue(v any, depth int) string {
+	if depth > 4 || v == nil {
+		return ""
+	}
+	switch val := v.(type) {
+	case string:
+		return val
+	case []any:
+		var b strings.Builder
+		for _, item := range val {
+			b.WriteString(extractReasoningTextValue(item, depth+1))
+		}
+		return b.String()
+	case map[string]any:
+		if typ := strings.ToLower(strField(val, "type")); strings.Contains(typ, "encrypted") {
+			return ""
+		}
+		for _, key := range []string{"text", "reasoning", "summary", "content", "delta"} {
+			if s, ok := val[key].(string); ok {
+				if s != "" {
+					return s
+				}
+				continue
+			}
+			if nested := extractReasoningTextValue(val[key], depth+1); nested != "" {
+				return nested
+			}
+		}
+	}
+	return ""
+}
+
+func extractOpenAIReasoning(msg map[string]any) string {
+	if r := strField(msg, "reasoning_content"); r != "" {
+		return r
+	}
+	if r := extractReasoningTextValue(msg["reasoning"], 0); r != "" {
+		return r
+	}
+	return extractReasoningTextValue(msg["reasoning_details"], 0)
+}
+
 func decodeOpenAIChatResponse(body []byte, requestedModel string) (CanonicalResponse, error) {
 	var raw map[string]any
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -462,7 +504,7 @@ func decodeOpenAIChatResponse(body []byte, requestedModel string) (CanonicalResp
 		if ch, ok := choices[0].(map[string]any); ok {
 			res.StopReason = mapOpenAIFinishReason(strField(ch, "finish_reason"))
 			if msg, ok := ch["message"].(map[string]any); ok {
-				if rtxt := strField(msg, "reasoning_content"); rtxt != "" {
+				if rtxt := extractOpenAIReasoning(msg); rtxt != "" {
 					res.Parts = append(res.Parts, CanonicalPart{Type: "thinking", Thinking: rtxt})
 				}
 				if txt := extractOpenAIText(msg["content"]); txt != "" {
@@ -637,7 +679,7 @@ func streamParseOpenAIChat(body io.Reader, onEvent func(CanonicalStreamEvent) er
 		}
 		ch, _ := choices[0].(map[string]any)
 		if delta, ok := ch["delta"].(map[string]any); ok {
-			if r := strField(delta, "reasoning_content"); r != "" {
+			if r := extractOpenAIReasoning(delta); r != "" {
 				if err := onEvent(CanonicalStreamEvent{Type: StreamEventThinkingDelta, Text: r}); err != nil {
 					return err
 				}
@@ -702,17 +744,17 @@ func streamParseOpenAIChat(body io.Reader, onEvent func(CanonicalStreamEvent) er
 }
 
 type openAIChatSSEEmitter struct {
-	w              http.ResponseWriter
-	flusher        http.Flusher
-	id             string
-	model          string
-	created        int64
-	sentHeader     bool
-	sentRole       bool
-	collector      *StreamCollector
-	toolIndexMap   map[int]int
-	nextToolSlot   int
-	finished       bool
+	w            http.ResponseWriter
+	flusher      http.Flusher
+	id           string
+	model        string
+	created      int64
+	sentHeader   bool
+	sentRole     bool
+	collector    *StreamCollector
+	toolIndexMap map[int]int
+	nextToolSlot int
+	finished     bool
 }
 
 func newOpenAIChatSSEEmitter(w http.ResponseWriter, requestedModel string) *openAIChatSSEEmitter {

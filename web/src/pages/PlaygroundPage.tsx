@@ -44,6 +44,59 @@ function sortReasoningEfforts(values: string[]): string[] {
   });
 }
 
+function normalizeReasoningValue(value: unknown, depth = 0): string {
+  if (depth > 4 || value == null) return '';
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    let out = '';
+    for (const item of value) out += normalizeReasoningValue(item, depth + 1);
+    return out;
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const type = typeof obj.type === 'string' ? obj.type.toLowerCase() : '';
+    if (type.includes('encrypted')) return '';
+    for (const key of ['text', 'reasoning', 'summary', 'content', 'delta']) {
+      const direct = obj[key];
+      if (typeof direct === 'string') {
+        if (direct) return direct;
+        continue;
+      }
+      const nested = normalizeReasoningValue(direct, depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return '';
+}
+
+function reasoningFromDelta(delta: Record<string, unknown>): string {
+  const contentReasoning = normalizeReasoningValue(delta.reasoning_content);
+  if (contentReasoning) return contentReasoning;
+  const reasoning = normalizeReasoningValue(delta.reasoning);
+  if (reasoning) return reasoning;
+  return normalizeReasoningValue(delta.reasoning_details);
+}
+
+function reasoningFromMessage(
+  msg: Record<string, unknown>,
+  data?: Record<string, unknown>,
+): string {
+  const contentReasoning = normalizeReasoningValue(msg.reasoning_content);
+  if (contentReasoning) return contentReasoning;
+  const reasoning = normalizeReasoningValue(msg.reasoning);
+  if (reasoning) return reasoning;
+  const details = normalizeReasoningValue(msg.reasoning_details);
+  if (details) return details;
+  if (data) {
+    return (
+      normalizeReasoningValue(data.reasoning) ||
+      normalizeReasoningValue(data.reasoning_details) ||
+      ''
+    );
+  }
+  return '';
+}
+
 function newID(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -237,8 +290,9 @@ export function PlaygroundPage() {
         if (typeof delta.content === 'string' && delta.content) {
           content += delta.content;
         }
-        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
-          reasoning += delta.reasoning_content;
+        const reasoningDelta = reasoningFromDelta(delta);
+        if (reasoningDelta) {
+          reasoning += reasoningDelta;
         }
         const toolCalls = delta.tool_calls;
         if (Array.isArray(toolCalls) && toolCalls.length > 0) {
@@ -367,7 +421,7 @@ export function PlaygroundPage() {
         const choices = data.choices as Array<Record<string, unknown>> | undefined;
         const msg = (choices?.[0]?.message || {}) as Record<string, unknown>;
         const content = typeof msg.content === 'string' ? msg.content : '';
-        const reasoning = typeof msg.reasoning_content === 'string' ? msg.reasoning_content : '';
+        const reasoning = reasoningFromMessage(msg, data);
         const usage = parseUsage(data.usage);
         if (!content && !reasoning) {
           patchAssistant(assistantId, {

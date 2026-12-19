@@ -102,8 +102,14 @@ func TestPlaygroundChatBillsAndLogsWithoutAPIKey(t *testing.T) {
 			http.Error(w, "expected stream", http.StatusBadRequest)
 			return
 		}
+		opts, _ := decoded["stream_options"].(map[string]any)
+		if include, _ := opts["include_usage"].(bool); !include {
+			http.Error(w, "missing stream_options.include_usage", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"stream ok\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\n"))
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
 	defer streamUpstream.Close()
@@ -121,5 +127,80 @@ func TestPlaygroundChatBillsAndLogsWithoutAPIKey(t *testing.T) {
 	}
 	if n := count("SELECT count(*) FROM request_logs"); n != 2 {
 		t.Fatalf("request_logs after stream = %d, want 2", n)
+	}
+	if n := count("SELECT COALESCE(SUM(used_tokens), 0)::int FROM quota_usage_periods"); n != 14 {
+		t.Fatalf("quota used_tokens after stream = %d, want 14", n)
+	}
+}
+
+func TestPlaygroundChatDeductsUserTopupBalance(t *testing.T) {
+	env := setupGatewayEnv(t)
+	ctx := context.Background()
+
+	if _, err := env.authSvc.Signup(ctx, "admin-topup@test.local", "Admin", "password123"); err != nil {
+		t.Fatalf("admin signup: %v", err)
+	}
+	userBundle, err := env.authSvc.Signup(ctx, "user-topup@test.local", "User", "password123")
+	if err != nil {
+		t.Fatalf("user signup: %v", err)
+	}
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO user_balances (user_id, topup_tokens, topup_nano_usd)
+		VALUES ($1, 0, 10000000000)
+		ON CONFLICT (user_id) DO UPDATE SET topup_tokens = 0, topup_nano_usd = 10000000000
+	`, userBundle.User.ID); err != nil {
+		t.Fatalf("seed topup balance: %v", err)
+	}
+	userRepo := repository.NewUserRepo(env.pool)
+	user, err := userRepo.GetWithGroupByID(ctx, userBundle.User.ID)
+	if err != nil {
+		t.Fatalf("GetWithGroupByID: %v", err)
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id":"chatcmpl-topup",
+			"choices":[{"index":0,"message":{"role":"assistant","content":"deducted"},"finish_reason":"stop"}],
+			"usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}
+		}`))
+	}))
+	defer upstream.Close()
+	_, _, _ = env.createProviderAndModel(t, "Topup OpenAI", domain.ProtocolOpenAIChat, upstream.URL, "sk-topup", "topup-up", "topup-model", 1_000_000_000, 2_000_000_000, 0)
+
+	body := []byte(`{"model":"topup-model","messages":[{"role":"user","content":"charge me"}],"stream":false}`)
+	req := httptest.NewRequest(http.MethodPost, "/me/playground/chat", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	env.gateway.PlaygroundChat(rec, req, user, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("playground status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var topupUSD, reservedUSD int64
+	if err := env.pool.QueryRow(ctx, `SELECT topup_nano_usd, reserved_topup_nano_usd FROM user_balances WHERE user_id = $1`, user.ID).Scan(&topupUSD, &reservedUSD); err != nil {
+		t.Fatalf("query balance: %v", err)
+	}
+	// 9 * $1/1M + 4 * $2/1M = 17,000 nano-USD deducted from the personal top-up balance.
+	if topupUSD != 10_000_000_000-17_000 {
+		t.Fatalf("topup_nano_usd = %d, want %d", topupUSD, 10_000_000_000-17_000)
+	}
+	if reservedUSD != 0 {
+		t.Fatalf("reserved_topup_nano_usd = %d, want 0", reservedUSD)
+	}
+	var usedGroupUSD, usedGroupTokens int64
+	if err := env.pool.QueryRow(ctx, `
+		SELECT used_nano_usd, used_tokens FROM quota_usage_periods WHERE user_id = $1
+	`, user.ID).Scan(&usedGroupUSD, &usedGroupTokens); err != nil {
+		t.Fatalf("query quota period: %v", err)
+	}
+	if usedGroupUSD != 17_000 || usedGroupTokens != 0 {
+		t.Fatalf("quota period = (%d USD, %d tokens), want (17000, 0)", usedGroupUSD, usedGroupTokens)
+	}
+	var cost int64
+	if err := env.pool.QueryRow(ctx, `SELECT cost_nano_usd FROM request_logs WHERE user_id = $1`, user.ID).Scan(&cost); err != nil {
+		t.Fatalf("query request log: %v", err)
+	}
+	if cost != 17_000 {
+		t.Fatalf("request log cost_nano_usd = %d, want 17000", cost)
 	}
 }

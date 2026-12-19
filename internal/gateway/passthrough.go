@@ -551,9 +551,23 @@ func (h *Handler) PlaygroundChat(w http.ResponseWriter, r *http.Request, user do
 		WriteProtocolError(w, domain.ProtocolOpenAIChat, http.StatusRequestEntityTooLarge, "invalid_request_error", "payload_too_large", "Request body exceeds 32 MiB limit")
 		return
 	}
-	if _, err := decodeJSONBodyMap(bodyBytes); err != nil {
+	decoded, err := decodeJSONBodyMap(bodyBytes)
+	if err != nil {
 		WriteProtocolError(w, domain.ProtocolOpenAIChat, http.StatusBadRequest, "invalid_request_error", "invalid_json", "Invalid JSON request body")
 		return
+	}
+	// Ensure OpenAI-compatible streaming upstreams include final usage so
+	// playground calls are settled against the requester's quota/top-up balance.
+	if stream, _ := decoded["stream"].(bool); stream {
+		opts, _ := decoded["stream_options"].(map[string]any)
+		if opts == nil {
+			opts = map[string]any{}
+		}
+		opts["include_usage"] = true
+		decoded["stream_options"] = opts
+		if updated, merr := json.Marshal(decoded); merr == nil {
+			bodyBytes = updated
+		}
 	}
 	key := domain.APIKey{ID: uuid.Nil, Status: "active", BYOKMode: domain.BYOKModeSharedOnly}
 	h.executeResolved(w, r, key, user, domain.ProtocolOpenAIChat, "", "/chat/completions", false, false, false, bodyBytes)

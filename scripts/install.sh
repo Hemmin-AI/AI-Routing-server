@@ -1,0 +1,275 @@
+#!/bin/sh
+# AI-Routing-server installer
+# Downloads a prebuilt release binary from GitHub Releases, verifies its
+# SHA-256 checksum, installs it, and optionally registers a systemd service.
+
+set -eu
+
+REPO="${AIR_ROUTING_REPO:-Hemmin-AI/AI-Routing-server}"
+BIN_NAME="ai-routing-server"
+SERVICE_NAME="ai-routing-server"
+VERSION="${VERSION:-latest}"
+INSTALL_DIR="${INSTALL_DIR:-}"
+ENV_FILE="${ENV_FILE:-/etc/ai-routing-server/ai-routing-server.env}"
+USE_SYSTEMD=0
+FORCE=0
+
+info() { printf '==> %s\n' "$*"; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'USAGE'
+Usage: install.sh [options]
+
+Options:
+  --version <tag|latest>   Release tag to install (default: latest, e.g. v1.0.0)
+  --dir <path>             Binary install directory (default: /usr/local/bin as root,
+                           otherwise $HOME/.local/bin)
+  --systemd                Install/update a systemd service (requires root)
+  --force                  Overwrite an existing systemd environment file
+  -h, --help               Show this help
+
+Environment variables:
+  VERSION                  Same as --version
+  INSTALL_DIR              Same as --dir
+  DATABASE_URL             Required with --systemd when creating the env file
+  MASTER_KEY               Optional with --systemd (generated when omitted)
+  LISTEN_ADDR              Listen address written to env file (default: :8080)
+  ADMIN_LISTEN_ADDR        Optional admin listener address
+  SECURE_COOKIES           Optional boolean for HTTPS deployments
+  ENV_FILE                 Systemd environment file path
+  AIR_ROUTING_REPO         GitHub owner/repo override
+  AIR_ROUTING_DOWNLOAD_BASE_URL  Mirrors/download base URL override
+
+Examples:
+  curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh
+  curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --version v0.1.0
+  curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sudo env DATABASE_URL='postgres://user:pass@localhost:5432/airouter?sslmode=disable' sh -s -- --systemd
+USAGE
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ $# -ge 2 ] || die "--version requires a value"
+      VERSION="$2"
+      shift 2
+      ;;
+    --version=*)
+      VERSION="${1#*=}"
+      shift
+      ;;
+    --dir)
+      [ $# -ge 2 ] || die "--dir requires a value"
+      INSTALL_DIR="$2"
+      shift 2
+      ;;
+    --dir=*)
+      INSTALL_DIR="${1#*=}"
+      shift
+      ;;
+    --systemd)
+      USE_SYSTEMD=1
+      shift
+      ;;
+    --force)
+      FORCE=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1 (use --help)"
+      ;;
+  esac
+done
+
+[ -n "$VERSION" ] || die "VERSION must not be empty"
+
+command -v curl >/dev/null 2>&1 || die "curl is required"
+command -v tar >/dev/null 2>&1 || die "tar is required"
+
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+case "$OS" in
+  linux|darwin) ;;
+  *) die "unsupported operating system: $OS (supported: linux, darwin)" ;;
+esac
+
+RAW_ARCH=$(uname -m)
+case "$RAW_ARCH" in
+  x86_64|amd64) ARCH="amd64" ;;
+  aarch64|arm64) ARCH="arm64" ;;
+  *) die "unsupported CPU architecture: $RAW_ARCH (supported: x86_64/amd64, aarch64/arm64)" ;;
+esac
+
+if [ -z "$INSTALL_DIR" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    INSTALL_DIR="/usr/local/bin"
+  else
+    INSTALL_DIR="${HOME:-/tmp}/.local/bin"
+  fi
+fi
+
+if [ "$USE_SYSTEMD" -eq 1 ]; then
+  [ "$(id -u)" -eq 0 ] || die "--systemd requires root privileges (run with sudo)"
+  command -v systemctl >/dev/null 2>&1 || die "systemctl not found; omit --systemd for a binary-only install"
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA_TOOL="sha256sum"
+elif command -v shasum >/dev/null 2>&1; then
+  SHA_TOOL="shasum"
+else
+  die "sha256sum or shasum is required for checksum verification"
+fi
+
+compute_sha256() {
+  if [ "$SHA_TOOL" = "sha256sum" ]; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+fetch() {
+  url="$1"
+  out="$2"
+  if [ -n "${AIR_ROUTING_DOWNLOAD_BASE_URL:-}" ]; then
+    curl -fsSL "$url" -o "$out"
+  else
+    curl --proto '=https' --tlsv1.2 -fsSL "$url" -o "$out"
+  fi
+}
+
+ARCHIVE="${BIN_NAME}_${OS}_${ARCH}.tar.gz"
+if [ -n "${AIR_ROUTING_DOWNLOAD_BASE_URL:-}" ]; then
+  BASE_URL="${AIR_ROUTING_DOWNLOAD_BASE_URL%/}"
+elif [ "$VERSION" = "latest" ]; then
+  BASE_URL="https://github.com/${REPO}/releases/latest/download"
+else
+  BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+fi
+
+TMP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t airouter-install)
+cleanup() {
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT HUP INT TERM
+
+info "Downloading ${ARCHIVE} (${VERSION})..."
+fetch "${BASE_URL}/${ARCHIVE}" "${TMP_DIR}/${ARCHIVE}"
+fetch "${BASE_URL}/checksums.txt" "${TMP_DIR}/checksums.txt"
+
+EXPECTED_SHA=$(awk -v file="$ARCHIVE" '$2 == file { print $1; exit }' "${TMP_DIR}/checksums.txt")
+[ -n "$EXPECTED_SHA" ] || die "checksum for ${ARCHIVE} was not found in checksums.txt"
+ACTUAL_SHA=$(compute_sha256 "${TMP_DIR}/${ARCHIVE}")
+[ "$EXPECTED_SHA" = "$ACTUAL_SHA" ] || die "checksum verification failed for ${ARCHIVE}"
+
+tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}"
+[ -f "${TMP_DIR}/${BIN_NAME}" ] || die "archive did not contain ${BIN_NAME}"
+
+if [ ! -d "$INSTALL_DIR" ]; then
+  mkdir -p "$INSTALL_DIR" 2>/dev/null || die "cannot create install directory ${INSTALL_DIR} (run as root or pass --dir)"
+fi
+BIN_PATH="${INSTALL_DIR%/}/${BIN_NAME}"
+TMP_BIN="${BIN_PATH}.tmp.$$"
+if ! cp "${TMP_DIR}/${BIN_NAME}" "$TMP_BIN" 2>/dev/null; then
+  die "cannot write to ${INSTALL_DIR} (run as root or pass --dir)"
+fi
+chmod 0755 "$TMP_BIN"
+mv -f "$TMP_BIN" "$BIN_PATH"
+info "Installed ${BIN_NAME} to ${BIN_PATH}"
+
+if [ "$USE_SYSTEMD" -eq 1 ]; then
+  STATE_DIR="/var/lib/${SERVICE_NAME}"
+  CONFIG_DIR=$(dirname "$ENV_FILE")
+  SERVICE_USER="airouter"
+
+  if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+    if command -v useradd >/dev/null 2>&1; then
+      useradd --system --home-dir "$STATE_DIR" --create-home --shell /usr/sbin/nologin "$SERVICE_USER"
+    else
+      die "useradd is required to create the ${SERVICE_USER} service user"
+    fi
+  fi
+  mkdir -p "$STATE_DIR" "$CONFIG_DIR"
+  chown "$SERVICE_USER:$SERVICE_USER" "$STATE_DIR" 2>/dev/null || true
+
+  if [ ! -f "$ENV_FILE" ] || [ "$FORCE" -eq 1 ]; then
+    [ -n "${DATABASE_URL:-}" ] || die "DATABASE_URL is required to create ${ENV_FILE}; pass DATABASE_URL=postgres://..."
+    if [ -z "${MASTER_KEY:-}" ]; then
+      if command -v openssl >/dev/null 2>&1; then
+        MASTER_KEY=$(openssl rand -base64 32 | tr -d '\n')
+      else
+        MASTER_KEY=$(dd if=/dev/urandom bs=32 count=1 2>/dev/null | base64 | tr -d '\n')
+      fi
+      warn "MASTER_KEY was not provided; generated a new key for ${ENV_FILE}"
+    fi
+    OLD_UMASK=$(umask)
+    umask 077
+    {
+      printf 'DATABASE_URL=%s\n' "$DATABASE_URL"
+      printf 'MASTER_KEY=%s\n' "$MASTER_KEY"
+      printf 'LISTEN_ADDR=%s\n' "${LISTEN_ADDR:-:8080}"
+      if [ -n "${ADMIN_LISTEN_ADDR:-}" ]; then
+        printf 'ADMIN_LISTEN_ADDR=%s\n' "$ADMIN_LISTEN_ADDR"
+      fi
+      if [ -n "${SECURE_COOKIES:-}" ]; then
+        printf 'SECURE_COOKIES=%s\n' "$SECURE_COOKIES"
+      fi
+    } > "$ENV_FILE"
+    umask "$OLD_UMASK"
+    chmod 0600 "$ENV_FILE"
+    info "Created environment file ${ENV_FILE}"
+  else
+    info "Using existing environment file ${ENV_FILE} (pass --force to overwrite)"
+  fi
+
+  UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
+  cat > "$UNIT_PATH" <<UNIT
+[Unit]
+Description=AI-Routing-server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${SERVICE_USER}
+Group=${SERVICE_USER}
+EnvironmentFile=${ENV_FILE}
+ExecStart=${BIN_PATH}
+WorkingDirectory=${STATE_DIR}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=${STATE_DIR}
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 0644 "$UNIT_PATH"
+  systemctl daemon-reload
+  systemctl enable "$SERVICE_NAME" >/dev/null
+  systemctl restart "$SERVICE_NAME"
+  info "systemd service '${SERVICE_NAME}' enabled and started"
+  info "Status: systemctl status ${SERVICE_NAME} | Logs: journalctl -u ${SERVICE_NAME} -f"
+  info "Edit ${ENV_FILE}, then run: systemctl restart ${SERVICE_NAME}"
+else
+  case ":${PATH:-}:" in
+    *":${INSTALL_DIR}:"*) ;;
+    *) warn "${INSTALL_DIR} is not in your PATH; add it or run the binary with its full path" ;;
+  esac
+  info "Installation complete."
+  printf '\nStart the server with PostgreSQL and a master key:\n\n'
+  printf '  DATABASE_URL=postgres://airouter:airouter@127.0.0.1:5432/airouter?sslmode=disable \\\n'
+  printf '  MASTER_KEY="$(openssl rand -base64 32)" \\\n'
+  printf '  LISTEN_ADDR=":8080" \\\n'
+  printf '  %s\n\n' "$BIN_PATH"
+  printf 'For a systemd service, re-run as root with --systemd and DATABASE_URL set.\n'
+fi

@@ -11,6 +11,8 @@ import (
 func TestLoadValidationAndDefaults(t *testing.T) {
 	t.Setenv("DATABASE_URL", "")
 	t.Setenv("MASTER_KEY", "")
+	t.Setenv("LISTEN_ADDR", "")
+	t.Setenv("PORT", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected error when DATABASE_URL is empty")
 	}
@@ -70,5 +72,30 @@ func TestLoadValidationAndDefaults(t *testing.T) {
 	}
 	if cfg.ListenAddr != "127.0.0.1:8091" || cfg.AdminListenAddr != "127.0.0.1:8092" || !cfg.SecureCookies {
 		t.Fatalf("unexpected custom config fields: %+v", cfg)
+	}
+}
+
+func TestLoadListenAddrUsesPortFallback(t *testing.T) {
+	raw32 := make([]byte, 32)
+	t.Setenv("DATABASE_URL", "postgres://user:pass@localhost:5432/db")
+	t.Setenv("MASTER_KEY", base64.StdEncoding.EncodeToString(raw32))
+	t.Setenv("LISTEN_ADDR", "")
+	t.Setenv("PORT", "9090")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.ListenAddr != ":9090" {
+		t.Fatalf("expected ListenAddr from PORT, got %q", cfg.ListenAddr)
+	}
+
+	t.Setenv("LISTEN_ADDR", "127.0.0.1:7070")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.ListenAddr != "127.0.0.1:7070" {
+		t.Fatalf("expected LISTEN_ADDR to take precedence over PORT, got %q", cfg.ListenAddr)
 	}
 }

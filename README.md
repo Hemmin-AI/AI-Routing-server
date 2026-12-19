@@ -1,45 +1,106 @@
 # AI-Routing-server
 
-어떤 AI 클라이언트(Codex CLI, Claude Code, Gemini CLI, OpenWebUI 등)든 하나의 BaseURL과 각자 발급받은 라우터 API Key로 연결하고, 사용자·정책 그룹·할당량·충전 잔액·메타데이터 기록을 관리하는 **셀프호스팅 LLM 게이트웨이**입니다.
+**English** | [한국어](README.ko.md)
 
-- [설계 문서 전체 보기](./docs/README.md)
+Connect any AI client (Codex CLI, Claude Code, Gemini CLI, OpenWebUI, etc.) through a single Base URL and per-user router API keys. A **self-hosted LLM gateway** for managing users, policy groups, quotas, top-up balances, and metadata logs.
 
-## 빠른 시작 (Docker Compose)
+- [Full design documentation](./docs/README.md)
+
+## Deploy on Railway
+
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template?template=https%3A%2F%2Fgithub.com%2FHemmin-AI%2FAI-Routing-server&plugins=postgresql&envs=MASTER_KEY&MASTER_KEYDesc=Generate+a+32-byte+key+with+openssl+rand+-base64+32)
+
+Railway automatically detects the root `Dockerfile`. The server listens on `:$PORT` using the `PORT` environment variable injected by Railway (`LISTEN_ADDR` takes precedence if set).
+
+1. Click **Deploy on Railway** above to create a project from the GitHub repository with a PostgreSQL service.
+2. In the app service's **Variables**, set:
+   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (use your PostgreSQL service's name if it differs)
+   - `MASTER_KEY` = a 32-byte base64 key generated with `openssl rand -base64 32` (or a 64-character hex key)
+   - `SECURE_COOKIES=true` recommended when serving over an HTTPS domain
+3. Go to **Settings → Networking → Generate Domain** to create a public domain. Keep Railway's default target port setting (`PORT`), or set the healthcheck path to `/healthz` if needed.
+4. After deployment finishes, open the public domain and sign up for the first account. The first user automatically becomes the top-level **Admin**.
+
+## Remote Install (GitHub Releases)
+
+You can install prebuilt binaries (linux/darwin, amd64/arm64) attached to GitHub Releases without cloning the repository. The installer verifies the SHA-256 checksum from `checksums.txt` before installing.
+
+**Install the latest release** (non-root users: `~/.local/bin`, root: `/usr/local/bin`)
+
+```bash
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh
+```
+
+**Install a specific version**
+
+```bash
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --version v0.1.0
+```
+
+**Install to a custom directory**
+
+```bash
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --dir /opt/ai-routing-server/bin
+```
+
+### Install as a systemd service (Linux, root)
+
+On a server with PostgreSQL ready, the following installs the binary and creates the `airouter` system user, `/etc/ai-routing-server/ai-routing-server.env`, and `/etc/systemd/system/ai-routing-server.service`, then enables and starts the service. If `MASTER_KEY` is not provided, a secure random key is generated and written to the environment file.
+
+```bash
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh \
+  | sudo env DATABASE_URL='postgres://airouter:airouter@127.0.0.1:5432/airouter?sslmode=disable' \
+      LISTEN_ADDR=':8080' sh -s -- --systemd
+```
+
+- An existing environment file is preserved. Add `--force` to overwrite it.
+- Additional environment variables such as `ADMIN_LISTEN_ADDR` and `SECURE_COOKIES` can be passed with `sudo env VAR=value ...`, or edited in `/etc/ai-routing-server/ai-routing-server.env` after installation and applied with `systemctl restart ai-routing-server`.
+- To update, run the same install script again.
+
+### Release Publishing
+
+When a tag matching `v*` is pushed, `.github/workflows/release.yml` automatically builds the frontend, builds binaries for 4 platforms, and creates a GitHub Release with `install.sh`, the archives, and `checksums.txt` attached.
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+## Quick Start (Docker Compose)
 
 ```bash
 cp .env.example .env
-# .env 파일의 POSTGRES_PASSWORD와 MASTER_KEY(openssl rand -base64 32)를 설정하세요.
+# Set POSTGRES_PASSWORD and MASTER_KEY (openssl rand -base64 32) in the .env file.
 docker compose up -d --build
 ```
 
-브라우저에서 `http://localhost:8080`에 접속해 **최초 계정을 가입하면 자동으로 최고 «관리자»**가 됩니다. 이후 프로바이더, 모델, 별칭, 정책 그룹, 화폐·시간대 등 모든 운영 설정을 관리자 웹 UI에서 바로 구성할 수 있습니다.
+Open `http://localhost:8080` in your browser and **sign up for the first account to automatically become the top-level Admin**. After that, all operational settings — providers, models, aliases, policy groups, currency, timezone, and more — can be configured directly from the admin web UI.
 
-## 주요 구현 기능 (1~2단계)
+## Key Features (Phases 1–2)
 
-- **단일 바이너리 (Go + React `//go:embed`)**: React + TypeScript + Vite + Tailwind CSS + shadcn/ui + 다국어(`i18n`, 한국어/영어) UI 내장
-- **입구 4+1 규격 직통 패스스루 & 실시간 교차 프로토콜 변환**:
+- **Single binary (Go + React `//go:embed`)**: Built-in React + TypeScript + Vite + Tailwind CSS + shadcn/ui + i18n (Korean/English) UI
+- **4+1 inbound protocol pass-through & real-time cross-protocol translation**:
   - OpenAI Chat Completions (`/v1/chat/completions`), Responses (`/v1/responses`), Embeddings (`/v1/embeddings`), Models (`/v1/models`)
-  - Anthropic Messages (`/v1/messages`, `/v1/messages/count_tokens`) + Claude Code `[1m]` 접미사 자동 분리 및 `anthropic-beta` 병합
+  - Anthropic Messages (`/v1/messages`, `/v1/messages/count_tokens`) + automatic Claude Code `[1m]` suffix stripping and `anthropic-beta` merging
   - Google Gemini Native (`/v1beta/models/{model}:generateContent`, `:streamGenerateContent`, `:countTokens`, `:embedContent`, `:batchEmbedContents`, `/v1beta/models`)
-  - 같은 형식은 100% 원본 직통 패스스루, 다른 형식은 공통 내부 포맷(Canonical IR)으로 실시간 스트리밍(SSE)·병렬 도구 호출·`previous_response_id` 대화 상태 복원·임베딩·토큰 추정(`/count_tokens`·`:countTokens`) 변환
-  - 모델 별칭/와일드카드 패턴, API Key별 기본 강제 모델(`forced_model`), 가상 모델별 미지원 기능 정책(`error` / `strip`)
-- **대화 기록 정책(①~⑥), 민감정보 마스킹 & 보관 기간 자동 만료**:
-  - 시스템 기본값 + 정책 그룹별 ①~⑥ 덮어쓰기, 가입 직후 온보딩 «데이터 공유 및 대화 기록» 단일 토글
-  - AES-256-GCM 암호화 본문 저장소(`BodyStore`), 실시간 업스트림 원본 유지 + 저장 본문 민감정보 마스킹(내장 프리셋 6종 + 커스텀 RE2 정규식 및 관리자 샘플 테스트)
-  - 보관 기간 자동 만료 워커(비용·토큰 집계 메타데이터는 유지), 사용자 소프트 삭제 및 관리자 본문 열람 감사 로그
-- **약관 및 대화 기록 고지(다국어 `i18n` 템플릿)**:
-  - 초기 설치 시 기본 비활성화, 관리자 웹 페이지에서 활성화·Markdown 편집·버전 개정·문서 추가 가능
-  - 대화 기록 고지 내 현재 서버 기록 정책 자동 요약 영역 표시, 약관 개정 또는 기록 정책 변경 시 웹 재동의(기존 라우터 API Key 호출은 중단 없이 유지)
-  - > **법률 면책 안내:** 기본 제공되는 한국어·영어 약관 예시 템플릿은 운영 편의를 위한 참고 자료이며 **법률 자문이 아닙니다**. 각 운영자는 자기 관할 법령과 조직 정책에 맞게 반드시 검토·수정하여 사용해야 합니다.
-- **계정·정책 그룹·정산 및 다국어 화폐 표시**:
-  - 최초 가입자 자동 관리자(동시성 안전 DB 트랜잭션), 이후 가입자 기본 «사용자» 그룹(초기 한도 `0`으로 채팅 제한)
-  - `/v1/*`·`/v1beta/*`(API Key 전용) ↔ `/me/*`(세션+CSRF, 본인 범위 강제·IDOR 방지) ↔ `/admin/*`(세부 권한 검사 및 선택적 별도 포트 `ADMIN_LISTEN_ADDR` 분리)
-  - nano-USD(`1e-9 USD`) 정밀도 원장, 그룹 기본 할당량 우선 차감 후 개인 충전형 잔액 분할 차감, 고정/자동 환율 표시
-- **관리자 모델 운영 도구**:
-  - 프로바이더 모델 목록 자동 조회·일괄 등록, OpenRouter 단가 및 다단계 장문 컨텍스트 구간 단가 자동 채우기
-  - 모델 플레이그라운드(`/playground`, `self.playground` 권한 — 기본 «사용자» 그룹 포함): 허용된 가상 모델의 실제 라우팅·폴백·교차 프로토콜 변환을 스트리밍 대화로 테스트(할당량·요청 기록은 일반 API 호출과 동일하게 적용)
+  - Same-format requests pass through 100% unmodified; cross-format requests are translated via a canonical internal format (Canonical IR) with real-time streaming (SSE), parallel tool calls, `previous_response_id` conversation state restoration, embeddings, and token estimation (`/count_tokens`, `:countTokens`)
+  - Model aliases/wildcard patterns, per-API-key forced default model (`forced_model`), and per-virtual-model policy for unsupported features (`error` / `strip`)
+- **Conversation logging policies (①–⑥), sensitive data masking & automatic retention expiry**:
+  - System defaults + per-policy-group overrides for ①–⑥, and a single «Data Sharing and Conversation Logging» onboarding toggle right after sign-up
+  - AES-256-GCM encrypted body store (`BodyStore`), real-time upstream original preserved while stored bodies are masked (6 built-in presets + custom RE2 regexes and admin sample tests)
+  - Automatic retention expiry worker (cost/token aggregation metadata is retained), user soft deletion, and admin audit log for body access
+- **Terms of service and conversation logging notices (i18n templates)**:
+  - Disabled by default on initial installation; admins can enable, edit Markdown, revise versions, and add documents from the admin web UI
+  - The conversation logging notice includes an automatically generated summary of the server's current logging policy; when terms are revised or the logging policy changes, web re-consent is required (existing router API key calls continue without interruption)
+  - > **Legal disclaimer:** The built-in Korean/English terms example templates are reference material for operational convenience and are **not legal advice**. Each operator must review and adapt them to the laws and organizational policies in their jurisdiction.
+- **Accounts, policy groups, billing & localized currency display**:
+  - First sign-up automatically becomes admin (concurrency-safe DB transaction); subsequent users join the default «User» group (initial quota `0` restricts chat)
+  - `/v1/*` · `/v1beta/*` (API key only) ↔ `/me/*` (session + CSRF, enforces self-scope and prevents IDOR) ↔ `/admin/*` (fine-grained permission checks and optional separate-port isolation via `ADMIN_LISTEN_ADDR`)
+  - nano-USD (`1e-9 USD`) precision ledger; group default quota is consumed first, then personal top-up balance; fixed/automatic exchange rate display
+- **Admin model operations tools**:
+  - Fetch provider model lists and bulk-register models; automatic OpenRouter price filling including tiered long-context pricing
+  - Model playground (`/playground`, `self.playground` permission — included in the default «User» group): test real routing, fallback, and cross-protocol translation for allowed virtual models in a streaming chat (quota and request logging apply the same as regular API calls)
 
-## 로컬 개발 및 테스트
+## Local Development and Testing
 
 ```bash
 make build-web
@@ -49,14 +110,15 @@ make build
 
 ## CI/CD
 
-GitHub Actions 워크플로(`.github/workflows/ci-cd.yml`)가 PR 생성 및 `main` 푸시 시 다음을 자동으로 수행합니다.
+GitHub Actions workflows (`.github/workflows/ci-cd.yml`) automatically run on pull requests and `main` pushes:
 
-- **CI**: 프론트엔드(`web`) `npm ci`·프로덕션 빌드, `go vet ./...`, 격리된 PostgreSQL 서비스 컨테이너를 사용한 전체 `go test -p 1 ./...`, 단일 바이너리 빌드 및 아티팩트 업로드
-- **CD (`main` 푸시)**: CI 성공 후 Dockerfile 멀티스테이지 빌드로 컨테이너 이미지를 생성해 GHCR(`ghcr.io/<owner>/<repo>:latest`, `sha-<commit>`)에 푸시
+- **CI**: Frontend (`web`) `npm ci` and production build, `go vet ./...`, full `go test -p 1 ./...` against an isolated PostgreSQL service container, single binary build and artifact upload
+- **CD (`main` push)**: After CI succeeds, build a container image with the multi-stage Dockerfile and push it to GHCR (`ghcr.io/<owner>/<repo>:latest`, `sha-<commit>`)
+- **Release (`v*` tag push)**: `.github/workflows/release.yml` attaches linux/darwin · amd64/arm64 binary archives, `install.sh`, and `checksums.txt` to a GitHub Release
 
-운영 서버에서 최신 이미지를 반영하려면 `main` 머지 후 다음을 실행합니다.
+To deploy the latest image on an operational server, run the following after merging to `main`:
 
 ```bash
 docker pull ghcr.io/<owner>/<repo>:latest
-# 이후 docker compose 또는 운영 환경의 이미지 태그를 갱신해 재기동
+# Update the image tag in docker compose or your deployment environment, then restart
 ```

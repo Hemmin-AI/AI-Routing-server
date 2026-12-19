@@ -580,6 +580,17 @@ type UsageSummary struct {
 	TotalNanoUSD  int64 `json:"total_nano_usd"`
 }
 
+func (r *LogRepo) HasSuccessfulRequest(ctx context.Context, userID uuid.UUID) (bool, error) {
+	var exists bool
+	err := r.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM request_logs
+			WHERE user_id = $1 AND status = 'success'
+		)
+	`, userID).Scan(&exists)
+	return exists, err
+}
+
 func (r *LogRepo) GetUsageSummary(ctx context.Context, userID *uuid.UUID, from, to *time.Time) (UsageSummary, error) {
 	whereSQL, args := buildLogWhere(LogFilter{UserID: userID, From: from, To: to})
 	var s UsageSummary

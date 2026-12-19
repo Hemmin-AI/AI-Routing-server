@@ -212,7 +212,13 @@
     "quotaZeroWarningByok": "관리자에게 할당량을 요청하거나 개인 API Key를 등록하세요.",
     "serviceUnavailableActionAdmin": "관리자에게 사용 권한을 요청해 주세요.",
     "serviceUnavailableActionByok": "관리자에게 사용 권한을 요청하거나, 개인 API Key를 등록해 BYOK로 사용할 수 있습니다.",
-    "quickStartPrepareDesc": "사용 가능한 모델과 할당량 또는 BYOK 키를 준비합니다."
+    "quickStartPrepareDesc": "사용 가능한 모델과 할당량 또는 BYOK 키를 준비합니다.",
+    "quotaExhaustedNotice": "이번 기간의 기본 할당량을 모두 사용했습니다(사용량 {{used}} / {{limit}}, 다음 초기화 {{reset}}).",
+    "quotaExhaustedAction": "초기화까지 기다리거나 관리자에게 추가 충전을 요청해 주세요.",
+    "quotaExhaustedShort": "할당량 소진",
+    "quotaNotAssigned": "기본 할당량 없음",
+    "quickStartPrepareDescNoByok": "사용 가능한 모델과 할당량을 준비합니다.",
+    "copyBaseUrl": "Base URL 복사"
   },
   "keys": {
     "title": "API Key 관리",

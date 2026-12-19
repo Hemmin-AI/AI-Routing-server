@@ -212,7 +212,13 @@
     "quotaZeroWarningByok": "Ask an administrator for quota or register a personal API key.",
     "serviceUnavailableActionAdmin": "Please ask an administrator for access.",
     "serviceUnavailableActionByok": "Ask an administrator for quota, or register a personal API key to use BYOK.",
-    "quickStartPrepareDesc": "Prepare an available model and either quota or a BYOK key."
+    "quickStartPrepareDesc": "Prepare an available model and either quota or a BYOK key.",
+    "quotaExhaustedNotice": "You have used all default quota for this period (used {{used}} / {{limit}}, next reset {{reset}}).",
+    "quotaExhaustedAction": "Wait until the reset or ask an administrator for additional credit.",
+    "quotaExhaustedShort": "Quota exhausted",
+    "quotaNotAssigned": "No default quota",
+    "quickStartPrepareDescNoByok": "Prepare an available model and quota.",
+    "copyBaseUrl": "Copy Base URL"
   },
   "keys": {
     "title": "API Key Management",

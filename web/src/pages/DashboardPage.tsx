@@ -24,6 +24,7 @@ interface UsagePayload {
   allowed_models: string[];
   shared_usage?: UsageTotals;
   byok_usage?: UsageTotals;
+  has_successful_request?: boolean;
   display: DisplaySettings;
 }
 
@@ -41,6 +42,17 @@ export function DashboardPage() {
   const [usageBlocked, setUsageBlocked] = useState(false);
   const [recentLogs, setRecentLogs] = useState<UserLogEntry[]>([]);
   const [hasEnabledByokKey, setHasEnabledByokKey] = useState(false);
+  const [copiedConfig, setCopiedConfig] = useState('');
+
+  const copyText = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedConfig(key);
+      window.setTimeout(() => setCopiedConfig((prev) => (prev === key ? '' : prev)), 2000);
+    } catch {
+      // ignore clipboard failures
+    }
+  };
 
   const canRouterKeys = hasPermission('self.keys');
   const canUseKeys = canRouterKeys || byokEnabled;
@@ -118,25 +130,66 @@ export function DashboardPage() {
       activeKeyCount === 0);
 
   const hasAllowedModels = (data?.allowed_models?.length ?? 0) > 0;
-  const hasQuotaOrBalance = Boolean(data && !isBlockedZero);
+  const quotaExhausted = Boolean(
+    data &&
+      g &&
+      ((g.quota_mode === 'tokens' &&
+        g.quota_limit > 0 &&
+        data.period_used_tokens >= g.quota_limit &&
+        data.topup_tokens <= 0) ||
+        (g.quota_mode === 'usd' &&
+          g.quota_limit > 0 &&
+          data.period_used_nano_usd >= g.quota_limit &&
+          data.topup_nano_usd <= 0)),
+  );
+  const hasQuotaOrBalance = Boolean(data && !isBlockedZero && !quotaExhausted);
   const byokReady = byokEnabled && hasEnabledByokKey;
   const serviceReady = hasAllowedModels && (hasQuotaOrBalance || byokReady);
   const hasActiveKey = activeKeyCount > 0;
   const hasSuccessfulRequest =
-    recentLogs.some((l) => l.status === 'success') ||
-    (data?.shared_usage?.total_requests ?? 0) + (data?.byok_usage?.total_requests ?? 0) > 0;
+    Boolean(data?.has_successful_request) || recentLogs.some((l) => l.status === 'success');
   const unavailableReasons: string[] = [];
   if (data) {
     if (!hasAllowedModels) unavailableReasons.push(t('dashboard.noAllowedModelsNotice'));
     if (!hasQuotaOrBalance && !byokReady) {
-      unavailableReasons.push(byokEnabled ? t('dashboard.quotaZeroWarningByok') : t('dashboard.quotaZeroWarningNoByok'));
+      if (quotaExhausted && g) {
+        const usedLabel =
+          g.quota_mode === 'usd' && data.display
+            ? formatCost(data.period_used_nano_usd, data.display)
+            : formatTokens(data.period_used_tokens);
+        const limitLabel =
+          g.quota_mode === 'usd' && data.display
+            ? formatCost(g.quota_limit, data.display)
+            : formatTokens(g.quota_limit);
+        unavailableReasons.push(
+          t('dashboard.quotaExhaustedNotice', {
+            used: usedLabel,
+            limit: limitLabel,
+            reset: data.period_end ? formatDateTime(data.period_end) : '-',
+          }),
+        );
+      } else {
+        unavailableReasons.push(
+          byokEnabled ? t('dashboard.quotaZeroWarningByok') : t('dashboard.quotaZeroWarningNoByok'),
+        );
+      }
     }
   }
+  const unavailableAction =
+    quotaExhausted && !byokReady
+      ? t('dashboard.quotaExhaustedAction')
+      : byokEnabled
+        ? t('dashboard.serviceUnavailableActionByok')
+        : t('dashboard.serviceUnavailableActionAdmin');
   const checklistSteps: ChecklistStep[] = [
     {
       id: 'quota',
       title: t('checklist.userStep1Title'),
-      desc: serviceReady ? t('checklist.userStep1ReadyDesc') : t('dashboard.quickStartPrepareDesc'),
+      desc: serviceReady
+        ? t('checklist.userStep1ReadyDesc')
+        : byokEnabled
+          ? t('dashboard.quickStartPrepareDesc')
+          : t('dashboard.quickStartPrepareDescNoByok'),
       done: serviceReady,
     },
     ...(canUseKeys
@@ -177,11 +230,7 @@ export function DashboardPage() {
                 <li key={reason}>{reason}</li>
               ))}
             </ul>
-            <div className="text-xs">
-              {byokEnabled
-                ? t('dashboard.serviceUnavailableActionByok')
-                : t('dashboard.serviceUnavailableActionAdmin')}
-            </div>
+            <div className="text-xs">{unavailableAction}</div>
           </div>
         </Alert>
       )}
@@ -241,9 +290,13 @@ export function DashboardPage() {
               <CardTitle>
                 {g.quota_mode === 'unlimited'
                   ? t('common.unlimited')
-                  : g.quota_mode === 'tokens'
-                    ? `${formatTokens(data.period_used_tokens)} / ${formatTokens(g.quota_limit)}`
-                    : `${formatCost(data.period_used_nano_usd, data.display)} / ${formatCost(g.quota_limit, data.display)}`}
+                  : g.quota_limit === 0
+                    ? t('dashboard.quotaNotAssigned')
+                    : quotaExhausted
+                      ? t('dashboard.quotaExhaustedShort')
+                      : g.quota_mode === 'tokens'
+                        ? `${formatTokens(data.period_used_tokens)} / ${formatTokens(g.quota_limit)}`
+                        : `${formatCost(data.period_used_nano_usd, data.display)} / ${formatCost(g.quota_limit, data.display)}`}
               </CardTitle>
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground space-y-0.5">
@@ -344,9 +397,9 @@ export function DashboardPage() {
         </CardContent>
       </Card>
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-2 min-w-0">
         {data && (
-          <Card>
+          <Card className="min-w-0">
             <CardHeader>
               <CardTitle>{t('dashboard.allowedModels')}</CardTitle>
             </CardHeader>
@@ -366,24 +419,48 @@ export function DashboardPage() {
           </Card>
         )}
 
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
-            <CardTitle>{t('dashboard.clientConfig')}</CardTitle>
-            <CardDescription>{t('dashboard.clientConfigDesc')}</CardDescription>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <CardTitle>{t('dashboard.clientConfig')}</CardTitle>
+                <CardDescription>{t('dashboard.clientConfigDesc')}</CardDescription>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                onClick={() => copyText('base', baseUrl)}
+              >
+                {copiedConfig === 'base' ? t('common.copied') : t('dashboard.copyBaseUrl')}
+              </Button>
+            </div>
           </CardHeader>
-          <CardContent className="space-y-2 text-xs font-mono">
-            <div className="p-2.5 rounded bg-muted overflow-x-auto">
-              <div># OpenAI / Codex CLI / OpenWebUI</div>
-              <div>OPENAI_BASE_URL={baseUrl}/v1</div>
-            </div>
-            <div className="p-2.5 rounded bg-muted overflow-x-auto">
-              <div># Claude Code (Anthropic Messages)</div>
-              <div>ANTHROPIC_BASE_URL={baseUrl}</div>
-            </div>
-            <div className="p-2.5 rounded bg-muted overflow-x-auto">
-              <div># Gemini CLI / GenAI SDK</div>
-              <div>GOOGLE_GEMINI_BASE_URL={baseUrl}</div>
-            </div>
+          <CardContent className="space-y-2 text-xs font-mono min-w-0">
+            {[
+              { key: 'openai', label: '# OpenAI / Codex CLI / OpenWebUI', line: `OPENAI_BASE_URL=${baseUrl}/v1` },
+              { key: 'anthropic', label: '# Claude Code (Anthropic Messages)', line: `ANTHROPIC_BASE_URL=${baseUrl}` },
+              { key: 'gemini', label: '# Gemini CLI / GenAI SDK', line: `GOOGLE_GEMINI_BASE_URL=${baseUrl}` },
+            ].map((item) => (
+              <div key={item.key} className="p-2.5 rounded bg-muted space-y-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] text-muted-foreground font-sans min-w-0 truncate">{item.label}</div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-[11px] shrink-0"
+                    onClick={() => copyText(item.key, item.line)}
+                  >
+                    {copiedConfig === item.key ? t('common.copied') : t('common.copy')}
+                  </Button>
+                </div>
+                <div className="overflow-x-auto">
+                  <div className="whitespace-pre">{item.line}</div>
+                </div>
+              </div>
+            ))}
           </CardContent>
         </Card>
       </div>

@@ -665,6 +665,7 @@ func (h *MeHandlers) Usage(w http.ResponseWriter, r *http.Request) {
 
 	uid := user.ID
 	sharedUsage, byokUsage, _ := h.logs.GetUsageSummarySplit(r.Context(), &uid)
+	hasSuccessfulRequest, _ := h.logs.HasSuccessfulRequest(r.Context(), user.ID)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"policy_group":           user.PolicyGroup,
@@ -680,6 +681,7 @@ func (h *MeHandlers) Usage(w http.ResponseWriter, r *http.Request) {
 		"allowed_models":         modelNames,
 		"shared_usage":           sharedUsage,
 		"byok_usage":             byokUsage,
+		"has_successful_request": hasSuccessfulRequest,
 		"display":                buildDisplaySettings(cfg),
 	})
 }

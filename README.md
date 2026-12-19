@@ -22,9 +22,23 @@
 
 저장소를 클론하지 않고도 GitHub Release에 첨부된 사전 빌드 바이너리(linux/darwin, amd64/arm64)를 내려받아 설치할 수 있습니다. 설치 스크립트는 `checksums.txt`의 SHA-256 체크섬을 검증한 뒤 바이너리를 설치합니다.
 
-- **최신 릴리스 설치** (일반 사용자는 `~/.local/bin`, root는 `/usr/local/bin`): `curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh`
-- **특정 버전 설치**: `curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --version v0.1.0`
-- **설치 경로 지정**: `curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --dir /opt/ai-routing-server/bin`
+**최신 릴리스 설치** (일반 사용자는 `~/.local/bin`, root는 `/usr/local/bin`)
+
+```bash
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh
+```
+
+**특정 버전 설치**
+
+```bash
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --version v0.1.0
+```
+
+**설치 경로 지정**
+
+```bash
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --dir /opt/ai-routing-server/bin
+```
 
 ### systemd 서비스로 설치 (Linux, root)
 

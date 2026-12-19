@@ -172,14 +172,56 @@ type StreamEmitter interface {
 	Finish() (CanonicalResponse, error)
 }
 
+// StreamErrorEmitter is implemented by protocol stream emitters that can
+// report an upstream/parsing failure to the client instead of a normal
+// completion event.
+type StreamErrorEmitter interface {
+	EmitStreamError(message string) error
+}
+
+// UpstreamStreamError reports a structured upstream stream failure event
+// (for example OpenAI Responses response.failed or error events).
+type UpstreamStreamError struct {
+	Protocol string
+	Event    string
+	Message  string
+}
+
+func (e *UpstreamStreamError) Error() string {
+	msg := strings.TrimSpace(e.Message)
+	if msg == "" {
+		msg = "upstream stream failed"
+	}
+	if e.Event != "" {
+		return fmt.Sprintf("%s stream error (%s): %s", e.Protocol, e.Event, msg)
+	}
+	return fmt.Sprintf("%s stream error: %s", e.Protocol, msg)
+}
+
+// StreamDecodeError reports malformed stream data while parsing an upstream stream.
+type StreamDecodeError struct {
+	Protocol string
+	Err      error
+}
+
+func (e *StreamDecodeError) Error() string {
+	return fmt.Sprintf("%s stream parse error: %v", e.Protocol, e.Err)
+}
+
+func (e *StreamDecodeError) Unwrap() error { return e.Err }
+
 // ApplyUnsupportedFeaturePolicy checks collected and egress-specific unsupported features
 // and either rejects with UnsupportedFeatureError ("error") or strips them ("strip").
 func ApplyUnsupportedFeaturePolicy(req *CanonicalRequest, egressProtocol, policy string) error {
 	extra := make([]UnsupportedFeature, 0, len(req.UnsupportedFeatures))
 	extra = append(extra, req.UnsupportedFeatures...)
 
-	if req.CandidateCount > 1 && egressProtocol == domain.ProtocolAnthropicMessages {
-		extra = append(extra, UnsupportedFeature{Name: "multiple_candidates", Detail: "n > 1 not supported by Anthropic Messages"})
+	if req.CandidateCount > 1 && (egressProtocol == domain.ProtocolAnthropicMessages || egressProtocol == domain.ProtocolGeminiNative) {
+		detail := "n > 1 not supported by Anthropic Messages"
+		if egressProtocol == domain.ProtocolGeminiNative {
+			detail = "n > 1 cannot be preserved across Gemini streaming/non-streaming responses"
+		}
+		extra = append(extra, UnsupportedFeature{Name: "multiple_candidates", Detail: detail})
 	}
 
 	if egressProtocol == domain.ProtocolGeminiNative {
@@ -203,7 +245,7 @@ func ApplyUnsupportedFeaturePolicy(req *CanonicalRequest, egressProtocol, policy
 
 	// Strip mode: clear non-portable options/parts cleanly.
 	req.UnsupportedFeatures = nil
-	if req.CandidateCount > 1 && egressProtocol == domain.ProtocolAnthropicMessages {
+	if req.CandidateCount > 1 && (egressProtocol == domain.ProtocolAnthropicMessages || egressProtocol == domain.ProtocolGeminiNative) {
 		req.CandidateCount = 1
 	}
 	if egressProtocol == domain.ProtocolGeminiNative {

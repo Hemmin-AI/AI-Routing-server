@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,9 +29,12 @@ import (
 
 func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) {
 	ctx := context.Background()
-	pool, err := db.Connect(ctx, "postgres://airouter:airouter@127.0.0.1:5432/airouter_test?sslmode=disable")
+	pool, err := db.OpenIsolatedTestDB(ctx)
+	if errors.Is(err, db.ErrTestDatabaseNotConfigured) {
+		t.Skip("TEST_DATABASE_URL is not set; skipping isolated database test")
+	}
 	if err != nil {
-		t.Fatalf("Connect error: %v", err)
+		t.Fatalf("OpenIsolatedTestDB error: %v", err)
 	}
 	defer pool.Close()
 
@@ -41,7 +45,8 @@ func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) 
 		TRUNCATE users, sessions, api_keys, user_balances, quota_usage_periods,
 		         balance_ledger, request_logs, audit_logs, virtual_models,
 		         upstream_models, provider_instances, policy_group_models,
-		         conversation_bodies, response_states, user_legal_consents, legal_documents
+		         conversation_bodies, response_states, user_legal_consents, legal_documents,
+		         billing_reservations
 		RESTART IDENTITY CASCADE;
 		DELETE FROM policy_groups WHERE is_system = false;
 		UPDATE policy_groups
@@ -52,11 +57,11 @@ func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) 
 		UPDATE system_settings SET value_json='false'::jsonb WHERE key IN ('log_force_enabled','masking_enabled','legal_enabled');
 		UPDATE system_settings SET value_json='0'::jsonb WHERE key='log_retention_days';
 	`
-	if _, err := pool.Exec(ctx, resetSQL); err != nil {
+	if err := db.ResetTestDatabase(ctx, pool, resetSQL); err != nil {
 		t.Fatalf("reset db: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), resetSQL)
+		_ = db.ResetTestDatabase(context.Background(), pool, resetSQL)
 	})
 
 	key := make([]byte, 32)
@@ -191,8 +196,21 @@ func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) 
 		t.Fatalf("expected 3 seeded legal documents, got %+v", legalActive)
 	}
 	reqDocIDs := make([]uuid.UUID, 0, len(legalActive.Documents))
+	reqAccepted := make([]map[string]any, 0, len(legalActive.Documents))
 	for _, d := range legalActive.Documents {
 		reqDocIDs = append(reqDocIDs, d.ID)
+		reqAccepted = append(reqAccepted, map[string]any{"id": d.ID, "version": d.Version})
+	}
+	code, body = adminCli.do(t, "GET", "/api/auth/status", nil, false)
+	if code != 200 {
+		t.Fatalf("GET /api/auth/status failed: %d %s", code, body)
+	}
+	var signupStatus struct {
+		LoggingPolicySignature string `json:"logging_policy_signature"`
+	}
+	_ = json.Unmarshal(body, &signupStatus)
+	if signupStatus.LoggingPolicySignature == "" {
+		t.Fatalf("expected logging_policy_signature in auth status: %s", body)
 	}
 
 	userA := newSessionClient(srv.URL)
@@ -205,7 +223,8 @@ func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) 
 
 	code, body = userA.do(t, "POST", "/api/auth/signup", map[string]any{
 		"email": "a@p2.local", "display_name": "A", "password": "password123",
-		"accepted_document_ids": reqDocIDs, "locale": "ko",
+		"accepted_document_ids": reqDocIDs, "accepted_documents": reqAccepted,
+		"logging_policy_signature": signupStatus.LoggingPolicySignature, "locale": "ko",
 	}, false)
 	if code != http.StatusCreated {
 		t.Fatalf("user A signup with legal consent failed: %d %s", code, body)
@@ -218,7 +237,8 @@ func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) 
 	userB := newSessionClient(srv.URL)
 	code, body = userB.do(t, "POST", "/api/auth/signup", map[string]any{
 		"email": "b@p2.local", "display_name": "B", "password": "password123",
-		"accepted_document_ids": reqDocIDs, "locale": "en",
+		"accepted_document_ids": reqDocIDs, "accepted_documents": reqAccepted,
+		"logging_policy_signature": signupStatus.LoggingPolicySignature, "locale": "en",
 	}, false)
 	if code != http.StatusCreated {
 		t.Fatalf("user B signup failed: %d %s", code, body)
@@ -331,6 +351,19 @@ func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) 
 	if code != 200 || !strings.Contains(string(body), `"requires_consent":true`) || !strings.Contains(string(body), `"reason":"logging_policy_changed"`) {
 		t.Fatalf("expected web re-consent after forced logging policy change: %d %s", code, body)
 	}
+	var reconsentProfile struct {
+		LegalConsent struct {
+			LoggingPolicySignature string                 `json:"logging_policy_signature"`
+			PendingDocuments       []domain.LegalDocument `json:"pending_documents"`
+		} `json:"legal_consent"`
+	}
+	_ = json.Unmarshal(body, &reconsentProfile)
+	reconsentDocs := make([]map[string]any, 0, len(reconsentProfile.LegalConsent.PendingDocuments))
+	reconsentIDs := make([]uuid.UUID, 0, len(reconsentProfile.LegalConsent.PendingDocuments))
+	for _, d := range reconsentProfile.LegalConsent.PendingDocuments {
+		reconsentIDs = append(reconsentIDs, d.ID)
+		reconsentDocs = append(reconsentDocs, map[string]any{"id": d.ID, "version": d.Version})
+	}
 	// Existing API Key call MUST NOT be blocked by pending web re-consent!
 	gwReq2, _ := http.NewRequest("POST", srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"p2-model","messages":[{"role":"user","content":"still works"}]}`))
 	gwReq2.Header.Set("Authorization", "Bearer "+keyResp.RawKey)
@@ -341,7 +374,10 @@ func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) 
 	_ = gwResp2.Body.Close()
 
 	// User A re-consents on web -> requires_consent becomes false!
-	code, body = userA.do(t, "POST", "/me/legal/consent", map[string]any{"accepted_document_ids": reqDocIDs, "locale": "ko"}, true)
+	code, body = userA.do(t, "POST", "/me/legal/consent", map[string]any{
+		"accepted_document_ids": reconsentIDs, "accepted_documents": reconsentDocs,
+		"logging_policy_signature": reconsentProfile.LegalConsent.LoggingPolicySignature, "locale": "ko",
+	}, true)
 	if code != 200 || !strings.Contains(string(body), `"requires_consent":false`) {
 		t.Fatalf("re-consent submit failed: %d %s", code, body)
 	}

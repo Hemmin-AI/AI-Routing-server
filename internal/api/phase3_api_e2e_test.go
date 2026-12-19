@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -185,22 +186,25 @@ func signTestRS256JWT(t *testing.T, priv *rsa.PrivateKey, kid string, claims map
 
 func TestPhase3EndToEndAllPillars(t *testing.T) {
 	ctx := context.Background()
-	pool, err := db.Connect(ctx, "postgres://airouter:airouter@127.0.0.1:5432/airouter_test?sslmode=disable")
+	pool, err := db.OpenIsolatedTestDB(ctx)
+	if errors.Is(err, db.ErrTestDatabaseNotConfigured) {
+		t.Skip("TEST_DATABASE_URL is not set; skipping isolated database test")
+	}
 	if err != nil {
-		t.Fatalf("Connect error: %v", err)
+		t.Fatalf("OpenIsolatedTestDB error: %v", err)
 	}
 
 	if err := db.Migrate(ctx, pool); err != nil {
 		pool.Close()
 		t.Fatalf("Migrate error: %v", err)
 	}
-	if _, err := pool.Exec(ctx, resetPhase3SQL); err != nil {
+	if err := db.ResetTestDatabase(ctx, pool, resetPhase3SQL); err != nil {
 		pool.Close()
 		t.Fatalf("resetPhase3SQL: %v", err)
 	}
 	t.Cleanup(func() {
 		defer pool.Close()
-		if _, err := pool.Exec(context.Background(), resetPhase3SQL); err != nil {
+		if err := db.ResetTestDatabase(context.Background(), pool, resetPhase3SQL); err != nil {
 			t.Errorf("cleanup resetPhase3SQL failed: %v", err)
 		}
 	})

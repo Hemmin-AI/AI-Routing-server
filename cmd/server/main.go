@@ -115,6 +115,23 @@ func main() {
 		WithLegal(legalRepo).
 		WithPhase3(phase3AuthRepo, cipher)
 	billingSvc := billing.NewService(billingRepo, settingsRepo, logRepo)
+	if err := billingSvc.RecoverReservations(ctx, 0); err != nil {
+		log.Printf("WARNING: billing reservation recovery failed: %v", err)
+	}
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := billingSvc.RecoverReservations(ctx, time.Hour); err != nil {
+					log.Printf("WARNING: billing reservation recovery failed: %v", err)
+				}
+			}
+		}
+	}()
 	refresher := billing.NewExchangeRateRefresher(settingsRepo, "")
 	refresher.Start(ctx)
 

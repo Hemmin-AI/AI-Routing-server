@@ -81,6 +81,7 @@ func (r *ExchangeRateRefresher) RefreshNow(ctx context.Context) (string, error) 
 	if currency == "" || currency == "USD" {
 		_ = r.settings.SetMany(ctx, map[string]any{
 			"auto_exchange_rate":            "1.0",
+			"auto_exchange_rate_currency":   "USD",
 			"auto_exchange_rate_updated_at": time.Now().UTC().Format(time.RFC3339),
 			"auto_exchange_rate_error":      "",
 		})
@@ -127,6 +128,7 @@ func (r *ExchangeRateRefresher) RefreshNow(ctx context.Context) (string, error) 
 	}
 	if err := r.settings.SetMany(ctx, map[string]any{
 		"auto_exchange_rate":            rateStr,
+		"auto_exchange_rate_currency":   currency,
 		"auto_exchange_rate_updated_at": time.Now().UTC().Format(time.RFC3339),
 		"auto_exchange_rate_error":      "",
 	}); err != nil {

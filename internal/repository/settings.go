@@ -98,6 +98,8 @@ func (r *SettingsRepo) GetTyped(ctx context.Context) (domain.SystemSettings, err
 			_ = json.Unmarshal(raw, &settings.FixedExchangeRate)
 		case "auto_exchange_rate":
 			_ = json.Unmarshal(raw, &settings.AutoExchangeRate)
+		case "auto_exchange_rate_currency":
+			_ = json.Unmarshal(raw, &settings.AutoExchangeRateCurrency)
 		case "auto_exchange_rate_updated_at":
 			_ = json.Unmarshal(raw, &settings.AutoExchangeRateUpdatedAt)
 		case "auto_exchange_rate_error":

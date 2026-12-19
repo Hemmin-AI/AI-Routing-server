@@ -37,13 +37,24 @@ export function LegalConsentModal() {
     setError('');
     setSubmitting(true);
     try {
+      const acceptedDocs = docs
+        .filter((d) => accepted[d.id])
+        .map((d) => ({ id: d.id, version: d.version }));
       await api.submitLegalConsent({
-        accepted_document_ids: docs.filter((d) => accepted[d.id]).map((d) => d.id),
+        accepted_document_ids: acceptedDocs.map((d) => d.id),
+        accepted_documents: acceptedDocs,
+        logging_policy_signature: legalConsent?.logging_policy_signature || '',
         locale: i18n.language,
       });
       await refreshProfile();
     } catch (err) {
-      setError(err instanceof APIError ? err.message : 'Consent failed');
+      if (err instanceof APIError && err.code === 'consent_outdated') {
+        setAccepted({});
+        await refreshProfile();
+        setError(t('legal.consentOutdated'));
+      } else {
+        setError(err instanceof APIError ? err.message : 'Consent failed');
+      }
     } finally {
       setSubmitting(false);
     }

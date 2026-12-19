@@ -81,14 +81,25 @@ func (h *AuthHandlers) ValidateInvite(w http.ResponseWriter, r *http.Request) {
 		mapDomainError(w, err)
 		return
 	}
+	signature := ""
+	if h.settings != nil {
+		if cfg, cerr := h.settings.GetTyped(r.Context()); cerr == nil {
+			if group, gerr := h.phase3.GetPolicyGroupLogging(r.Context(), inv.PolicyGroupID); gerr == nil {
+				signature = logging.ConsentPolicySignature(cfg, group)
+			} else {
+				signature = logging.ConsentPolicySignature(cfg, domain.PolicyGroup{})
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"valid":                  true,
-		"code":                   inv.Code,
-		"policy_group_name":      inv.PolicyGroupName,
-		"invited_email":          inv.InvitedEmail,
-		"initial_topup_tokens":   inv.InitialTopupTokens,
-		"initial_topup_nano_usd": inv.InitialTopupNanoUSD,
-		"expires_at":             inv.ExpiresAt,
+		"valid":                    true,
+		"code":                     inv.Code,
+		"policy_group_name":        inv.PolicyGroupName,
+		"invited_email":            inv.InvitedEmail,
+		"initial_topup_tokens":     inv.InitialTopupTokens,
+		"initial_topup_nano_usd":   inv.InitialTopupNanoUSD,
+		"expires_at":               inv.ExpiresAt,
+		"logging_policy_signature": signature,
 	})
 }
 
@@ -113,22 +124,46 @@ func (h *AuthHandlers) Signup(w http.ResponseWriter, r *http.Request) {
 		DisplayName         string      `json:"display_name"`
 		Password            string      `json:"password"`
 		AcceptedDocumentIDs []uuid.UUID `json:"accepted_document_ids"`
-		Locale              string      `json:"locale"`
-		InviteCode          string      `json:"invite_code"`
-		VerificationCode    string      `json:"verification_code"`
+		AcceptedDocuments   []struct {
+			ID      uuid.UUID `json:"id"`
+			Version int       `json:"version"`
+		} `json:"accepted_documents"`
+		AcceptedDocumentVersions map[string]int `json:"accepted_document_versions"`
+		LoggingPolicySignature   string         `json:"logging_policy_signature"`
+		PolicySignature          string         `json:"policy_signature"`
+		Locale                   string         `json:"locale"`
+		InviteCode               string         `json:"invite_code"`
+		VerificationCode         string         `json:"verification_code"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request payload")
 		return
 	}
+	acceptedDocs := make([]auth.AcceptedDocument, 0, len(req.AcceptedDocuments)+len(req.AcceptedDocumentVersions))
+	for _, d := range req.AcceptedDocuments {
+		acceptedDocs = append(acceptedDocs, auth.AcceptedDocument{ID: d.ID, Version: d.Version})
+	}
+	if len(req.AcceptedDocumentVersions) > 0 {
+		for rawID, ver := range req.AcceptedDocumentVersions {
+			if id, ok := parseUUID(rawID); ok {
+				acceptedDocs = append(acceptedDocs, auth.AcceptedDocument{ID: id, Version: ver})
+			}
+		}
+	}
+	signature := strings.TrimSpace(req.LoggingPolicySignature)
+	if signature == "" {
+		signature = strings.TrimSpace(req.PolicySignature)
+	}
 	bundle, err := h.authSvc.SignupPhase3(r.Context(), auth.SignupInput{
-		Email:               req.Email,
-		DisplayName:         req.DisplayName,
-		Password:            req.Password,
-		AcceptedDocumentIDs: req.AcceptedDocumentIDs,
-		Locale:              req.Locale,
-		InviteCode:          req.InviteCode,
-		VerificationCode:    req.VerificationCode,
+		Email:                  req.Email,
+		DisplayName:            req.DisplayName,
+		Password:               req.Password,
+		AcceptedDocumentIDs:    req.AcceptedDocumentIDs,
+		AcceptedDocuments:      acceptedDocs,
+		LoggingPolicySignature: signature,
+		Locale:                 req.Locale,
+		InviteCode:             req.InviteCode,
+		VerificationCode:       req.VerificationCode,
 	})
 	if err != nil {
 		mapDomainError(w, err)

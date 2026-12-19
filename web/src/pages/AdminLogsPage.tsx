@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronUp, Download, Eye, ScrollText, SlidersHorizontal, Trash2 } from 'lucide-react';
 import {
@@ -38,6 +38,7 @@ const PROTOCOL_OPTIONS = [
 ];
 
 const STATUS_OPTIONS = ['success', 'error', 'quota_exceeded', 'rate_limited', 'aborted'];
+const PAGE_SIZE = 50;
 
 export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'requests' | 'audit' } = {}) {
   const { t } = useTranslation();
@@ -76,6 +77,8 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
 
   const [logs, setLogs] = useState<AdminLogEntry[]>([]);
   const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const loadSeqRef = useRef(0);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -104,6 +107,26 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [
+    tab,
+    selectedGroupID,
+    selectedUserID,
+    selectedKeyID,
+    selectedProviderID,
+    protocolFilter,
+    statusFilter,
+    byokFilter,
+    modelFilter,
+    keyQuery,
+    minCostUSD,
+    maxCostUSD,
+    fromDate,
+    toDate,
+    includeSoftDeleted,
+  ]);
 
   useEffect(() => {
     api
@@ -186,10 +209,12 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
   }, [exportUnsupportedKey]);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setError('');
     try {
       if (tab === 'requests') {
-        const params = new URLSearchParams({ limit: '50', offset: '0' });
+        const offset = String(Math.max(0, (page - 1) * PAGE_SIZE));
+        const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset });
         if (selectedGroupID) params.set('policy_group_id', selectedGroupID);
         if (selectedUserID) params.set('user_id', selectedUserID);
         if (selectedKeyID) params.set('api_key_id', selectedKeyID);
@@ -207,19 +232,23 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
         if (toISO) params.set('to', toISO);
         if (!includeSoftDeleted) params.set('include_soft_deleted', 'false');
         const res = await api.adminLogs(params);
+        if (loadSeqRef.current !== seq) return;
         setLogs(res.logs || []);
         setTotal(res.total);
         setScopeAll(res.scope_all);
         setSelectedLogIDs([]);
       } else if (canAudit) {
         const res = await api.adminAuditLogs();
+        if (loadSeqRef.current !== seq) return;
         setAuditLogs(res.audit_logs || []);
       }
     } catch (err) {
+      if (loadSeqRef.current !== seq) return;
       setError(err instanceof APIError ? err.message : 'Failed to load logs');
     }
   }, [
     tab,
+    page,
     canAudit,
     selectedGroupID,
     selectedUserID,
@@ -688,6 +717,33 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
                     })}
                   </TableBody>
                 </Table>
+                {total > PAGE_SIZE && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground">
+                      {t('logs.pageInfo', { page, totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)) })}
+                    </span>
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={page <= 1}
+                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      >
+                        {t('common.previous')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={page >= Math.max(1, Math.ceil(total / PAGE_SIZE))}
+                        onClick={() => setPage((p) => p + 1)}
+                      >
+                        {t('common.next')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </CardContent>
             )}
           </CardContent>

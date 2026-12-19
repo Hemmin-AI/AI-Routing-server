@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
@@ -443,7 +444,7 @@ func encodeAnthropicResponse(res CanonicalResponse, requestedModel string) ([]by
 		"stop_sequence": nil,
 		"usage": map[string]any{
 			"input_tokens":                res.Usage.InputTokens,
-			"output_tokens":               res.Usage.OutputTokens,
+			"output_tokens":               res.Usage.OutputTokens + res.Usage.ReasoningTokens,
 			"cache_read_input_tokens":     res.Usage.CacheReadTokens,
 			"cache_creation_input_tokens": res.Usage.CacheWriteTokens,
 		},
@@ -591,6 +592,12 @@ func streamParseAnthropic(body io.Reader, onEvent func(CanonicalStreamEvent) err
 	return onEvent(CanonicalStreamEvent{Type: StreamEventMessageStop, StopReason: finalStop})
 }
 
+type anthropicToolBuffer struct {
+	id   string
+	name string
+	args strings.Builder
+}
+
 type anthropicSSEEmitter struct {
 	w           http.ResponseWriter
 	flusher     http.Flusher
@@ -598,10 +605,10 @@ type anthropicSSEEmitter struct {
 	model       string
 	sentHeader  bool
 	sentStart   bool
-	activeKind  string // "" | "thinking" | "text" | "tool"
+	activeKind  string // "" | "thinking" | "text"
 	activeBlock int
 	nextBlock   int
-	activeTool  int
+	tools       map[int]*anthropicToolBuffer
 	collector   *StreamCollector
 	finished    bool
 }
@@ -610,12 +617,12 @@ func newAnthropicSSEEmitter(w http.ResponseWriter, requestedModel string) *anthr
 	f, _ := w.(http.Flusher)
 	id := "msg_" + uuid.NewString()[:12]
 	return &anthropicSSEEmitter{
-		w:          w,
-		flusher:    f,
-		msgID:      id,
-		model:      requestedModel,
-		activeTool: -1,
-		collector:  NewStreamCollector(id, requestedModel),
+		w:         w,
+		flusher:   f,
+		msgID:     id,
+		model:     requestedModel,
+		tools:     map[int]*anthropicToolBuffer{},
+		collector: NewStreamCollector(id, requestedModel),
 	}
 }
 
@@ -668,11 +675,78 @@ func (e *anthropicSSEEmitter) closeActiveBlock() error {
 	}
 	idx := e.activeBlock
 	e.activeKind = ""
-	e.activeTool = -1
 	return e.writeSSE("content_block_stop", map[string]any{
 		"type":  "content_block_stop",
 		"index": idx,
 	})
+}
+
+func (e *anthropicSSEEmitter) toolBuffer(toolIdx int, callID, name string) *anthropicToolBuffer {
+	buf, ok := e.tools[toolIdx]
+	if !ok {
+		buf = &anthropicToolBuffer{}
+		e.tools[toolIdx] = buf
+	}
+	if buf.id == "" {
+		buf.id = sanitizeToolCallID(callID, toolIdx)
+	}
+	if buf.name == "" {
+		buf.name = name
+	}
+	return buf
+}
+
+// flushTools emits one complete Anthropic tool_use content block per tool call.
+// Tool arguments are buffered per call index so interleaved upstream deltas do
+// not split a call into multiple blocks.
+func (e *anthropicSSEEmitter) flushTools() error {
+	if len(e.tools) == 0 {
+		return nil
+	}
+	if err := e.ensureStart(0); err != nil {
+		return err
+	}
+	indexes := make([]int, 0, len(e.tools))
+	for idx := range e.tools {
+		indexes = append(indexes, idx)
+	}
+	sort.Ints(indexes)
+	for _, toolIdx := range indexes {
+		buf := e.tools[toolIdx]
+		if buf == nil {
+			continue
+		}
+		blockIdx := e.nextBlock
+		e.nextBlock++
+		if err := e.writeSSE("content_block_start", map[string]any{
+			"type":  "content_block_start",
+			"index": blockIdx,
+			"content_block": map[string]any{
+				"type":  "tool_use",
+				"id":    buf.id,
+				"name":  buf.name,
+				"input": map[string]any{},
+			},
+		}); err != nil {
+			return err
+		}
+		args := ensureJSONObjectString(buf.args.String())
+		if err := e.writeSSE("content_block_delta", map[string]any{
+			"type":  "content_block_delta",
+			"index": blockIdx,
+			"delta": map[string]any{"type": "input_json_delta", "partial_json": args},
+		}); err != nil {
+			return err
+		}
+		if err := e.writeSSE("content_block_stop", map[string]any{
+			"type":  "content_block_stop",
+			"index": blockIdx,
+		}); err != nil {
+			return err
+		}
+	}
+	e.tools = map[int]*anthropicToolBuffer{}
+	return nil
 }
 
 func (e *anthropicSSEEmitter) Emit(ev CanonicalStreamEvent) error {
@@ -732,52 +806,20 @@ func (e *anthropicSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 		if err := e.ensureStart(0); err != nil {
 			return err
 		}
-		if err := e.closeActiveBlock(); err != nil {
-			return err
-		}
-		e.activeBlock = e.nextBlock
-		e.nextBlock++
-		e.activeKind = "tool"
-		e.activeTool = ev.ToolIndex
-		if err := e.writeSSE("content_block_start", map[string]any{
-			"type":  "content_block_start",
-			"index": e.activeBlock,
-			"content_block": map[string]any{
-				"type":  "tool_use",
-				"id":    sanitizeToolCallID(ev.ToolCallID, ev.ToolIndex),
-				"name":  ev.ToolName,
-				"input": map[string]any{},
-			},
-		}); err != nil {
-			return err
-		}
+		buf := e.toolBuffer(ev.ToolIndex, ev.ToolCallID, ev.ToolName)
 		if ev.ArgsDelta != "" {
-			return e.writeSSE("content_block_delta", map[string]any{
-				"type":  "content_block_delta",
-				"index": e.activeBlock,
-				"delta": map[string]any{"type": "input_json_delta", "partial_json": ev.ArgsDelta},
-			})
+			buf.args.WriteString(ev.ArgsDelta)
 		}
+		return nil
 	case StreamEventToolCallArgsDelta:
-		if e.activeKind != "tool" || e.activeTool != ev.ToolIndex {
-			if err := e.Emit(CanonicalStreamEvent{
-				Type:       StreamEventToolCallStart,
-				ToolIndex:  ev.ToolIndex,
-				ToolCallID: ev.ToolCallID,
-				ToolName:   ev.ToolName,
-			}); err != nil {
-				return err
-			}
+		if err := e.ensureStart(0); err != nil {
+			return err
 		}
-		return e.writeSSE("content_block_delta", map[string]any{
-			"type":  "content_block_delta",
-			"index": e.activeBlock,
-			"delta": map[string]any{"type": "input_json_delta", "partial_json": ev.ArgsDelta},
-		})
+		buf := e.toolBuffer(ev.ToolIndex, ev.ToolCallID, ev.ToolName)
+		buf.args.WriteString(ev.ArgsDelta)
+		return nil
 	case StreamEventToolCallEnd:
-		if e.activeKind == "tool" && e.activeTool == ev.ToolIndex {
-			return e.closeActiveBlock()
-		}
+		return nil
 	case StreamEventMessageStop:
 		if e.finished {
 			return nil
@@ -789,6 +831,9 @@ func (e *anthropicSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 		if err := e.closeActiveBlock(); err != nil {
 			return err
 		}
+		if err := e.flushTools(); err != nil {
+			return err
+		}
 		res := e.collector.Result()
 		sr := toAnthropicStopReason(res.StopReason)
 		if err := e.writeSSE("message_delta", map[string]any{
@@ -798,7 +843,7 @@ func (e *anthropicSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 				"stop_sequence": nil,
 			},
 			"usage": map[string]any{
-				"output_tokens": res.Usage.OutputTokens,
+				"output_tokens": res.Usage.OutputTokens + res.Usage.ReasoningTokens,
 			},
 		}); err != nil {
 			return err
@@ -806,6 +851,20 @@ func (e *anthropicSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 		return e.writeSSE("message_stop", map[string]any{"type": "message_stop"})
 	}
 	return nil
+}
+
+func (e *anthropicSSEEmitter) EmitStreamError(message string) error {
+	if e.finished {
+		return nil
+	}
+	e.finished = true
+	return e.writeSSE("error", map[string]any{
+		"type": "error",
+		"error": map[string]any{
+			"type":    "api_error",
+			"message": message,
+		},
+	})
 }
 
 func (e *anthropicSSEEmitter) Finish() (CanonicalResponse, error) {

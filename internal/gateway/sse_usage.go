@@ -27,6 +27,8 @@ type SSEUsageAccumulator struct {
 	protocol     string
 	currentEvent string
 	lineBuf      bytes.Buffer
+	rawBuf       bytes.Buffer
+	streamMode   string // "", "sse", "raw"
 	result       UsageResult
 }
 
@@ -35,6 +37,14 @@ func NewSSEUsageAccumulator(protocol string) *SSEUsageAccumulator {
 }
 
 func (a *SSEUsageAccumulator) Write(chunk []byte) {
+	if a.protocol == domain.ProtocolGeminiNative && a.streamMode != "sse" {
+		a.writeGeminiChunk(chunk)
+		return
+	}
+	a.writeLines(chunk)
+}
+
+func (a *SSEUsageAccumulator) writeLines(chunk []byte) {
 	a.lineBuf.Write(chunk)
 	for {
 		b := a.lineBuf.Bytes()
@@ -48,7 +58,123 @@ func (a *SSEUsageAccumulator) Write(chunk []byte) {
 	}
 }
 
+func (a *SSEUsageAccumulator) writeGeminiChunk(chunk []byte) {
+	a.rawBuf.Write(chunk)
+	trimmed := bytes.TrimSpace(a.rawBuf.Bytes())
+	if len(trimmed) == 0 {
+		return
+	}
+
+	if a.streamMode == "" {
+		first := trimmed[0]
+		if first == '{' || first == '[' {
+			a.streamMode = "raw"
+		} else {
+			// SSE responses begin with data:/event:/comment lines. Wait for enough
+			// bytes to distinguish a partial prefix from JSON data.
+			prefix := string(trimmed)
+			if len(prefix) < 5 && (strings.HasPrefix("data:", prefix) ||
+				strings.HasPrefix("event:", prefix) || strings.HasPrefix(":", prefix)) {
+				return
+			}
+			a.streamMode = "sse"
+			pending := append([]byte(nil), a.rawBuf.Bytes()...)
+			a.rawBuf.Reset()
+			a.writeLines(pending)
+			return
+		}
+	}
+
+	if a.streamMode == "raw" {
+		a.processGeminiRaw()
+	}
+}
+
+// processGeminiRaw extracts complete JSON objects from a Gemini stream that is
+// delivered as a JSON array or concatenated objects, independent of chunk
+// boundaries, commas, brackets, or newlines.
+func (a *SSEUsageAccumulator) processGeminiRaw() {
+	data := a.rawBuf.Bytes()
+	i := 0
+	for i < len(data) {
+		// Skip whitespace and JSON array punctuation between objects.
+		for i < len(data) {
+			c := data[i]
+			if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ',' || c == '[' || c == ']' {
+				i++
+				continue
+			}
+			break
+		}
+		if i >= len(data) {
+			a.rawBuf.Reset()
+			return
+		}
+		if data[i] != '{' {
+			// Drop non-object noise until the next object starts.
+			next := bytes.IndexByte(data[i:], '{')
+			if next < 0 {
+				a.rawBuf.Reset()
+				return
+			}
+			i += next
+		}
+		start := i
+		end := -1
+		depth := 0
+		inString := false
+		escaped := false
+		for j := start; j < len(data); j++ {
+			c := data[j]
+			if inString {
+				if escaped {
+					escaped = false
+				} else if c == '\\' {
+					escaped = true
+				} else if c == '"' {
+					inString = false
+				}
+				continue
+			}
+			switch c {
+			case '"':
+				inString = true
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					end = j
+				}
+			}
+			if end >= 0 {
+				break
+			}
+		}
+		if end < 0 {
+			// Keep the incomplete object for the next chunk.
+			if start > 0 {
+				a.rawBuf.Next(start)
+			}
+			return
+		}
+		objBytes := append([]byte(nil), data[start:end+1]...)
+		var obj map[string]any
+		if err := json.Unmarshal(objBytes, &obj); err == nil {
+			if parsed := parseUsageFromObject(a.protocol, "", obj); parsed.Known {
+				a.result = parsed
+			}
+		}
+		i = end + 1
+	}
+	a.rawBuf.Reset()
+}
+
 func (a *SSEUsageAccumulator) Finish() UsageResult {
+	if a.protocol == domain.ProtocolGeminiNative && a.streamMode == "raw" {
+		a.processGeminiRaw()
+		return a.result
+	}
 	if a.lineBuf.Len() > 0 {
 		a.processLine(strings.TrimRight(a.lineBuf.String(), "\r"))
 		a.lineBuf.Reset()
@@ -131,11 +257,16 @@ func parseUsageFromObject(protocol, eventName string, obj map[string]any) UsageR
 		if det, ok := u["completion_tokens_details"].(map[string]any); ok {
 			reasoning = int64Field(det, "reasoning_tokens")
 		}
+		// OpenAI prompt_tokens includes cached input tokens and completion_tokens
+		// includes reasoning tokens. Split them into disjoint fields so totals and
+		// cost calculations count every token exactly once.
+		cached = min(cached, inTok)
+		reasoning = min(reasoning, outTok)
 		return UsageResult{
 			Known: true,
 			Tokens: domain.UsageTokens{
-				InputTokens:     inTok,
-				OutputTokens:    outTok,
+				InputTokens:     max(int64(0), inTok-cached),
+				OutputTokens:    max(int64(0), outTok-reasoning),
 				CacheReadTokens: cached,
 				ReasoningTokens: reasoning,
 				TotalTokens:     totTok,
@@ -162,11 +293,13 @@ func parseUsageFromObject(protocol, eventName string, obj map[string]any) UsageR
 		if det, ok := u["output_tokens_details"].(map[string]any); ok {
 			reasoning = int64Field(det, "reasoning_tokens")
 		}
+		cached = min(cached, inTok)
+		reasoning = min(reasoning, outTok)
 		return UsageResult{
 			Known: true,
 			Tokens: domain.UsageTokens{
-				InputTokens:     inTok,
-				OutputTokens:    outTok,
+				InputTokens:     max(int64(0), inTok-cached),
+				OutputTokens:    max(int64(0), outTok-reasoning),
 				CacheReadTokens: cached,
 				ReasoningTokens: reasoning,
 				TotalTokens:     totTok,

@@ -1,8 +1,11 @@
 package gateway
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,8 +20,148 @@ import (
 const maxCapturedBodyBytes = 8 << 20 // 8 MiB capture cap for stored stream bodies
 
 type storedResponseHistory struct {
-	SystemPrompts []string           `json:"system_prompts,omitempty"`
-	Messages      []CanonicalMessage `json:"messages"`
+	SystemPrompts         []string           `json:"system_prompts,omitempty"`
+	Messages              []CanonicalMessage `json:"messages"`
+	ResponsesInput        []any              `json:"responses_input,omitempty"`
+	ResponsesOutput       []any              `json:"responses_output,omitempty"`
+	ResponsesInstructions string             `json:"responses_instructions,omitempty"`
+}
+
+func (h *storedResponseHistory) hasRawResponsesTranscript() bool {
+	return len(h.ResponsesInput) > 0 || len(h.ResponsesOutput) > 0
+}
+
+// responsesTranscriptItems returns the raw Responses transcript items in order.
+// Legacy states created before raw transcript storage fall back to canonical messages.
+func (h *storedResponseHistory) responsesTranscriptItems() []any {
+	if h.hasRawResponsesTranscript() {
+		out := make([]any, 0, len(h.ResponsesInput)+len(h.ResponsesOutput))
+		out = append(out, h.ResponsesInput...)
+		out = append(out, h.ResponsesOutput...)
+		return out
+	}
+	canon := encodeCanonicalMessagesToResponsesInput(h.Messages)
+	out := make([]any, 0, len(canon))
+	for _, item := range canon {
+		out = append(out, item)
+	}
+	return out
+}
+
+func extractResponsesRawInputItems(raw any) []any {
+	switch v := raw.(type) {
+	case []any:
+		out := make([]any, len(v))
+		copy(out, v)
+		return out
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return nil
+		}
+		return []any{map[string]any{"type": "message", "role": "user", "content": v}}
+	default:
+		return nil
+	}
+}
+
+func responsesOutputItemsFromCanonical(res CanonicalResponse) []any {
+	out := []any{}
+	var text strings.Builder
+	flushText := func() {
+		if text.Len() == 0 {
+			return
+		}
+		out = append(out, map[string]any{
+			"type": "message",
+			"role": "assistant",
+			"content": []any{map[string]any{
+				"type": "output_text",
+				"text": text.String(),
+			}},
+		})
+		text.Reset()
+	}
+	for idx, part := range res.Parts {
+		switch part.Type {
+		case "thinking":
+			flushText()
+			if part.Thinking != "" {
+				out = append(out, map[string]any{
+					"type": "reasoning",
+					"summary": []any{map[string]any{
+						"type": "summary_text",
+						"text": part.Thinking,
+					}},
+				})
+			}
+		case "text":
+			text.WriteString(part.Text)
+		case "tool_call":
+			flushText()
+			callID := part.ToolCallID
+			if callID == "" {
+				callID = sanitizeToolCallID("", idx)
+			}
+			out = append(out, map[string]any{
+				"type":      "function_call",
+				"call_id":   callID,
+				"name":      part.ToolName,
+				"arguments": ensureJSONObjectString(part.ArgumentsJSON),
+			})
+		}
+	}
+	flushText()
+	return out
+}
+
+func extractResponsesOutputItemsFromJSON(raw []byte) []any {
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil
+	}
+	if output, ok := payload["output"].([]any); ok && len(output) > 0 {
+		out := make([]any, len(output))
+		copy(out, output)
+		return out
+	}
+	return nil
+}
+
+func extractResponsesStreamOutputItems(sse []byte) []any {
+	completedOutput := []any{}
+	doneItems := []any{}
+	scanner := bufio.NewScanner(bytes.NewReader(sse))
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			continue
+		}
+		switch strField(ev, "type") {
+		case "response.output_item.done":
+			if item, ok := ev["item"].(map[string]any); ok {
+				doneItems = append(doneItems, item)
+			}
+		case "response.completed", "response.incomplete":
+			if respObj, ok := ev["response"].(map[string]any); ok {
+				if output, ok := respObj["output"].([]any); ok && len(output) > 0 {
+					completedOutput = append([]any{}, output...)
+				}
+			}
+		}
+	}
+	if len(completedOutput) > 0 {
+		return completedOutput
+	}
+	return doneItems
 }
 
 func (h *Handler) loadResponseState(ctx context.Context, responseID string, userID uuid.UUID) (*storedResponseHistory, error) {
@@ -41,6 +184,20 @@ func (h *Handler) loadResponseState(ctx context.Context, responseID string, user
 }
 
 func (h *Handler) saveResponseState(ctx context.Context, responseID string, userID uuid.UUID, cfg domain.SystemSettings, req *CanonicalRequest, resp CanonicalResponse) {
+	h.saveResponseStateRaw(ctx, responseID, userID, cfg, req, resp, nil, nil, "")
+}
+
+func (h *Handler) saveResponseStateRaw(
+	ctx context.Context,
+	responseID string,
+	userID uuid.UUID,
+	cfg domain.SystemSettings,
+	req *CanonicalRequest,
+	resp CanonicalResponse,
+	responsesInput []any,
+	responsesOutput []any,
+	responsesInstructions string,
+) {
 	if h.states == nil || h.cipher == nil || responseID == "" || req == nil || !req.StoreState {
 		return
 	}
@@ -53,8 +210,11 @@ func (h *Handler) saveResponseState(ctx context.Context, responseID string, user
 		})
 	}
 	hist := storedResponseHistory{
-		SystemPrompts: req.SystemPrompts,
-		Messages:      msgs,
+		SystemPrompts:         req.SystemPrompts,
+		Messages:              msgs,
+		ResponsesInput:        responsesInput,
+		ResponsesOutput:       responsesOutput,
+		ResponsesInstructions: responsesInstructions,
 	}
 	raw, err := json.Marshal(hist)
 	if err != nil {
@@ -340,16 +500,45 @@ func (h *Handler) deliverCrossProtocolGeneration(
 		streamErr := streamParseUpstream(egressProtocol, resp.Body, func(ev CanonicalStreamEvent) error {
 			return emitter.Emit(ev)
 		})
-		finalCanon, _ := emitter.Finish()
-		if ingressProtocol == domain.ProtocolOpenAIResponses {
-			finalCanon.ID = respID
-		}
-
 		status := "success"
-		if streamErr != nil || r.Context().Err() != nil {
-			status = "aborted"
-		} else if !playground && ingressProtocol == domain.ProtocolOpenAIResponses {
-			h.saveResponseState(context.Background(), finalCanon.ID, user.ID, cfg, canonReq, finalCanon)
+		errCode := ""
+		var finalCanon CanonicalResponse
+		if streamErr != nil {
+			if r.Context().Err() != nil {
+				status = "aborted"
+				errCode = "client_aborted"
+			} else {
+				status = "error"
+				errCode = "upstream_stream_error"
+				var upstreamErr *UpstreamStreamError
+				var decodeErr *StreamDecodeError
+				if errors.As(streamErr, &decodeErr) {
+					errCode = "stream_parse_error"
+				} else if errors.As(streamErr, &upstreamErr) {
+					errCode = "upstream_stream_error"
+				}
+			}
+			// Never synthesize normal completion events after a stream failure.
+			if errEmitter, ok := emitter.(StreamErrorEmitter); ok {
+				_ = errEmitter.EmitStreamError(streamErr.Error())
+			}
+		} else {
+			var finishErr error
+			finalCanon, finishErr = emitter.Finish()
+			if finishErr != nil {
+				status = "error"
+				errCode = "stream_finish_error"
+				if errEmitter, ok := emitter.(StreamErrorEmitter); ok {
+					_ = errEmitter.EmitStreamError(finishErr.Error())
+				}
+			}
+			if ingressProtocol == domain.ProtocolOpenAIResponses {
+				finalCanon.ID = respID
+			}
+			if status == "success" && !playground && ingressProtocol == domain.ProtocolOpenAIResponses {
+				outItems := responsesOutputItemsFromCanonical(finalCanon)
+				h.saveResponseStateRaw(context.Background(), finalCanon.ID, user.ID, cfg, canonReq, finalCanon, attempt.responsesInputItems, outItems, attempt.responsesInstructions)
+			}
 		}
 
 		canonRespBytes, _ := encodeGenerationResponse(ingressProtocol, finalCanon, requestedModel)
@@ -358,7 +547,7 @@ func (h *Handler) deliverCrossProtocolGeneration(
 			"response": finalCanon,
 		})
 		usageRes := UsageResult{Tokens: finalCanon.Usage, Known: finalCanon.UsageKnown}
-		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, true, status, http.StatusOK, "", usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(canonRespBytes), string(canonTraceBytes), fallbackAttempts)
+		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, true, status, http.StatusOK, errCode, usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(canonRespBytes), string(canonTraceBytes), fallbackAttempts)
 		return
 	}
 
@@ -386,7 +575,8 @@ func (h *Handler) deliverCrossProtocolGeneration(
 	if ingressProtocol == domain.ProtocolOpenAIResponses {
 		canonResp.ID = "resp_air_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 		if !playground {
-			h.saveResponseState(context.Background(), canonResp.ID, user.ID, cfg, canonReq, canonResp)
+			outItems := responsesOutputItemsFromCanonical(canonResp)
+			h.saveResponseStateRaw(context.Background(), canonResp.ID, user.ID, cfg, canonReq, canonResp, attempt.responsesInputItems, outItems, attempt.responsesInstructions)
 		}
 	}
 

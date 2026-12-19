@@ -2,20 +2,18 @@ package db
 
 import (
 	"context"
-	"os"
+	"errors"
 	"testing"
 )
 
 func TestMigrateIdempotentAndSeededGroups(t *testing.T) {
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://airouter:airouter@127.0.0.1:5432/airouter_test?sslmode=disable"
-	}
-
 	ctx := context.Background()
-	pool, err := Connect(ctx, dbURL)
+	pool, err := OpenIsolatedTestDB(ctx)
+	if errors.Is(err, ErrTestDatabaseNotConfigured) {
+		t.Skip("TEST_DATABASE_URL is not set; skipping isolated database test")
+	}
 	if err != nil {
-		t.Fatalf("Connect error: %v", err)
+		t.Fatalf("OpenIsolatedTestDB error: %v", err)
 	}
 	defer pool.Close()
 

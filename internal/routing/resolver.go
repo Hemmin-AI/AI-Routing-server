@@ -406,19 +406,7 @@ func (r *Resolver) ResolveSharedCandidates(ctx context.Context, group domain.Pol
 		return nil, err
 	}
 
-	// 1. Explicit match (exact name or alias/glob) using full requestedModel takes highest precedence.
-	vm, ok := findVirtualModel(allVMs, requestedModel)
-	context1M := false
-	if !ok {
-		// 2. Strip "[1m]" / "[1M]" modifier and retry matching base model name.
-		base, has1M := ParseModelSuffix(requestedModel)
-		if has1M {
-			vm, ok = findVirtualModel(allVMs, base)
-			if ok {
-				context1M = true
-			}
-		}
-	}
+	vm, context1M, ok := findVirtualModelForRequest(allVMs, requestedModel)
 	if !ok {
 		return nil, domain.ErrModelNotFound
 	}
@@ -545,24 +533,34 @@ func (r *Resolver) resolveBYOKCandidates(ctx context.Context, userID uuid.UUID, 
 }
 
 func matchBYOKModels(allowed []string, requested, base string, has1M bool) (matched bool, context1M bool) {
+	// Explicit full-name mapping always wins over suffix stripping.
 	for _, m := range allowed {
 		m = strings.TrimSpace(m)
-		if m == "" {
-			continue
-		}
-		if m == requested || (containsWildcard(m) && MatchModelPattern(m, requested)) {
+		if m != "" && !containsWildcard(m) && m == requested {
 			return true, false
 		}
 	}
 	if has1M {
+		// Strip the [1m] suffix before evaluating base-name or wildcard mappings
+		// so patterns like claude-* keep the 1M extended-context header enabled.
 		for _, m := range allowed {
 			m = strings.TrimSpace(m)
-			if m == "" {
-				continue
-			}
-			if m == base || (containsWildcard(m) && MatchModelPattern(m, base)) {
+			if m != "" && !containsWildcard(m) && m == base {
 				return true, true
 			}
+		}
+		for _, m := range allowed {
+			m = strings.TrimSpace(m)
+			if m != "" && containsWildcard(m) && MatchModelPattern(m, base) {
+				return true, true
+			}
+		}
+		return false, false
+	}
+	for _, m := range allowed {
+		m = strings.TrimSpace(m)
+		if m != "" && containsWildcard(m) && MatchModelPattern(m, requested) {
+			return true, false
 		}
 	}
 	return false, false
@@ -631,6 +629,42 @@ func (r *Resolver) decryptCredentials(encrypted string) (DecryptedCredentials, e
 		return creds, err
 	}
 	return creds, nil
+}
+
+func findVirtualModelExplicit(vms []domain.VirtualModel, candidate string) (domain.VirtualModel, bool) {
+	for _, vm := range vms {
+		if !vm.Enabled {
+			continue
+		}
+		if vm.Name == candidate {
+			return vm, true
+		}
+		for _, alias := range vm.Aliases {
+			if !containsWildcard(alias) && alias == candidate {
+				return vm, true
+			}
+		}
+	}
+	return domain.VirtualModel{}, false
+}
+
+// findVirtualModelForRequest prefers an explicit full-name mapping, then strips
+// a trailing [1m] modifier and evaluates base-name/alias/wildcard mappings.
+func findVirtualModelForRequest(vms []domain.VirtualModel, requestedModel string) (domain.VirtualModel, bool, bool) {
+	if vm, ok := findVirtualModelExplicit(vms, requestedModel); ok {
+		return vm, false, true
+	}
+	base, has1M := ParseModelSuffix(requestedModel)
+	if has1M {
+		if vm, ok := findVirtualModel(vms, base); ok {
+			return vm, true, true
+		}
+		return domain.VirtualModel{}, false, false
+	}
+	if vm, ok := findVirtualModel(vms, requestedModel); ok {
+		return vm, false, true
+	}
+	return domain.VirtualModel{}, false, false
 }
 
 func findVirtualModel(vms []domain.VirtualModel, candidate string) (domain.VirtualModel, bool) {

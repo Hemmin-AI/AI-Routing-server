@@ -115,6 +115,9 @@ func (h *MeHandlers) computeLegalConsentStatus(ctx context.Context, cfg domain.S
 		LegalEnabled:     cfg.LegalEnabled,
 		PendingDocuments: []domain.LegalDocument{},
 	}
+	if user.PolicyGroup != nil {
+		st.LoggingPolicySignature = logging.ConsentPolicySignature(cfg, *user.PolicyGroup)
+	}
 	if !cfg.LegalEnabled || h.legal == nil {
 		return st
 	}
@@ -526,7 +529,14 @@ func (h *MeHandlers) SubmitLegalConsent(w http.ResponseWriter, r *http.Request) 
 	}
 	var req struct {
 		AcceptedDocumentIDs []uuid.UUID `json:"accepted_document_ids"`
-		Locale              string      `json:"locale"`
+		AcceptedDocuments   []struct {
+			ID      uuid.UUID `json:"id"`
+			Version int       `json:"version"`
+		} `json:"accepted_documents"`
+		AcceptedDocumentVersions map[string]int `json:"accepted_document_versions"`
+		LoggingPolicySignature   string         `json:"logging_policy_signature"`
+		PolicySignature          string         `json:"policy_signature"`
+		Locale                   string         `json:"locale"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
@@ -541,6 +551,17 @@ func (h *MeHandlers) SubmitLegalConsent(w http.ResponseWriter, r *http.Request) 
 	for _, id := range req.AcceptedDocumentIDs {
 		acceptedSet[id] = struct{}{}
 	}
+	acceptedVersions := map[uuid.UUID]int{}
+	for _, d := range req.AcceptedDocuments {
+		acceptedSet[d.ID] = struct{}{}
+		acceptedVersions[d.ID] = d.Version
+	}
+	for rawID, ver := range req.AcceptedDocumentVersions {
+		if id, ok := parseUUID(rawID); ok {
+			acceptedSet[id] = struct{}{}
+			acceptedVersions[id] = ver
+		}
+	}
 	var reqDocs []domain.LegalDocument
 	for _, d := range activeDocs {
 		if d.IsRequired {
@@ -549,9 +570,21 @@ func (h *MeHandlers) SubmitLegalConsent(w http.ResponseWriter, r *http.Request) 
 				writeJSONError(w, http.StatusBadRequest, "validation_error", "All required legal documents must be accepted")
 				return
 			}
+			if ver, ok := acceptedVersions[d.ID]; !ok || ver != d.Version {
+				mapDomainError(w, fmt.Errorf("%w: legal document version changed", domain.ErrConsentOutdated))
+				return
+			}
 		}
 	}
 	sig := logging.ConsentPolicySignature(cfg, *user.PolicyGroup)
+	submittedSig := strings.TrimSpace(req.LoggingPolicySignature)
+	if submittedSig == "" {
+		submittedSig = strings.TrimSpace(req.PolicySignature)
+	}
+	if len(reqDocs) > 0 && submittedSig != sig {
+		mapDomainError(w, fmt.Errorf("%w: logging policy changed", domain.ErrConsentOutdated))
+		return
+	}
 	if err := h.legal.RecordConsents(r.Context(), user.ID, reqDocs, req.Locale, sig); err != nil {
 		mapDomainError(w, err)
 		return
@@ -827,7 +860,8 @@ func (h *MeHandlers) SoftDeleteLog(w http.ResponseWriter, r *http.Request) {
 
 func buildDisplaySettings(cfg domain.SystemSettings) map[string]any {
 	rate := cfg.FixedExchangeRate
-	if cfg.ExchangeRateMode == "auto" && cfg.AutoExchangeRate != "" {
+	if cfg.ExchangeRateMode == "auto" && cfg.AutoExchangeRate != "" &&
+		strings.EqualFold(strings.TrimSpace(cfg.AutoExchangeRateCurrency), strings.TrimSpace(cfg.DisplayCurrency)) {
 		rate = cfg.AutoExchangeRate
 	}
 	if cfg.DisplayCurrency == "USD" || rate == "" {

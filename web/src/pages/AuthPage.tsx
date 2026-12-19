@@ -79,6 +79,10 @@ export function AuthPage() {
   const effectiveMode = !initialized || hasValidInvite ? 'signup' : mode;
   const canSignup = !initialized || selfSignupEnabled || hasValidInvite;
   const needsSignupLegal = effectiveMode === 'signup' && initialized && legalEnabled && requiredDocs.length > 0;
+  const legalPolicySignature =
+    (hasValidInvite ? invitePreview?.logging_policy_signature : undefined) ||
+    status?.logging_policy_signature ||
+    '';
   const allLegalAccepted = !needsSignupLegal || requiredDocs.every((d) => acceptedDocs[d.id]);
 
   const authErrorText = (err: unknown, context: 'login' | 'signup' | 'mfa') => {
@@ -135,13 +139,18 @@ export function AuthPage() {
       }
 
       if (effectiveMode === 'signup') {
+        const acceptedDocsPayload = needsSignupLegal
+          ? requiredDocs
+              .filter((d) => acceptedDocs[d.id])
+              .map((d) => ({ id: d.id, version: d.version }))
+          : [];
         await api.signup({
           email,
           display_name: displayName,
           password,
-          accepted_document_ids: needsSignupLegal
-            ? requiredDocs.filter((d) => acceptedDocs[d.id]).map((d) => d.id)
-            : undefined,
+          accepted_document_ids: needsSignupLegal ? acceptedDocsPayload.map((d) => d.id) : undefined,
+          accepted_documents: needsSignupLegal ? acceptedDocsPayload : undefined,
+          logging_policy_signature: needsSignupLegal ? legalPolicySignature : undefined,
           locale: i18n.language,
           invite_code:
             hasValidInvite && invitePreview?.valid
@@ -161,7 +170,13 @@ export function AuthPage() {
         await Promise.all([refreshStatus(), refreshProfile()]);
       }
     } catch (err) {
-      setError(authErrorText(err, flow));
+      if (err instanceof APIError && err.code === 'consent_outdated') {
+        setAcceptedDocs({});
+        await refreshStatus();
+        setError(t('legal.consentOutdated'));
+      } else {
+        setError(authErrorText(err, flow));
+      }
     } finally {
       setSubmitting(false);
     }

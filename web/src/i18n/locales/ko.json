@@ -435,7 +435,8 @@
     "exportUnsupportedTitle": "내보내기에 반영되지 않는 필터가 있습니다",
     "exportUnsupportedDesc": "현재 조회 화면의 다음 필터는 내보내기 API에서 지원하지 않아 적용되지 않습니다: {{filters}}. 이 조건이 빠진 넓은 범위의 대화가 포함될 수 있으므로 계속하려면 확인해 주세요.",
     "exportUnsupportedConfirm": "지원하지 않는 필터가 제외되고 조회 범위보다 넓게 내보내질 수 있음을 확인합니다.",
-    "exportUnsupportedRequired": "지원하지 않는 필터 제외를 확인해야 내보낼 수 있습니다."
+    "exportUnsupportedRequired": "지원하지 않는 필터 제외를 확인해야 내보낼 수 있습니다.",
+    "pageInfo": "{{page}} / {{totalPages}} 페이지"
   },
   "providers": {
     "title": "프로바이더 관리",
@@ -972,7 +973,8 @@
     "summaryMasking": "민감정보 마스킹",
     "summarySoftDelete": "참고: 사용자가 웹 화면에서 삭제한 대화 기록은 사용자 화면에서만 숨겨지는 소프트 삭제이며, 권한이 있는 관리자는 보관 기간 만료 전까지 열람할 수 있습니다.",
     "emptyTitle": "등록된 약관 문서가 없습니다",
-    "emptyDesc": "이용약관, 개인정보 처리방침 등 고지 문서를 추가하세요."
+    "emptyDesc": "이용약관, 개인정보 처리방침 등 고지 문서를 추가하세요.",
+    "consentOutdated": "약관 내용 또는 기록 정책이 변경되었습니다. 갱신된 내용을 다시 확인하고 동의해 주세요."
   },
   "adminOverview": {
     "subtitle": "운영 현황과 최근 관리자 작업을 한눈에 확인합니다.",

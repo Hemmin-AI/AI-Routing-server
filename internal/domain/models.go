@@ -191,6 +191,7 @@ type SystemSettings struct {
 	ExchangeRateMode          string         `json:"exchange_rate_mode"`
 	FixedExchangeRate         string         `json:"fixed_exchange_rate"`
 	AutoExchangeRate          string         `json:"auto_exchange_rate"`
+	AutoExchangeRateCurrency  string         `json:"auto_exchange_rate_currency"`
 	AutoExchangeRateUpdatedAt string         `json:"auto_exchange_rate_updated_at"`
 	AutoExchangeRateError     string         `json:"auto_exchange_rate_error"`
 	Timezone                  string         `json:"timezone"`
@@ -594,10 +595,11 @@ type UserLegalConsent struct {
 }
 
 type LegalConsentStatus struct {
-	LegalEnabled     bool            `json:"legal_enabled"`
-	RequiresConsent  bool            `json:"requires_consent"`
-	Reason           string          `json:"reason"`
-	PendingDocuments []LegalDocument `json:"pending_documents"`
+	LegalEnabled           bool            `json:"legal_enabled"`
+	RequiresConsent        bool            `json:"requires_consent"`
+	Reason                 string          `json:"reason"`
+	PendingDocuments       []LegalDocument `json:"pending_documents"`
+	LoggingPolicySignature string          `json:"logging_policy_signature,omitempty"`
 }
 
 type LoggingSummary struct {

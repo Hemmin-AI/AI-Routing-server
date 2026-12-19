@@ -112,11 +112,16 @@ func BuildAdminRouter(d RouterDeps) http.Handler {
 	mountAuthRoutes(r, d)
 	r.Get("/api/legal/active", d.Auth.ActiveLegal)
 
-	// Allow /me/profile & /me/2fa/* on dedicated admin port so admin UI bootstrap & 2FA enrollment work cleanly.
+	// Allow /me/profile, legal consent, preferences, and 2FA endpoints on the
+	// dedicated admin port so admin UI bootstrap, onboarding, legal re-consent,
+	// and 2FA enrollment work cleanly with the same auth policy as the main port.
 	r.Route("/me", func(mr chi.Router) {
 		mr.Use(d.MW.RequireSession)
 		mr.Use(d.MW.RequireCSRF)
+		mr.Use(d.MW.RequireTOTPCompliance)
 		mr.Get("/profile", d.Me.Profile)
+		mr.Put("/preferences", d.Me.UpdatePreferences)
+		mr.Post("/legal/consent", d.Me.SubmitLegalConsent)
 		mr.Post("/2fa/setup", d.Me.SetupTOTP)
 		mr.Post("/2fa/verify", d.Me.VerifyTOTP)
 		mr.Post("/2fa/disable", d.Me.DisableTOTP)

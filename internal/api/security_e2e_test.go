@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -63,20 +64,24 @@ func (c *apiSessionClient) do(t *testing.T, method, path string, body any, sendC
 
 func TestSecurityIDORCSRFCrossZoneAndAdminSeparation(t *testing.T) {
 	ctx := context.Background()
-	pool, err := db.Connect(ctx, "postgres://airouter:airouter@127.0.0.1:5432/airouter_test?sslmode=disable")
+	pool, err := db.OpenIsolatedTestDB(ctx)
+	if errors.Is(err, db.ErrTestDatabaseNotConfigured) {
+		t.Skip("TEST_DATABASE_URL is not set; skipping isolated database test")
+	}
 	if err != nil {
-		t.Fatalf("Connect error: %v", err)
+		t.Fatalf("OpenIsolatedTestDB error: %v", err)
 	}
 	defer pool.Close()
 
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatalf("Migrate error: %v", err)
 	}
-	_, err = pool.Exec(ctx, `
+	err = db.ResetTestDatabase(ctx, pool, `
 		TRUNCATE users, sessions, api_keys, user_balances, quota_usage_periods,
 		         balance_ledger, request_logs, audit_logs, virtual_models,
 		         upstream_models, provider_instances, policy_group_models,
-		         conversation_bodies, response_states, user_legal_consents
+		         conversation_bodies, response_states, user_legal_consents,
+		         billing_reservations
 		RESTART IDENTITY CASCADE;
 		DELETE FROM policy_groups WHERE is_system = false;
 		UPDATE policy_groups
@@ -291,13 +296,13 @@ func TestSecurityIDORCSRFCrossZoneAndAdminSeparation(t *testing.T) {
 
 	// Security Check 6: Privilege escalation prevention on /admin/policy-groups
 	code, body = adminCli.do(t, "POST", "/admin/policy-groups", map[string]any{
-		"slug":        "group-editor",
-		"name":        "Group Editor",
-		"quota_mode":  "unlimited",
-		"reset_cycle": "never",
-		"reset_day":   1,
+		"slug":                "group-editor",
+		"name":                "Group Editor",
+		"quota_mode":          "unlimited",
+		"reset_cycle":         "never",
+		"reset_day":           1,
 		"reset_interval_days": 30,
-		"permissions": []string{domain.PermAdminGroups},
+		"permissions":         []string{domain.PermAdminGroups},
 	}, true)
 	if code != http.StatusCreated {
 		t.Fatalf("create group-editor failed: %d %s", code, body)
@@ -312,13 +317,13 @@ func TestSecurityIDORCSRFCrossZoneAndAdminSeparation(t *testing.T) {
 		t.Fatalf("assign group-editor failed: %d", code)
 	}
 	code, _ = userB.do(t, "POST", "/admin/policy-groups", map[string]any{
-		"slug":        "escalated",
-		"name":        "Escalated",
-		"quota_mode":  "unlimited",
-		"reset_cycle": "never",
-		"reset_day":   1,
+		"slug":                "escalated",
+		"name":                "Escalated",
+		"quota_mode":          "unlimited",
+		"reset_cycle":         "never",
+		"reset_day":           1,
 		"reset_interval_days": 30,
-		"permissions": []string{domain.PermAdminGroups, domain.PermAdminBilling},
+		"permissions":         []string{domain.PermAdminGroups, domain.PermAdminBilling},
 	}, true)
 	if code != http.StatusForbidden {
 		t.Fatalf("expected 403 privilege escalation block, got %d", code)

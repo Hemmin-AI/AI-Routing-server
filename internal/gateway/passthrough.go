@@ -351,18 +351,20 @@ func (h *Handler) doWithKeyPool(
 }
 
 type preparedAttempt struct {
-	target           routing.ResolvedTarget
-	mode             string // "passthrough" | "cross_generation" | "cross_embeddings"
-	upstreamURL      string
-	outboundBody     []byte
-	isStreaming      bool
-	passthroughCanon *CanonicalRequest
-	crossCanonReq    *CanonicalRequest
-	crossEmbedCanon  *CanonicalEmbeddingRequest
-	httpErrStatus    int
-	httpErrType      string
-	httpErrCode      string
-	httpErrMsg       string
+	target                routing.ResolvedTarget
+	mode                  string // "passthrough" | "cross_generation" | "cross_embeddings"
+	upstreamURL           string
+	outboundBody          []byte
+	isStreaming           bool
+	passthroughCanon      *CanonicalRequest
+	crossCanonReq         *CanonicalRequest
+	crossEmbedCanon       *CanonicalEmbeddingRequest
+	responsesInputItems   []any
+	responsesInstructions string
+	httpErrStatus         int
+	httpErrType           string
+	httpErrCode           string
+	httpErrMsg            string
 }
 
 func (h *Handler) prepareAttempt(
@@ -406,6 +408,12 @@ func (h *Handler) prepareAttempt(
 			httpErrCode:   "invalid_json",
 			httpErrMsg:    "Invalid JSON request body",
 		}, false
+	}
+	var rawResponsesInput []any
+	var rawResponsesInstructions string
+	if ingressProtocol == domain.ProtocolOpenAIResponses {
+		rawResponsesInput = extractResponsesRawInputItems(jsonBody["input"])
+		rawResponsesInstructions = strField(jsonBody, "instructions")
 	}
 
 	// Cross-protocol embeddings
@@ -478,10 +486,22 @@ func (h *Handler) prepareAttempt(
 			}
 		}
 
+		responsesInputItems := rawResponsesInput
+		responsesInstructions := rawResponsesInstructions
 		if canonReq.PreviousResponseID != "" {
 			hist, herr := h.loadResponseState(r.Context(), canonReq.PreviousResponseID, user.ID)
 			if herr != nil {
 				return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "previous_response_not_found", httpErrMsg: "Unknown or expired previous_response_id"}, false
+			}
+			if ingressProtocol == domain.ProtocolOpenAIResponses {
+				historyItems := hist.responsesTranscriptItems()
+				combined := make([]any, 0, len(historyItems)+len(rawResponsesInput))
+				combined = append(combined, historyItems...)
+				combined = append(combined, rawResponsesInput...)
+				responsesInputItems = combined
+				if responsesInstructions == "" {
+					responsesInstructions = hist.ResponsesInstructions
+				}
 			}
 			if len(hist.SystemPrompts) > 0 && len(canonReq.SystemPrompts) == 0 {
 				canonReq.SystemPrompts = append([]string(nil), hist.SystemPrompts...)
@@ -505,31 +525,56 @@ func (h *Handler) prepareAttempt(
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadGateway, httpErrType: "api_error", httpErrCode: "invalid_upstream_url", httpErrMsg: "Invalid provider base URL"}, false
 		}
 		return &preparedAttempt{
-			target:        target,
-			mode:          "cross_generation",
-			upstreamURL:   upstreamURL,
-			outboundBody:  outBody,
-			isStreaming:   canonReq.Stream,
-			crossCanonReq: canonReq,
+			target:                target,
+			mode:                  "cross_generation",
+			upstreamURL:           upstreamURL,
+			outboundBody:          outBody,
+			isStreaming:           canonReq.Stream,
+			crossCanonReq:         canonReq,
+			responsesInputItems:   responsesInputItems,
+			responsesInstructions: responsesInstructions,
 		}, true
 	}
 
 	// Same-protocol direct passthrough
 	var passthroughCanonReq *CanonicalRequest
+	responsesInputItems := rawResponsesInput
+	responsesInstructions := rawResponsesInstructions
 	if ingressProtocol == domain.ProtocolOpenAIResponses && !skipBilling {
 		passthroughCanonReq, _ = decodeOpenAIResponsesRequest(jsonBody, requestedModel)
 		if prevID := strings.TrimSpace(strField(jsonBody, "previous_response_id")); prevID != "" {
+			isLocalID := strings.HasPrefix(prevID, "resp_air_")
 			if hist, herr := h.loadResponseState(r.Context(), prevID, user.ID); herr == nil {
-				if len(hist.SystemPrompts) > 0 && strField(jsonBody, "instructions") == "" {
-					jsonBody["instructions"] = strings.Join(hist.SystemPrompts, "\n\n")
+				historyItems := hist.responsesTranscriptItems()
+				combined := make([]any, 0, len(historyItems)+len(rawResponsesInput))
+				combined = append(combined, historyItems...)
+				combined = append(combined, rawResponsesInput...)
+				responsesInputItems = combined
+				if responsesInstructions == "" {
+					responsesInstructions = hist.ResponsesInstructions
 				}
-				merged := make([]CanonicalMessage, 0, len(hist.Messages)+len(passthroughCanonReq.Messages))
-				merged = append(merged, hist.Messages...)
-				merged = append(merged, passthroughCanonReq.Messages...)
-				passthroughCanonReq.Messages = merged
-				jsonBody["input"] = encodeCanonicalMessagesToResponsesInput(merged)
-				delete(jsonBody, "previous_response_id")
-			} else if strings.HasPrefix(prevID, "resp_air_") {
+				if isLocalID {
+					// Local router-generated history must be reconstructed for the
+					// stateless upstream, preserving original Responses items/order.
+					if responsesInstructions != "" && strField(jsonBody, "instructions") == "" {
+						jsonBody["instructions"] = responsesInstructions
+					}
+					jsonBody["input"] = combined
+					delete(jsonBody, "previous_response_id")
+					if !hist.hasRawResponsesTranscript() {
+						if len(hist.SystemPrompts) > 0 && strField(jsonBody, "instructions") == "" {
+							jsonBody["instructions"] = strings.Join(hist.SystemPrompts, "\n\n")
+						}
+						merged := make([]CanonicalMessage, 0, len(hist.Messages)+len(passthroughCanonReq.Messages))
+						merged = append(merged, hist.Messages...)
+						merged = append(merged, passthroughCanonReq.Messages...)
+						passthroughCanonReq.Messages = merged
+						jsonBody["input"] = encodeCanonicalMessagesToResponsesInput(merged)
+					}
+				}
+				// Upstream-native response IDs are kept intact so the Responses
+				// upstream can reference its own previous response directly.
+			} else if isLocalID {
 				return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "previous_response_not_found", httpErrMsg: "Unknown or expired previous_response_id"}, false
 			}
 		}
@@ -571,6 +616,14 @@ func (h *Handler) prepareAttempt(
 		}
 	default:
 		jsonBody["model"] = target.UpstreamModel.UpstreamModelID
+		if ingressProtocol == domain.ProtocolOpenAIChat && isStreaming {
+			opts, _ := jsonBody["stream_options"].(map[string]any)
+			if opts == nil {
+				opts = map[string]any{}
+			}
+			opts["include_usage"] = true
+			jsonBody["stream_options"] = opts
+		}
 		b, merr := json.Marshal(jsonBody)
 		if merr != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "marshal_error", httpErrMsg: "Failed to encode upstream request"}, false
@@ -584,12 +637,14 @@ func (h *Handler) prepareAttempt(
 	}
 
 	return &preparedAttempt{
-		target:           target,
-		mode:             "passthrough",
-		upstreamURL:      upstreamURL,
-		outboundBody:     outboundBody,
-		isStreaming:      isStreaming,
-		passthroughCanon: passthroughCanonReq,
+		target:                target,
+		mode:                  "passthrough",
+		upstreamURL:           upstreamURL,
+		outboundBody:          outboundBody,
+		isStreaming:           isStreaming,
+		passthroughCanon:      passthroughCanonReq,
+		responsesInputItems:   responsesInputItems,
+		responsesInstructions: responsesInstructions,
 	}, true
 }
 
@@ -624,6 +679,31 @@ func readGatewayBody(w http.ResponseWriter, r *http.Request, protocol string) ([
 		return nil, false
 	}
 	return bodyBytes, true
+}
+
+func requestedMaxOutputTokens(protocol string, jsonBody map[string]any, prep *preparedAttempt) int64 {
+	if prep != nil && prep.crossCanonReq != nil && prep.crossCanonReq.MaxTokens != nil {
+		return max(int64(0), *prep.crossCanonReq.MaxTokens)
+	}
+	if jsonBody == nil {
+		return 0
+	}
+	switch protocol {
+	case domain.ProtocolOpenAIChat:
+		if v := int64Field(jsonBody, "max_completion_tokens"); v > 0 {
+			return v
+		}
+		return max(int64(0), int64Field(jsonBody, "max_tokens"))
+	case domain.ProtocolOpenAIResponses:
+		return max(int64(0), int64Field(jsonBody, "max_output_tokens"))
+	case domain.ProtocolAnthropicMessages:
+		return max(int64(0), int64Field(jsonBody, "max_tokens"))
+	case domain.ProtocolGeminiNative:
+		if gc, ok := jsonBody["generationConfig"].(map[string]any); ok {
+			return max(int64(0), int64Field(gc, "maxOutputTokens"))
+		}
+	}
+	return 0
 }
 
 // PlaygroundChat executes an OpenAI Chat Completions request for an
@@ -793,10 +873,19 @@ func (h *Handler) executeResolved(
 
 		// Billing / sub-limit check BEFORE contacting upstream
 		if !skipBilling && !playground {
-			estTokens := max(int64(1), int64(len(bodyBytes)/4))
+			inputTokens := max(int64(1), int64(len(bodyBytes)/4))
 			if prep.crossCanonReq != nil {
-				estTokens = max(int64(1), EstimateTokens(prep.crossCanonReq))
+				inputTokens = max(int64(1), EstimateTokens(prep.crossCanonReq))
 			}
+			estUsage := domain.UsageTokens{InputTokens: inputTokens}
+			estTokens := inputTokens
+			if IsEmbeddingProtocol(ingressProtocol) {
+				estUsage = domain.UsageTokens{EmbeddingTokens: inputTokens}
+			} else if maxOut := requestedMaxOutputTokens(ingressProtocol, jsonBody, prep); maxOut > 0 {
+				estUsage.OutputTokens = maxOut
+				estTokens += maxOut
+			}
+			estUSD := max(int64(1), billing.CalculateCostNanoUSD(estUsage, cand.UpstreamModel))
 
 			if cand.IsBYOK {
 				// BYOK calls NEVER deduct group quota or personal top-up balance (docs/auth-and-accounts.md).
@@ -806,7 +895,7 @@ func (h *Handler) executeResolved(
 					WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "API key token sub-limit exceeded")
 					return
 				}
-				if key.SubLimitMode == domain.SubLimitUSD && (key.UsedNanoUSD >= key.SubLimitValue || key.UsedNanoUSD+1 > key.SubLimitValue) {
+				if key.SubLimitMode == domain.SubLimitUSD && (key.UsedNanoUSD >= key.SubLimitValue || key.UsedNanoUSD+estUSD > key.SubLimitValue) {
 					releaseSharedReservation()
 					WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "API key USD sub-limit exceeded")
 					return
@@ -815,11 +904,6 @@ func (h *Handler) executeResolved(
 				// Re-estimate and refresh the shared reservation for every fallback
 				// candidate so a pricier target cannot exceed remaining quota.
 				releaseSharedReservation()
-				estUsage := domain.UsageTokens{InputTokens: estTokens}
-				if IsEmbeddingProtocol(ingressProtocol) {
-					estUsage = domain.UsageTokens{EmbeddingTokens: estTokens}
-				}
-				estUSD := max(int64(1), billing.CalculateCostNanoUSD(estUsage, cand.UpstreamModel))
 				res, rerr := h.billingSvc.Reserve(r.Context(), billing.ReserveInput{
 					User:             user,
 					APIKey:           key,
@@ -964,21 +1048,38 @@ func (h *Handler) executeResolved(
 
 		usageRes := acc.Finish()
 		status := "success"
+		errCode := ""
 		if aborted || r.Context().Err() != nil {
 			status = "aborted"
+			if r.Context().Err() != nil {
+				errCode = "client_aborted"
+			}
 		}
 		if !playground && status == "success" && ingressProtocol == domain.ProtocolOpenAIResponses && winningAttempt.passthroughCanon != nil && capturedBuf.Len() > 0 {
 			collector := NewStreamCollector("", requestedModel)
-			_ = streamParseOpenAIResponses(bytes.NewReader(capturedBuf.Bytes()), func(ev CanonicalStreamEvent) error {
+			parseErr := streamParseOpenAIResponses(bytes.NewReader(capturedBuf.Bytes()), func(ev CanonicalStreamEvent) error {
 				collector.Observe(ev)
 				return nil
 			})
-			cRes := collector.Result()
-			if cRes.ID != "" {
-				h.saveResponseState(context.Background(), cRes.ID, user.ID, cfg, winningAttempt.passthroughCanon, cRes)
+			if parseErr != nil {
+				status = "error"
+				errCode = "upstream_stream_error"
+				var decodeErr *StreamDecodeError
+				if errors.As(parseErr, &decodeErr) {
+					errCode = "stream_parse_error"
+				}
+			} else {
+				cRes := collector.Result()
+				if cRes.ID != "" {
+					outItems := extractResponsesStreamOutputItems(capturedBuf.Bytes())
+					if len(outItems) == 0 {
+						outItems = responsesOutputItemsFromCanonical(cRes)
+					}
+					h.saveResponseStateRaw(context.Background(), cRes.ID, user.ID, cfg, winningAttempt.passthroughCanon, cRes, winningAttempt.responsesInputItems, outItems, winningAttempt.responsesInstructions)
+				}
 			}
 		}
-		h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, true, status, winningResp.StatusCode, "", usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), capturedBuf.String(), "", fallbackAttempts)
+		h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, true, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), capturedBuf.String(), "", fallbackAttempts)
 		return
 	}
 
@@ -1005,7 +1106,11 @@ func (h *Handler) executeResolved(
 			usageRes = ParseNonStreamingUsage(ingressProtocol, respBytes)
 			if ingressProtocol == domain.ProtocolOpenAIResponses && winningAttempt.passthroughCanon != nil {
 				if cRes, derr := decodeOpenAIResponsesResponse(respBytes, requestedModel); derr == nil && cRes.ID != "" {
-					h.saveResponseState(context.Background(), cRes.ID, user.ID, cfg, winningAttempt.passthroughCanon, cRes)
+					outItems := extractResponsesOutputItemsFromJSON(respBytes)
+					if len(outItems) == 0 {
+						outItems = responsesOutputItemsFromCanonical(cRes)
+					}
+					h.saveResponseStateRaw(context.Background(), cRes.ID, user.ID, cfg, winningAttempt.passthroughCanon, cRes, winningAttempt.responsesInputItems, outItems, winningAttempt.responsesInstructions)
 				}
 			}
 		}

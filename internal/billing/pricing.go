@@ -6,11 +6,14 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 )
 
-// SimpleSumTokens computes the intuitive token total for token-limited quotas:
-// input + output + reasoning (+ embedding when present).
+// SimpleSumTokens computes the intuitive token total for token-limited quotas
+// from disjoint canonical buckets: input + output + cache read/write + reasoning
+// (+ embedding when present).
 func SimpleSumTokens(u domain.UsageTokens) int64 {
 	sum := max(int64(0), u.InputTokens) +
 		max(int64(0), u.OutputTokens) +
+		max(int64(0), u.CacheReadTokens) +
+		max(int64(0), u.CacheWriteTokens) +
 		max(int64(0), u.ReasoningTokens) +
 		max(int64(0), u.EmbeddingTokens)
 	if sum == 0 && u.TotalTokens > 0 {
@@ -90,7 +93,13 @@ func ResolvePricingRates(inputTokens int64, model domain.UpstreamModel) PricingR
 // CalculateCostNanoUSD computes total request cost in nano-USD (1 USD = 1e9 nano-USD)
 // using per-million-token rates and context-length pricing tiers.
 func CalculateCostNanoUSD(u domain.UsageTokens, model domain.UpstreamModel) int64 {
-	rates := ResolvePricingRates(u.InputTokens, model)
+	// Embedding requests price tiers by embedding token count; generation
+	// requests keep selecting tiers by input token count.
+	tierTokens := u.InputTokens
+	if u.EmbeddingTokens > 0 && u.InputTokens == 0 {
+		tierTokens = u.EmbeddingTokens
+	}
+	rates := ResolvePricingRates(tierTokens, model)
 
 	var total int64
 	total += tokenCostNanoUSD(u.InputTokens, rates.InputNanoUSDPerMTok)

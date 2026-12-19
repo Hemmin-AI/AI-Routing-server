@@ -54,6 +54,12 @@ export interface LegalConsentStatus {
   requires_consent: boolean;
   reason: string;
   pending_documents: LegalDocument[];
+  logging_policy_signature?: string;
+}
+
+export interface AcceptedDocument {
+  id: string;
+  version: number;
 }
 
 export interface LoggingSummary {
@@ -225,6 +231,7 @@ export interface InvitePreview {
   initial_topup_tokens: number;
   initial_topup_nano_usd: number;
   expires_at?: string;
+  logging_policy_signature?: string;
 }
 
 export interface UserLogEntry {
@@ -430,6 +437,7 @@ export interface SystemSettings {
   exchange_rate_mode: 'fixed' | 'auto';
   fixed_exchange_rate: string;
   auto_exchange_rate: string;
+  auto_exchange_rate_currency?: string;
   auto_exchange_rate_updated_at: string;
   auto_exchange_rate_error: string;
   timezone: string;
@@ -490,6 +498,7 @@ export interface AuthStatusResponse {
   self_signup_enabled: boolean;
   legal_enabled: boolean;
   required_documents?: LegalDocument[];
+  logging_policy_signature?: string;
   domain_restriction_enabled?: boolean;
   allowed_email_domains?: string[];
   email_verification_required?: boolean;
@@ -619,6 +628,8 @@ export const api = {
     display_name: string;
     password: string;
     accepted_document_ids?: string[];
+    accepted_documents?: AcceptedDocument[];
+    logging_policy_signature?: string;
     locale?: string;
     invite_code?: string;
     verification_code?: string;
@@ -650,7 +661,12 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
-  submitLegalConsent: (body: { accepted_document_ids: string[]; locale: string }) =>
+  submitLegalConsent: (body: {
+    accepted_document_ids: string[];
+    accepted_documents: AcceptedDocument[];
+    logging_policy_signature: string;
+    locale: string;
+  }) =>
     request<{ ok: boolean; legal_consent: LegalConsentStatus }>('/me/legal/consent', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -840,8 +856,20 @@ export const api = {
     request<User>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   resetUser2FA: (id: string) =>
     request<{ ok: boolean }>(`/admin/users/${id}/reset-2fa`, { method: 'POST' }),
-  topUpUser: (id: string, body: { delta_tokens: number; delta_nano_usd: number; memo: string }) =>
-    request<unknown>(`/admin/users/${id}/topup`, { method: 'POST', body: JSON.stringify(body) }),
+  topUpUser: (
+    id: string,
+    body: { delta_tokens: number; delta_nano_usd: number; memo: string; idempotency_key?: string },
+    idempotencyKey?: string,
+  ) => {
+    const key = (idempotencyKey || body.idempotency_key || '').trim();
+    const headers: Record<string, string> = {};
+    if (key) headers['Idempotency-Key'] = key;
+    return request<unknown>(`/admin/users/${id}/topup`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(key ? { ...body, idempotency_key: key } : body),
+    });
+  },
   userLedger: (id: string) => request<{ ledger: BalanceLedgerEntry[] }>(`/admin/users/${id}/ledger`),
   adminUserKeys: (id: string) => request<{ keys: APIKey[] }>(`/admin/users/${id}/keys`),
   adminRevokeUserKey: (userId: string, keyId: string) =>

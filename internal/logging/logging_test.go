@@ -3,6 +3,7 @@ package logging_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -109,17 +110,20 @@ func TestMaskerPresetsCustomRulesAndJSONPreservation(t *testing.T) {
 
 func TestRecorderEncryptionAndRetentionPreservesUsageMetadata(t *testing.T) {
 	ctx := context.Background()
-	pool, err := db.Connect(ctx, "postgres://airouter:airouter@127.0.0.1:5432/airouter_test?sslmode=disable")
+	pool, err := db.OpenIsolatedTestDB(ctx)
+	if errors.Is(err, db.ErrTestDatabaseNotConfigured) {
+		t.Skip("TEST_DATABASE_URL is not set; skipping isolated database test")
+	}
 	if err != nil {
-		t.Fatalf("Connect error: %v", err)
+		t.Fatalf("OpenIsolatedTestDB error: %v", err)
 	}
 	defer pool.Close()
 
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatalf("Migrate error: %v", err)
 	}
-	_, err = pool.Exec(ctx, `
-		TRUNCATE users, sessions, api_keys, request_logs, conversation_bodies, response_states, user_legal_consents RESTART IDENTITY CASCADE;
+	err = db.ResetTestDatabase(ctx, pool, `
+		TRUNCATE users, sessions, api_keys, request_logs, conversation_bodies, response_states, user_legal_consents, billing_reservations RESTART IDENTITY CASCADE;
 		UPDATE system_settings SET value_json = '0'::jsonb WHERE key = 'log_retention_days';
 	`)
 	if err != nil {

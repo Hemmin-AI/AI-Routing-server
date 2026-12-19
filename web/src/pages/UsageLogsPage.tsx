@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity, Eye, KeyRound, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -23,12 +23,16 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { ConversationBodyDialog } from '@/components/ConversationBodyDialog';
 import { EmptyState } from '@/components/EmptyState';
 
+const PAGE_SIZE = 50;
+
 export function UsageLogsPage() {
   const { t } = useTranslation();
   const { display, effectiveLogging, byokEnabled } = useAuth();
   const [keys, setKeys] = useState<APIKey[]>([]);
   const [logs, setLogs] = useState<UserLogEntry[]>([]);
   const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const loadSeqRef = useRef(0);
   const [keyFilter, setKeyFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
   const [protocolFilter, setProtocolFilter] = useState('');
@@ -45,9 +49,17 @@ export function UsageLogsPage() {
     api.myKeys().then((r) => setKeys(r.keys)).catch(() => {});
   }, []);
 
+  useEffect(() => {
+    setPage(1);
+  }, [keyFilter, modelFilter, protocolFilter, statusFilter, byokFilter]);
+
   const loadLogs = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setError('');
-    const params = new URLSearchParams({ limit: '50', offset: '0' });
+    const params = new URLSearchParams({
+      limit: String(PAGE_SIZE),
+      offset: String(Math.max(0, (page - 1) * PAGE_SIZE)),
+    });
     if (keyFilter) params.set('api_key_id', keyFilter);
     if (modelFilter.trim()) params.set('model', modelFilter.trim());
     if (protocolFilter) params.set('ingress_protocol', protocolFilter);
@@ -56,12 +68,14 @@ export function UsageLogsPage() {
 
     try {
       const res = await api.myLogs(params);
+      if (loadSeqRef.current !== seq) return;
       setLogs(res.logs);
       setTotal(res.total);
     } catch (err) {
+      if (loadSeqRef.current !== seq) return;
       setError(err instanceof APIError ? err.message : 'Failed to load logs');
     }
-  }, [keyFilter, modelFilter, protocolFilter, statusFilter, byokFilter]);
+  }, [page, keyFilter, modelFilter, protocolFilter, statusFilter, byokFilter]);
 
   useEffect(() => {
     loadLogs();
@@ -284,6 +298,33 @@ export function UsageLogsPage() {
                 ))}
               </TableBody>
             </Table>
+          )}
+          {total > PAGE_SIZE && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-muted-foreground">
+                {t('logs.pageInfo', { page, totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)) })}
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  {t('common.previous')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={page >= Math.max(1, Math.ceil(total / PAGE_SIZE))}
+                  onClick={() => setPage((p) => p + 1)}
+                >
+                  {t('common.next')}
+                </Button>
+              </div>
+            </div>
           )}
         </CardContent>
       </Card>

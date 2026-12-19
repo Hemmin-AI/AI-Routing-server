@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -419,16 +420,59 @@ func encodeOpenAIResponsesResponse(res CanonicalResponse, requestedModel string)
 		"status":     status,
 		"model":      requestedModel,
 		"output":     output,
-		"usage": map[string]any{
-			"input_tokens":  res.Usage.InputTokens,
-			"output_tokens": res.Usage.OutputTokens,
-			"total_tokens":  res.Usage.InputTokens + res.Usage.OutputTokens + res.Usage.ReasoningTokens,
-			"output_tokens_details": map[string]any{
-				"reasoning_tokens": res.Usage.ReasoningTokens,
-			},
-		},
+		"usage":      buildOpenAIResponsesUsage(res.Usage),
+	}
+	if status == "incomplete" {
+		payload["incomplete_details"] = map[string]any{"reason": "max_tokens"}
 	}
 	return json.Marshal(payload)
+}
+
+// buildOpenAIResponsesUsage mirrors OpenAI's inclusive input/output token
+// totals while keeping cached and reasoning details as subsets.
+func buildOpenAIResponsesUsage(u domain.UsageTokens) map[string]any {
+	input := max(int64(0), u.InputTokens) + max(int64(0), u.CacheReadTokens) + max(int64(0), u.CacheWriteTokens)
+	output := max(int64(0), u.OutputTokens) + max(int64(0), u.ReasoningTokens)
+	usage := map[string]any{
+		"input_tokens":  input,
+		"output_tokens": output,
+		"total_tokens":  input + output + max(int64(0), u.EmbeddingTokens),
+		"output_tokens_details": map[string]any{
+			"reasoning_tokens": max(int64(0), u.ReasoningTokens),
+		},
+	}
+	if u.CacheReadTokens > 0 {
+		usage["input_tokens_details"] = map[string]any{"cached_tokens": u.CacheReadTokens}
+	}
+	return usage
+}
+
+func extractResponsesStreamErrorMessage(ev map[string]any) string {
+	if respObj, ok := ev["response"].(map[string]any); ok {
+		if errObj, ok := respObj["error"].(map[string]any); ok {
+			if msg := strField(errObj, "message"); msg != "" {
+				return msg
+			}
+		}
+		if msg := strField(respObj, "error"); msg != "" {
+			return msg
+		}
+		if msg := strField(respObj, "message"); msg != "" {
+			return msg
+		}
+	}
+	if errObj, ok := ev["error"].(map[string]any); ok {
+		if msg := strField(errObj, "message"); msg != "" {
+			return msg
+		}
+	}
+	if msg := strField(ev, "error"); msg != "" {
+		return msg
+	}
+	if msg := strField(ev, "message"); msg != "" {
+		return msg
+	}
+	return ""
 }
 
 func streamParseOpenAIResponses(body io.Reader, onEvent func(CanonicalStreamEvent) error) error {
@@ -450,10 +494,16 @@ func streamParseOpenAIResponses(body io.Reader, onEvent func(CanonicalStreamEven
 		}
 		var ev map[string]any
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
-			continue
+			return &StreamDecodeError{Protocol: domain.ProtocolOpenAIResponses, Err: fmt.Errorf("invalid event JSON: %w", err)}
 		}
 		evType := strField(ev, "type")
 		switch evType {
+		case "response.failed", "error":
+			return &UpstreamStreamError{
+				Protocol: domain.ProtocolOpenAIResponses,
+				Event:    evType,
+				Message:  extractResponsesStreamErrorMessage(ev),
+			}
 		case "response.created":
 			if !started {
 				started = true
@@ -527,6 +577,15 @@ func streamParseOpenAIResponses(body io.Reader, onEvent func(CanonicalStreamEven
 			}
 			_ = onEvent(CanonicalStreamEvent{Type: StreamEventToolCallEnd, ToolIndex: idx})
 		case "response.completed", "response.incomplete":
+			if respObj, ok := ev["response"].(map[string]any); ok {
+				if strField(respObj, "status") == "failed" {
+					return &UpstreamStreamError{
+						Protocol: domain.ProtocolOpenAIResponses,
+						Event:    evType,
+						Message:  extractResponsesStreamErrorMessage(ev),
+					}
+				}
+			}
 			if u := parseUsageFromObject(domain.ProtocolOpenAIResponses, evType, ev); u.Known {
 				_ = onEvent(CanonicalStreamEvent{Type: StreamEventUsage, Usage: u.Tokens, UsageKnown: true})
 			}
@@ -540,7 +599,7 @@ func streamParseOpenAIResponses(body io.Reader, onEvent func(CanonicalStreamEven
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return err
+		return &StreamDecodeError{Protocol: domain.ProtocolOpenAIResponses, Err: err}
 	}
 	if finalStop == "" {
 		if nextToolIdx > 0 {
@@ -553,31 +612,31 @@ func streamParseOpenAIResponses(body io.Reader, onEvent func(CanonicalStreamEven
 }
 
 type openAIResponsesSSEEmitter struct {
-	w             http.ResponseWriter
-	flusher       http.Flusher
-	respID        string
-	model         string
-	createdAt     int64
-	seq           int
-	sentHeader    bool
-	sentCreated   bool
-	textOpen      bool
-	textItemID    string
-	textOutIdx    int
-	textBuf       strings.Builder
-	nextOutIdx    int
-	toolItems     map[int]*respToolState
-	collector     *StreamCollector
-	finished      bool
+	w           http.ResponseWriter
+	flusher     http.Flusher
+	respID      string
+	model       string
+	createdAt   int64
+	seq         int
+	sentHeader  bool
+	sentCreated bool
+	textOpen    bool
+	textItemID  string
+	textOutIdx  int
+	textBuf     strings.Builder
+	nextOutIdx  int
+	toolItems   map[int]*respToolState
+	collector   *StreamCollector
+	finished    bool
 }
 
 type respToolState struct {
-	itemID   string
-	outIdx   int
-	callID   string
-	name     string
-	argsBuf  strings.Builder
-	closed   bool
+	itemID  string
+	outIdx  int
+	callID  string
+	name    string
+	argsBuf strings.Builder
+	closed  bool
 }
 
 func newOpenAIResponsesSSEEmitter(w http.ResponseWriter, requestedModel, respID string) *openAIResponsesSSEEmitter {
@@ -691,6 +750,68 @@ func (e *openAIResponsesSSEEmitter) closeTool(ts *respToolState) error {
 			"arguments": args,
 		},
 	})
+}
+
+func (e *openAIResponsesSSEEmitter) EmitStreamError(message string) error {
+	if e.finished {
+		return nil
+	}
+	e.finished = true
+	return e.writeEvent("response.failed", map[string]any{
+		"response": map[string]any{
+			"id":         e.respID,
+			"object":     "response",
+			"created_at": e.createdAt,
+			"status":     "failed",
+			"model":      e.model,
+			"output":     []any{},
+			"error": map[string]any{
+				"code":    "upstream_stream_error",
+				"message": message,
+			},
+		},
+	})
+}
+
+func (e *openAIResponsesSSEEmitter) buildCompletedOutput() []map[string]any {
+	type indexedItem struct {
+		idx  int
+		item map[string]any
+	}
+	items := make([]indexedItem, 0, len(e.toolItems)+1)
+	if e.textItemID != "" {
+		part := map[string]any{"type": "output_text", "text": e.textBuf.String(), "annotations": []any{}}
+		items = append(items, indexedItem{
+			idx: e.textOutIdx,
+			item: map[string]any{
+				"id":      e.textItemID,
+				"type":    "message",
+				"status":  "completed",
+				"role":    "assistant",
+				"content": []any{part},
+			},
+		})
+	}
+	for _, ts := range e.toolItems {
+		args := ensureJSONObjectString(ts.argsBuf.String())
+		items = append(items, indexedItem{
+			idx: ts.outIdx,
+			item: map[string]any{
+				"id":        ts.itemID,
+				"type":      "function_call",
+				"status":    "completed",
+				"call_id":   ts.callID,
+				"name":      ts.name,
+				"arguments": args,
+			},
+		})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].idx < items[j].idx })
+	out := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.item)
+	}
+	return out
 }
 
 func (e *openAIResponsesSSEEmitter) Emit(ev CanonicalStreamEvent) error {
@@ -812,25 +933,24 @@ func (e *openAIResponsesSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 		}
 		res := e.collector.Result()
 		res.ID = e.respID
-		output := buildOpenAIResponsesOutputItems(res)
-		return e.writeEvent("response.completed", map[string]any{
-			"response": map[string]any{
-				"id":         e.respID,
-				"object":     "response",
-				"created_at": e.createdAt,
-				"status":     "completed",
-				"model":      e.model,
-				"output":     output,
-				"usage": map[string]any{
-					"input_tokens":  res.Usage.InputTokens,
-					"output_tokens": res.Usage.OutputTokens,
-					"total_tokens":  res.Usage.InputTokens + res.Usage.OutputTokens + res.Usage.ReasoningTokens,
-					"output_tokens_details": map[string]any{
-						"reasoning_tokens": res.Usage.ReasoningTokens,
-					},
-				},
-			},
-		})
+		output := e.buildCompletedOutput()
+		eventType := "response.completed"
+		status := "completed"
+		respPayload := map[string]any{
+			"id":         e.respID,
+			"object":     "response",
+			"created_at": e.createdAt,
+			"status":     status,
+			"model":      e.model,
+			"output":     output,
+			"usage":      buildOpenAIResponsesUsage(res.Usage),
+		}
+		if res.StopReason == "max_tokens" {
+			eventType = "response.incomplete"
+			respPayload["status"] = "incomplete"
+			respPayload["incomplete_details"] = map[string]any{"reason": "max_tokens"}
+		}
+		return e.writeEvent(eventType, map[string]any{"response": respPayload})
 	}
 	return nil
 }

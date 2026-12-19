@@ -34,6 +34,7 @@ type Status struct {
 	SAMLProviderName          string                 `json:"saml_provider_name,omitempty"`
 	TOTPEnabled               bool                   `json:"totp_enabled"`
 	BYOKEnabled               bool                   `json:"byok_enabled"`
+	LoggingPolicySignature    string                 `json:"logging_policy_signature,omitempty"`
 }
 
 type Service struct {
@@ -104,6 +105,14 @@ func (s *Service) GetStatus(ctx context.Context) (Status, error) {
 					st.RequiredDocuments = append(st.RequiredDocuments, d)
 				}
 			}
+			if len(st.RequiredDocuments) > 0 {
+				group, gerr := s.users.GetDefaultPolicyGroupLogging(ctx)
+				if gerr == nil {
+					st.LoggingPolicySignature = logging.ConsentPolicySignature(cfg, group)
+				} else {
+					st.LoggingPolicySignature = logging.ConsentPolicySignature(cfg, domain.PolicyGroup{})
+				}
+			}
 		}
 	}
 	return st, nil
@@ -122,14 +131,21 @@ type LoginResult struct {
 	MFAToken    string
 }
 
+type AcceptedDocument struct {
+	ID      uuid.UUID `json:"id"`
+	Version int       `json:"version"`
+}
+
 type SignupInput struct {
-	Email               string
-	DisplayName         string
-	Password            string
-	AcceptedDocumentIDs []uuid.UUID
-	Locale              string
-	InviteCode          string
-	VerificationCode    string
+	Email                  string
+	DisplayName            string
+	Password               string
+	AcceptedDocumentIDs    []uuid.UUID
+	AcceptedDocuments      []AcceptedDocument
+	LoggingPolicySignature string
+	Locale                 string
+	InviteCode             string
+	VerificationCode       string
 }
 
 func IsEmailDomainAllowed(email string, cfg domain.SystemSettings) bool {
@@ -240,12 +256,41 @@ func (s *Service) SignupPhase3(ctx context.Context, in SignupInput) (SessionBund
 		for _, id := range in.AcceptedDocumentIDs {
 			acceptedSet[id] = struct{}{}
 		}
+		acceptedVersions := map[uuid.UUID]int{}
+		for _, accepted := range in.AcceptedDocuments {
+			acceptedSet[accepted.ID] = struct{}{}
+			acceptedVersions[accepted.ID] = accepted.Version
+		}
 		for _, d := range activeDocs {
 			if d.IsRequired {
 				requiredDocs = append(requiredDocs, d)
 				if _, ok := acceptedSet[d.ID]; !ok {
 					return SessionBundle{}, fmt.Errorf("%w: required legal documents must be accepted", domain.ErrValidation)
 				}
+			}
+		}
+		if len(requiredDocs) > 0 {
+			var expectedSig string
+			if validInvite != nil && s.phase3 != nil {
+				if group, gerr := s.phase3.GetPolicyGroupLogging(ctx, validInvite.PolicyGroupID); gerr == nil {
+					expectedSig = logging.ConsentPolicySignature(cfg, group)
+				}
+			}
+			if expectedSig == "" {
+				if group, gerr := s.users.GetDefaultPolicyGroupLogging(ctx); gerr == nil {
+					expectedSig = logging.ConsentPolicySignature(cfg, group)
+				} else {
+					expectedSig = logging.ConsentPolicySignature(cfg, domain.PolicyGroup{})
+				}
+			}
+			for _, d := range requiredDocs {
+				ver, ok := acceptedVersions[d.ID]
+				if !ok || ver != d.Version {
+					return SessionBundle{}, fmt.Errorf("%w: legal document version changed", domain.ErrConsentOutdated)
+				}
+			}
+			if strings.TrimSpace(in.LoggingPolicySignature) != expectedSig {
+				return SessionBundle{}, fmt.Errorf("%w: logging policy changed", domain.ErrConsentOutdated)
 			}
 		}
 	}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Coins, Copy, KeyRound, Plus, ShieldOff, Ticket, Trash2, Users } from 'lucide-react';
 import {
@@ -45,6 +45,22 @@ export function UsersPage() {
 
   const [keysUser, setKeysUser] = useState<User | null>(null);
   const [userKeys, setUserKeys] = useState<APIKey[]>([]);
+  const topupReqRef = useRef(0);
+  const keysReqRef = useRef(0);
+  const topupBusyRef = useRef(false);
+  const topupIdemKeyRef = useRef('');
+  const [topupSubmitting, setTopupSubmitting] = useState(false);
+
+  const newIdempotencyKey = () => {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+      }
+    } catch {
+      // fall through
+    }
+    return `topup_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  };
 
   // Invite creation modal
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -113,39 +129,67 @@ export function UsersPage() {
   };
 
   const openTopup = async (u: User) => {
+    const reqId = ++topupReqRef.current;
+    topupBusyRef.current = false;
+    setTopupSubmitting(false);
+    topupIdemKeyRef.current = newIdempotencyKey();
     setTopupUser(u);
     setDeltaTokens('0');
     setDeltaUSD('0');
     setMemo('');
+    setLedger([]);
     try {
       const res = await api.userLedger(u.id);
+      if (topupReqRef.current !== reqId) return;
       setLedger(res.ledger);
     } catch {
-      setLedger([]);
+      if (topupReqRef.current === reqId) setLedger([]);
     }
   };
 
   const submitTopup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!topupUser) return;
+    if (!topupUser || topupBusyRef.current) return;
+    topupBusyRef.current = true;
+    setTopupSubmitting(true);
     setError('');
+    const targetID = topupUser.id;
+    if (!topupIdemKeyRef.current) {
+      topupIdemKeyRef.current = newIdempotencyKey();
+    }
     try {
-      await api.topUpUser(topupUser.id, {
-        delta_tokens: Math.round(Number(deltaTokens) || 0),
-        delta_nano_usd: usdToNanoUSD(Number(deltaUSD) || 0),
-        memo,
-      });
+      await api.topUpUser(
+        targetID,
+        {
+          delta_tokens: Math.round(Number(deltaTokens) || 0),
+          delta_nano_usd: usdToNanoUSD(Number(deltaUSD) || 0),
+          memo,
+          idempotency_key: topupIdemKeyRef.current,
+        },
+        topupIdemKeyRef.current,
+      );
+      topupIdemKeyRef.current = '';
       setTopupUser(null);
       await load();
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Top-up failed');
+    } finally {
+      topupBusyRef.current = false;
+      setTopupSubmitting(false);
     }
   };
 
   const openKeys = async (u: User) => {
+    const reqId = ++keysReqRef.current;
     setKeysUser(u);
-    const res = await api.adminUserKeys(u.id);
-    setUserKeys(res.keys);
+    setUserKeys([]);
+    try {
+      const res = await api.adminUserKeys(u.id);
+      if (keysReqRef.current !== reqId) return;
+      setUserKeys(res.keys);
+    } catch {
+      if (keysReqRef.current === reqId) setUserKeys([]);
+    }
   };
 
   const handleCreateInvite = async (e: React.FormEvent) => {
@@ -438,7 +482,18 @@ export function UsersPage() {
         </Card>
       )}
 
-      <Dialog open={Boolean(topupUser)} onOpenChange={(o) => !o && setTopupUser(null)}>
+      <Dialog
+        open={Boolean(topupUser)}
+        onOpenChange={(o) => {
+          if (!o) {
+            topupReqRef.current += 1;
+            topupBusyRef.current = false;
+            topupIdemKeyRef.current = '';
+            setTopupSubmitting(false);
+            setTopupUser(null);
+          }
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -464,7 +519,9 @@ export function UsersPage() {
               <Button type="button" variant="outline" onClick={() => setTopupUser(null)}>
                 {t('common.cancel')}
               </Button>
-              <Button type="submit">{t('common.save')}</Button>
+              <Button type="submit" disabled={topupSubmitting}>
+                {topupSubmitting ? t('common.loading') : t('common.save')}
+              </Button>
             </div>
           </form>
 
@@ -488,7 +545,15 @@ export function UsersPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={Boolean(keysUser)} onOpenChange={(o) => !o && setKeysUser(null)}>
+      <Dialog
+        open={Boolean(keysUser)}
+        onOpenChange={(o) => {
+          if (!o) {
+            keysReqRef.current += 1;
+            setKeysUser(null);
+          }
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -508,8 +573,11 @@ export function UsersPage() {
                     size="sm"
                     onClick={async () => {
                       if (!keysUser) return;
-                      await api.adminRevokeUserKey(keysUser.id, k.id);
-                      const res = await api.adminUserKeys(keysUser.id);
+                      const targetID = keysUser.id;
+                      const reqId = ++keysReqRef.current;
+                      await api.adminRevokeUserKey(targetID, k.id);
+                      const res = await api.adminUserKeys(targetID);
+                      if (keysReqRef.current !== reqId) return;
                       setUserKeys(res.keys);
                     }}
                   >

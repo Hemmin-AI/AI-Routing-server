@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, ChevronDown, ChevronRight, Mail, RefreshCw } from 'lucide-react';
@@ -62,6 +62,8 @@ export function SystemSettingsPage() {
   const [savingTimezone, setSavingTimezone] = useState(false);
   const [savingBilling, setSavingBilling] = useState(false);
   const [savingSMTP, setSavingSMTP] = useState(false);
+  const [loadingSettings, setLoadingSettings] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
 
@@ -72,15 +74,23 @@ export function SystemSettingsPage() {
   const tab = parseSettingsTab(searchParams.get('tab'), location.hash);
   const timezoneOptions = useMemo(buildTimezoneOptions, []);
 
-  useEffect(() => {
-    api
-      .adminSettings()
-      .then((cfg) => {
-        setSavedSettings(cfg);
-        setDraft(cfg);
-      })
-      .catch((err) => setError(err instanceof APIError ? err.message : 'Failed to load settings'));
+  const loadSettings = useCallback(async () => {
+    setLoadingSettings(true);
+    setLoadError('');
+    try {
+      const cfg = await api.adminSettings();
+      setSavedSettings(cfg);
+      setDraft(cfg);
+    } catch (err) {
+      setLoadError(err instanceof APIError ? err.message : 'Failed to load settings');
+    } finally {
+      setLoadingSettings(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
 
   const timezoneDirty = useMemo(() => {
     if (!savedSettings || !draft) return false;
@@ -118,6 +128,17 @@ export function SystemSettingsPage() {
   };
 
   if (!draft || !savedSettings) {
+    if (loadError) {
+      return (
+        <div className="space-y-4">
+          <h1 className="text-2xl font-bold">{t('settings.title')}</h1>
+          <Alert variant="destructive">{loadError}</Alert>
+          <Button variant="outline" onClick={() => void loadSettings()} disabled={loadingSettings}>
+            {loadingSettings ? t('common.loading') : t('common.retry')}
+          </Button>
+        </div>
+      );
+    }
     return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
   }
 

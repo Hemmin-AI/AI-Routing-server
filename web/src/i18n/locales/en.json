@@ -435,7 +435,8 @@
     "exportUnsupportedTitle": "Some active filters are not supported by export",
     "exportUnsupportedDesc": "The following filters from the current view are not supported by the export API and will be ignored: {{filters}}. The export may include a broader range of conversations without these conditions. Confirm to continue.",
     "exportUnsupportedConfirm": "I understand unsupported filters are excluded and the export may be broader than the current view.",
-    "exportUnsupportedRequired": "Confirm the exclusion of unsupported filters before exporting."
+    "exportUnsupportedRequired": "Confirm the exclusion of unsupported filters before exporting.",
+    "pageInfo": "Page {{page}} of {{totalPages}}"
   },
   "providers": {
     "title": "Provider Management",
@@ -972,7 +973,8 @@
     "summaryMasking": "Sensitive Data Masking",
     "summarySoftDelete": "Note: Deleting a log from the user portal performs a soft delete (hidden from user view only). Authorized administrators can still view it until retention expiry or hard delete.",
     "emptyTitle": "No legal documents yet",
-    "emptyDesc": "Add notice documents such as Terms of Service and Privacy Policy."
+    "emptyDesc": "Add notice documents such as Terms of Service and Privacy Policy.",
+    "consentOutdated": "Legal documents or the logging policy changed. Please review the updated version and consent again."
   },
   "adminOverview": {
     "subtitle": "Monitor operations status and recent administrator activity at a glance.",

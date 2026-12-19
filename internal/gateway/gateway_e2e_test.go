@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -44,20 +45,24 @@ type testEnv struct {
 func setupGatewayEnv(t *testing.T) *testEnv {
 	t.Helper()
 	ctx := context.Background()
-	pool, err := db.Connect(ctx, "postgres://airouter:airouter@127.0.0.1:5432/airouter_test?sslmode=disable")
+	pool, err := db.OpenIsolatedTestDB(ctx)
+	if errors.Is(err, db.ErrTestDatabaseNotConfigured) {
+		t.Skip("TEST_DATABASE_URL is not set; skipping isolated database test")
+	}
 	if err != nil {
-		t.Fatalf("Connect error: %v", err)
+		t.Fatalf("OpenIsolatedTestDB error: %v", err)
 	}
 	t.Cleanup(pool.Close)
 
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatalf("Migrate error: %v", err)
 	}
-	_, err = pool.Exec(ctx, `
+	err = db.ResetTestDatabase(ctx, pool, `
 		TRUNCATE users, sessions, api_keys, user_balances, quota_usage_periods,
 		         balance_ledger, request_logs, audit_logs, virtual_models,
 		         upstream_models, provider_instances, policy_group_models,
-		         conversation_bodies, response_states, user_legal_consents
+		         conversation_bodies, response_states, user_legal_consents,
+		         billing_reservations
 		RESTART IDENTITY CASCADE;
 		DELETE FROM policy_groups WHERE is_system = false;
 		UPDATE policy_groups

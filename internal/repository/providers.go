@@ -555,12 +555,43 @@ func (r *ProviderRepo) ListVirtualModels(ctx context.Context) ([]domain.VirtualM
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range models {
-		targets, err := r.listTargetsForVirtualModel(ctx, models[i].ID)
-		if err != nil {
+	if len(models) == 0 {
+		return models, nil
+	}
+	// Load all virtual model targets in a single query to avoid N+1 target
+	// lookups when many virtual models are registered.
+	targetRows, err := r.pool.Query(ctx, `
+		SELECT t.id, t.virtual_model_id, t.upstream_model_id, t.priority, t.weight, t.enabled,
+		       u.upstream_model_id, p.id, p.name, p.adapter_type
+		FROM virtual_model_targets t
+		JOIN upstream_models u ON u.id = t.upstream_model_id
+		JOIN provider_instances p ON p.id = u.provider_instance_id
+		ORDER BY t.virtual_model_id, t.priority ASC, t.created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer targetRows.Close()
+	targetsByModel := make(map[uuid.UUID][]domain.VirtualModelTarget, len(models))
+	for targetRows.Next() {
+		var t domain.VirtualModelTarget
+		if err := targetRows.Scan(
+			&t.ID, &t.VirtualModelID, &t.UpstreamModelID, &t.Priority, &t.Weight, &t.Enabled,
+			&t.UpstreamModelCode, &t.ProviderInstanceID, &t.ProviderName, &t.AdapterType,
+		); err != nil {
 			return nil, err
 		}
-		models[i].Targets = targets
+		targetsByModel[t.VirtualModelID] = append(targetsByModel[t.VirtualModelID], t)
+	}
+	if err := targetRows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range models {
+		if targets, ok := targetsByModel[models[i].ID]; ok {
+			models[i].Targets = targets
+		} else {
+			models[i].Targets = []domain.VirtualModelTarget{}
+		}
 	}
 	return models, nil
 }

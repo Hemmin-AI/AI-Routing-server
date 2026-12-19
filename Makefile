@@ -13,7 +13,7 @@ test-race:
 	CGO_ENABLED=1 go test -v -race -p 1 ./...
 
 dev-server: build
-	LISTEN_ADDR?=127.0.0.1:8091 ./bin/ai-routing-server
+	LISTEN_ADDR="$${LISTEN_ADDR:-127.0.0.1:8091}" ./bin/ai-routing-server
 
 docker-build:
 	docker build -t ai-routing-server:latest .

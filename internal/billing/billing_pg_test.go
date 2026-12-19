@@ -2,6 +2,7 @@ package billing_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -17,25 +18,28 @@ import (
 )
 
 func resetTestDB(ctx context.Context, pool *pgxpool.Pool) error {
-	_, err := pool.Exec(ctx, `
+	return db.ResetTestDatabase(ctx, pool, `
 		TRUNCATE users, sessions, api_keys, user_balances, quota_usage_periods,
 		         balance_ledger, request_logs, audit_logs, virtual_models,
-		         upstream_models, provider_instances, policy_group_models
+		         upstream_models, provider_instances, policy_group_models,
+		         billing_reservations
 		RESTART IDENTITY CASCADE;
 		DELETE FROM policy_groups WHERE is_system = false;
 		UPDATE policy_groups SET quota_mode='tokens', quota_limit=0, reset_cycle='monthly_day', reset_day=1, allow_all_models=true WHERE slug='user';
 		UPDATE system_settings SET value_json='true'::jsonb WHERE key='self_signup_enabled';
 		UPDATE system_settings SET value_json='"UTC"'::jsonb WHERE key='timezone';
 	`)
-	return err
 }
 
 func setupTestDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx := context.Background()
-	pool, err := db.Connect(ctx, "postgres://airouter:airouter@127.0.0.1:5432/airouter_test?sslmode=disable")
+	pool, err := db.OpenIsolatedTestDB(ctx)
+	if errors.Is(err, db.ErrTestDatabaseNotConfigured) {
+		t.Skip("TEST_DATABASE_URL is not set; skipping isolated database test")
+	}
 	if err != nil {
-		t.Fatalf("Connect error: %v", err)
+		t.Fatalf("OpenIsolatedTestDB error: %v", err)
 	}
 	t.Cleanup(pool.Close)
 	t.Cleanup(func() {

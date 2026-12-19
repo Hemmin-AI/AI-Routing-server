@@ -596,13 +596,30 @@ func encodeOpenAIChatResponse(res CanonicalResponse, requestedModel string) ([]b
 			"message":       msg,
 			"finish_reason": finishReason,
 		}},
-		"usage": map[string]any{
-			"prompt_tokens":     res.Usage.InputTokens,
-			"completion_tokens": res.Usage.OutputTokens,
-			"total_tokens":      res.Usage.InputTokens + res.Usage.OutputTokens + res.Usage.ReasoningTokens,
-		},
+		"usage": buildOpenAIChatUsage(res.Usage),
 	}
 	return json.Marshal(payload)
+}
+
+// buildOpenAIChatUsage encodes canonical disjoint usage buckets using OpenAI's
+// inclusive convention: prompt_tokens includes cached input tokens and
+// completion_tokens includes reasoning tokens. Each bucket is still counted
+// exactly once in total_tokens.
+func buildOpenAIChatUsage(u domain.UsageTokens) map[string]any {
+	prompt := max(int64(0), u.InputTokens) + max(int64(0), u.CacheReadTokens) + max(int64(0), u.CacheWriteTokens)
+	completion := max(int64(0), u.OutputTokens) + max(int64(0), u.ReasoningTokens)
+	usage := map[string]any{
+		"prompt_tokens":     prompt,
+		"completion_tokens": completion,
+		"total_tokens":      prompt + completion + max(int64(0), u.EmbeddingTokens),
+	}
+	if u.CacheReadTokens > 0 {
+		usage["prompt_tokens_details"] = map[string]any{"cached_tokens": u.CacheReadTokens}
+	}
+	if u.ReasoningTokens > 0 {
+		usage["completion_tokens_details"] = map[string]any{"reasoning_tokens": u.ReasoningTokens}
+	}
+	return usage
 }
 
 func mapOpenAIFinishReason(r string) string {
@@ -926,11 +943,7 @@ func (e *openAIChatSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 				"created": e.created,
 				"model":   e.model,
 				"choices": []any{},
-				"usage": map[string]any{
-					"prompt_tokens":     res.Usage.InputTokens,
-					"completion_tokens": res.Usage.OutputTokens,
-					"total_tokens":      res.Usage.InputTokens + res.Usage.OutputTokens + res.Usage.ReasoningTokens,
-				},
+				"usage":   buildOpenAIChatUsage(res.Usage),
 			})
 		}
 		if _, err := fmt.Fprint(e.w, "data: [DONE]\n\n"); err != nil {
@@ -941,6 +954,25 @@ func (e *openAIChatSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 		}
 	}
 	return nil
+}
+
+func (e *openAIChatSSEEmitter) EmitStreamError(message string) error {
+	if e.finished {
+		return nil
+	}
+	e.finished = true
+	if !e.sentHeader {
+		e.w.Header().Set("Content-Type", "text/event-stream")
+		e.w.Header().Set("Cache-Control", "no-cache")
+		e.w.WriteHeader(http.StatusOK)
+		e.sentHeader = true
+	}
+	return e.writeChunk(map[string]any{
+		"error": map[string]any{
+			"message": message,
+			"type":    "upstream_error",
+		},
+	})
 }
 
 func (e *openAIChatSSEEmitter) Finish() (CanonicalResponse, error) {

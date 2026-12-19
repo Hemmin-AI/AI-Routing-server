@@ -19,6 +19,11 @@ func NewPhase3AuthRepo(pool *pgxpool.Pool) *Phase3AuthRepo {
 	return &Phase3AuthRepo{pool: pool}
 }
 
+// GetPolicyGroupLogging returns logging override flags for the given policy group.
+func (r *Phase3AuthRepo) GetPolicyGroupLogging(ctx context.Context, groupID uuid.UUID) (domain.PolicyGroup, error) {
+	return getPolicyGroupLogging(ctx, r.pool, "WHERE id = $1", groupID)
+}
+
 // Invite links
 
 func (r *Phase3AuthRepo) CreateInvite(ctx context.Context, inv domain.InviteLink) (domain.InviteLink, error) {

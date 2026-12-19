@@ -123,7 +123,16 @@ func decodeGeminiRequest(raw map[string]any, requestedModel string, isStreaming 
 	}
 
 	// Contents -> Messages
-	lastCallIDByName := map[string]string{}
+	pendingCallIDsByName := map[string][]string{}
+	removePendingCallID := func(name, cid string) {
+		queue := pendingCallIDsByName[name]
+		for i, existing := range queue {
+			if existing == cid {
+				pendingCallIDsByName[name] = append(queue[:i], queue[i+1:]...)
+				return
+			}
+		}
+	}
 	if contents, ok := raw["contents"].([]any); ok {
 		for cIdx, cItem := range contents {
 			cm, ok := cItem.(map[string]any)
@@ -172,7 +181,7 @@ func decodeGeminiRequest(raw map[string]any, requestedModel string, isStreaming 
 					if fc, ok := pm["functionCall"].(map[string]any); ok {
 						name := strField(fc, "name")
 						cid := sanitizeToolCallID(strField(fc, "id"), cIdx*10+pIdx)
-						lastCallIDByName[name] = cid
+						pendingCallIDsByName[name] = append(pendingCallIDsByName[name], cid)
 						argsBytes, _ := json.Marshal(fc["args"])
 						msg.Parts = append(msg.Parts, CanonicalPart{
 							Type:          "tool_call",
@@ -184,8 +193,12 @@ func decodeGeminiRequest(raw map[string]any, requestedModel string, isStreaming 
 					if fr, ok := pm["functionResponse"].(map[string]any); ok {
 						name := strField(fr, "name")
 						cid := strField(fr, "id")
-						if cid == "" {
-							cid = lastCallIDByName[name]
+						if cid != "" {
+							// Explicit IDs always win and consume the matching pending call.
+							removePendingCallID(name, cid)
+						} else if queue := pendingCallIDsByName[name]; len(queue) > 0 {
+							cid = queue[0]
+							pendingCallIDsByName[name] = queue[1:]
 						}
 						if cid == "" {
 							cid = sanitizeToolCallID(name, cIdx*10+pIdx)
@@ -760,6 +773,41 @@ func (e *geminiStreamEmitter) Emit(ev CanonicalStreamEvent) error {
 			if e.flusher != nil {
 				e.flusher.Flush()
 			}
+		}
+	}
+	return nil
+}
+
+func (e *geminiStreamEmitter) EmitStreamError(message string) error {
+	if e.finished {
+		return nil
+	}
+	e.finished = true
+	errObj := map[string]any{
+		"error": map[string]any{
+			"code":    http.StatusBadGateway,
+			"message": message,
+			"status":  "UNAVAILABLE",
+		},
+	}
+	if !e.sentHeader && !e.sseMode {
+		e.w.Header().Set("Content-Type", "application/json")
+		e.w.WriteHeader(http.StatusOK)
+		e.sentHeader = true
+		b, err := json.Marshal(errObj)
+		if err != nil {
+			return err
+		}
+		_, err = e.w.Write(b)
+		return err
+	}
+	if err := e.writeChunk(errObj); err != nil {
+		return err
+	}
+	if !e.sseMode && e.sentHeader {
+		_, _ = fmt.Fprint(e.w, "]")
+		if e.flusher != nil {
+			e.flusher.Flush()
 		}
 	}
 	return nil

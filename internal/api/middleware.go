@@ -372,6 +372,8 @@ func mapDomainError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusBadRequest, "invite_invalid", err.Error())
 	case errors.Is(err, domain.ErrEmailVerificationRequired):
 		writeJSONError(w, http.StatusBadRequest, "email_verification_required", err.Error())
+	case errors.Is(err, domain.ErrConsentOutdated):
+		writeJSONError(w, http.StatusConflict, "consent_outdated", err.Error())
 	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrLastAdminProtected), errors.Is(err, domain.ErrSystemGroupProtected):
 		writeJSONError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, domain.ErrValidation):

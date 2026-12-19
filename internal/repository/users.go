@@ -451,6 +451,11 @@ func (r *UserRepo) ListScopedForLogs(ctx context.Context, scope domain.AdminLogS
 	return list, rows.Err()
 }
 
+// GetDefaultPolicyGroupLogging returns logging override flags for the default user group.
+func (r *UserRepo) GetDefaultPolicyGroupLogging(ctx context.Context) (domain.PolicyGroup, error) {
+	return getPolicyGroupLogging(ctx, r.pool, "WHERE is_default_group = true", nil)
+}
+
 // UpdatePolicyGroupAndActive updates a user's group and active state while preventing
 // lockout of the last remaining active administrator.
 func (r *UserRepo) UpdatePolicyGroupAndActive(ctx context.Context, userID uuid.UUID, newGroupID uuid.UUID, isActive bool) (domain.User, error) {

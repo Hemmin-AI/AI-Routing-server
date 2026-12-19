@@ -34,3 +34,29 @@ func mapPGError(err error) error {
 	}
 	return err
 }
+
+// getPolicyGroupLogging returns only the logging override fields needed to
+// compute a consent policy signature for a policy group.
+func getPolicyGroupLogging(ctx context.Context, q DBTX, where string, args ...any) (domain.PolicyGroup, error) {
+	var g domain.PolicyGroup
+	var forceSet, forceVal, choiceSet, choiceVal bool
+	err := q.QueryRow(ctx, `
+		SELECT log_force_override IS NOT NULL, COALESCE(log_force_override, false),
+		       log_user_choice_override IS NOT NULL, COALESCE(log_user_choice_override, false)
+		FROM policy_groups
+		`+where+`
+		LIMIT 1
+	`, args...).Scan(&forceSet, &forceVal, &choiceSet, &choiceVal)
+	if err != nil {
+		return g, mapPGError(err)
+	}
+	if forceSet {
+		v := forceVal
+		g.LogForceOverride = &v
+	}
+	if choiceSet {
+		v := choiceVal
+		g.LogUserChoiceOverride = &v
+	}
+	return g, nil
+}

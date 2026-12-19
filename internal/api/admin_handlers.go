@@ -273,6 +273,23 @@ func (h *AdminHandlers) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "settings.update", "system_settings", "global", updates)
 
+	nextCurrency := currentCfg.DisplayCurrency
+	if req.DisplayCurrency != nil {
+		nextCurrency = strings.ToUpper(strings.TrimSpace(*req.DisplayCurrency))
+	}
+	nextExchangeMode := currentCfg.ExchangeRateMode
+	if req.ExchangeRateMode != nil {
+		nextExchangeMode = strings.TrimSpace(*req.ExchangeRateMode)
+	}
+	currencyChanged := !strings.EqualFold(nextCurrency, currentCfg.DisplayCurrency)
+	modeBecameAuto := nextExchangeMode == "auto" && currentCfg.ExchangeRateMode != "auto"
+	if nextExchangeMode == "auto" && h.refresher != nil &&
+		(currencyChanged || modeBecameAuto || !strings.EqualFold(currentCfg.AutoExchangeRateCurrency, nextCurrency)) {
+		// Fetch the new currency's rate immediately; on failure the mismatched
+		// cached rate is not used because display settings are currency-tagged.
+		_, _ = h.refresher.RefreshNow(r.Context())
+	}
+
 	cfg, err := h.settings.GetTyped(r.Context())
 	if err != nil {
 		mapDomainError(w, err)
@@ -1348,15 +1365,20 @@ func (h *AdminHandlers) TopUpUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		DeltaTokens  int64  `json:"delta_tokens"`
-		DeltaNanoUSD int64  `json:"delta_nano_usd"`
-		Memo         string `json:"memo"`
+		DeltaTokens    int64  `json:"delta_tokens"`
+		DeltaNanoUSD   int64  `json:"delta_nano_usd"`
+		Memo           string `json:"memo"`
+		IdempotencyKey string `json:"idempotency_key"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
 		return
 	}
-	bal, err := h.billing.TopUpUser(r.Context(), actor.ID, id, req.DeltaTokens, req.DeltaNanoUSD, req.Memo)
+	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if idempotencyKey == "" {
+		idempotencyKey = strings.TrimSpace(req.IdempotencyKey)
+	}
+	bal, err := h.billing.TopUpUserIdempotent(r.Context(), actor.ID, id, req.DeltaTokens, req.DeltaNanoUSD, req.Memo, idempotencyKey)
 	if err != nil {
 		mapDomainError(w, err)
 		return
@@ -1778,6 +1800,32 @@ func (h *AdminHandlers) ExportLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Format == "" {
 		req.Format = "messages_jsonl"
+	}
+	if req.UserID != "" {
+		if _, ok := parseUUID(req.UserID); !ok {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid user_id")
+			return
+		}
+	}
+	if req.PolicyGroupID != "" {
+		if _, ok := parseUUID(req.PolicyGroupID); !ok {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid policy_group_id")
+			return
+		}
+	}
+	if req.APIKeyID != "" {
+		if _, ok := parseUUID(req.APIKeyID); !ok {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid api_key_id")
+			return
+		}
+	}
+	if req.From != "" && parseTimeQuery(req.From) == nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid from timestamp")
+		return
+	}
+	if req.To != "" && parseTimeQuery(req.To) == nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid to timestamp")
+		return
 	}
 
 	scope := metadataScopeForActor(actor)

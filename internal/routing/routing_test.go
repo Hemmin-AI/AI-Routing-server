@@ -3,6 +3,7 @@ package routing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/crypto"
@@ -14,9 +15,9 @@ import (
 
 func TestParseModelSuffixAndWildcard(t *testing.T) {
 	cases := []struct {
-		in      string
-		want    string
-		want1M  bool
+		in     string
+		want   string
+		want1M bool
 	}{
 		{"claude-sonnet-4-5[1m]", "claude-sonnet-4-5", true},
 		{"claude-sonnet-4-5[1M]", "claude-sonnet-4-5", true},
@@ -40,16 +41,21 @@ func TestParseModelSuffixAndWildcard(t *testing.T) {
 
 func TestResolverSuffixAliasesAndPermissions(t *testing.T) {
 	ctx := context.Background()
-	pool, err := db.Connect(ctx, "postgres://airouter:airouter@127.0.0.1:5432/airouter_test?sslmode=disable")
+	pool, err := db.OpenIsolatedTestDB(ctx)
+	if errors.Is(err, db.ErrTestDatabaseNotConfigured) {
+		t.Skip("TEST_DATABASE_URL is not set; skipping isolated database test")
+	}
 	if err != nil {
-		t.Fatalf("Connect error: %v", err)
+		t.Fatalf("OpenIsolatedTestDB error: %v", err)
 	}
 	defer pool.Close()
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatalf("Migrate error: %v", err)
 	}
 	// Clean routing tables for isolated test run
-	_, _ = pool.Exec(ctx, "TRUNCATE virtual_models, upstream_models, provider_instances RESTART IDENTITY CASCADE")
+	if err := db.ResetTestDatabase(ctx, pool, "TRUNCATE virtual_models, upstream_models, provider_instances RESTART IDENTITY CASCADE"); err != nil {
+		t.Fatalf("reset routing tables: %v", err)
+	}
 
 	key := make([]byte, 32)
 	for i := range key {

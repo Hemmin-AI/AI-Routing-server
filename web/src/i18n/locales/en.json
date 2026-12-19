@@ -110,7 +110,16 @@
     "codeSentNotice": "A verification code has been sent to your email address.",
     "ssoDivider": "Or sign in with Enterprise SSO",
     "loginWithOIDC": "Sign in with {{provider}} (OIDC)",
-    "loginWithSAML": "Sign in with {{provider}} (SAML)"
+    "loginWithSAML": "Sign in with {{provider}} (SAML)",
+    "invalidCredentials": "Incorrect email or password.",
+    "invalid2FACode": "The verification code is incorrect or has expired.",
+    "accountDisabled": "This account is disabled. Please contact an administrator.",
+    "requestFailed": "Request failed. Please try again.",
+    "emailVerificationRequired": "An email verification code is required or invalid.",
+    "domainNotAllowed": "This email domain is not allowed.",
+    "emailAlreadyRegistered": "This email is already registered.",
+    "invalidEmail": "Please enter a valid email address.",
+    "legalRequired": "Please accept all required legal documents."
   },
   "nav": {
     "userSection": "My Workspace",

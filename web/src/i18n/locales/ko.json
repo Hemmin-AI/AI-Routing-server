@@ -110,7 +110,16 @@
     "codeSentNotice": "인증 코드를 이메일로 발송했습니다. 메일함을 확인해 코드를 입력하세요.",
     "ssoDivider": "또는 엔터프라이즈 SSO 로그인",
     "loginWithOIDC": "{{provider}}(OIDC)로 로그인",
-    "loginWithSAML": "{{provider}}(SAML)로 로그인"
+    "loginWithSAML": "{{provider}}(SAML)로 로그인",
+    "invalidCredentials": "이메일 또는 비밀번호가 올바르지 않습니다.",
+    "invalid2FACode": "인증 코드가 올바르지 않거나 만료되었습니다.",
+    "accountDisabled": "비활성화된 계정입니다. 관리자에게 문의하세요.",
+    "requestFailed": "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "emailVerificationRequired": "이메일 인증 코드가 필요하거나 올바르지 않습니다.",
+    "domainNotAllowed": "허용되지 않은 이메일 도메인입니다.",
+    "emailAlreadyRegistered": "이미 가입된 이메일입니다.",
+    "invalidEmail": "올바른 이메일 주소를 입력해 주세요.",
+    "legalRequired": "필수 약관 또는 고지 문서에 모두 동의해 주세요."
   },
   "nav": {
     "userSection": "내 계정",

@@ -72,6 +72,31 @@ export function AuthPage() {
   const needsSignupLegal = effectiveMode === 'signup' && initialized && legalEnabled && requiredDocs.length > 0;
   const allLegalAccepted = !needsSignupLegal || requiredDocs.every((d) => acceptedDocs[d.id]);
 
+  const authErrorText = (err: unknown, context: 'login' | 'signup' | 'mfa') => {
+    if (!(err instanceof APIError)) return t('auth.requestFailed');
+    if (err.code === 'unauthorized' || err.status === 401) {
+      if (context === 'mfa') return t('auth.invalid2FACode');
+      return t('auth.invalidCredentials');
+    }
+    if (context === 'login' && (err.code === 'forbidden' || err.status === 403)) {
+      return t('auth.accountDisabled');
+    }
+    if (context === 'signup') {
+      if (err.code === 'signup_disabled') return t('auth.signupDisabled');
+      if (err.code === 'invite_invalid') return t('auth.inviteInvalid');
+      if (err.code === 'email_verification_required') return t('auth.emailVerificationRequired');
+      if (err.code === 'domain_not_allowed') return t('auth.domainNotAllowed');
+      if (err.code === 'conflict') return t('auth.emailAlreadyRegistered');
+      if (err.code === 'validation_error') {
+        const lower = err.message.toLowerCase();
+        if (lower.includes('invalid email')) return t('auth.invalidEmail');
+        if (lower.includes('required legal documents')) return t('auth.legalRequired');
+        if (lower.includes('password')) return t('auth.passwordMin');
+      }
+    }
+    return err.message || t('auth.requestFailed');
+  };
+
   const handleSendCode = async () => {
     setError('');
     setSendingCode(true);
@@ -89,6 +114,7 @@ export function AuthPage() {
     e.preventDefault();
     setError('');
     setSubmitting(true);
+    const flow: 'login' | 'signup' | 'mfa' = mfaToken ? 'mfa' : effectiveMode === 'signup' ? 'signup' : 'login';
     try {
       if (mfaToken) {
         await api.verifyLogin2FA({ mfa_token: mfaToken, code: mfaCode.trim() });
@@ -123,7 +149,7 @@ export function AuthPage() {
         await Promise.all([refreshStatus(), refreshProfile()]);
       }
     } catch (err) {
-      setError(err instanceof APIError ? err.message : 'Request failed');
+      setError(authErrorText(err, flow));
     } finally {
       setSubmitting(false);
     }

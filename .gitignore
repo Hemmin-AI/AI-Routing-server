@@ -6,3 +6,10 @@ GEMINI.md
 # MemPalace per-project files (issue #185)
 mempalace.yaml
 entities.json
+
+# Build & local artifacts
+bin/
+.env
+web/node_modules/
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep

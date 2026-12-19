@@ -581,6 +581,11 @@ export const api = {
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
   profile: () => request<ProfileResponse>('/me/profile'),
+  changeMyPassword: (body: { current_password: string; new_password: string }) =>
+    request<{ ok: boolean }>('/me/password', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateMyPreferences: (body: { data_sharing_enabled?: boolean; complete_onboarding?: boolean }) =>
     request<{ user: User; effective_logging: EffectiveLoggingPolicy }>('/me/preferences', {
       method: 'PUT',

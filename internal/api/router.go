@@ -50,6 +50,7 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 
 		mr.Get("/profile", d.Me.Profile)
 		mr.Put("/preferences", d.Me.UpdatePreferences)
+		mr.Post("/password", d.Me.ChangePassword)
 		mr.Post("/legal/consent", d.Me.SubmitLegalConsent)
 
 		mr.Post("/2fa/setup", d.Me.SetupTOTP)

@@ -472,6 +472,23 @@ func (h *MeHandlers) UpdatePreferences(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *MeHandlers) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
+		return
+	}
+	if err := h.authSvc.ChangePassword(r.Context(), user, req.CurrentPassword, req.NewPassword); err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (h *MeHandlers) SubmitLegalConsent(w http.ResponseWriter, r *http.Request) {
 	if h.legal == nil {
 		writeJSONError(w, http.StatusBadRequest, "legal_not_enabled", "Legal documents are not configured")

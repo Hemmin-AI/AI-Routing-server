@@ -25,7 +25,7 @@ import { EmptyState } from '@/components/EmptyState';
 
 export function UsageLogsPage() {
   const { t } = useTranslation();
-  const { display, effectiveLogging } = useAuth();
+  const { display, effectiveLogging, byokEnabled } = useAuth();
   const [keys, setKeys] = useState<APIKey[]>([]);
   const [logs, setLogs] = useState<UserLogEntry[]>([]);
   const [total, setTotal] = useState(0);
@@ -174,11 +174,13 @@ export function UsageLogsPage() {
                 <option value="error">{formatLogStatusLabel(t, 'error')}</option>
                 <option value="aborted">{formatLogStatusLabel(t, 'aborted')}</option>
               </Select>
-              <Select className="w-32" value={byokFilter} onChange={(e) => setByokFilter(e.target.value)}>
-                <option value="">{t('common.all')} (BYOK)</option>
-                <option value="false">{t('logs.sharedOnly')}</option>
-                <option value="true">BYOK</option>
-              </Select>
+              {(byokEnabled || byokFilter !== '' || logs.some((l) => l.is_byok)) && (
+                <Select className="w-32" value={byokFilter} onChange={(e) => setByokFilter(e.target.value)}>
+                  <option value="">{t('common.all')} (BYOK)</option>
+                  <option value="false">{t('logs.sharedOnly')}</option>
+                  <option value="true">BYOK</option>
+                </Select>
+              )}
               <Button variant="outline" size="sm" onClick={loadLogs}>
                 {t('common.refresh')}
               </Button>

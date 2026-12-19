@@ -491,6 +491,13 @@ func (r *UserRepo) UpdatePreferences(ctx context.Context, userID uuid.UUID, data
 	return r.GetWithGroupByID(ctx, userID)
 }
 
+func (r *UserRepo) UpdatePasswordHash(ctx context.Context, userID uuid.UUID, passwordHash string) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1
+	`, userID, passwordHash)
+	return mapPGError(err)
+}
+
 func (r *UserRepo) UpdateConsentedLoggingSignature(ctx context.Context, userID uuid.UUID, sig string) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE users SET consented_logging_signature = $2, updated_at = now() WHERE id = $1

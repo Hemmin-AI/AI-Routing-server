@@ -168,7 +168,18 @@
     "tabSecurity": "Security & 2FA",
     "tabPrivacy": "Privacy & Logging",
     "privacyUnavailable": "Conversation logging policy information is unavailable.",
-    "subtitleWithoutTotp": "Manage your account profile and conversation logging preferences."
+    "subtitleWithoutTotp": "Manage your account profile and conversation logging preferences.",
+    "passwordTitle": "Change Password",
+    "passwordDesc": "Confirm your current password and set a new one.",
+    "currentPassword": "Current password",
+    "newPassword": "New password",
+    "confirmPassword": "Confirm new password",
+    "updatePassword": "Change Password",
+    "passwordChanged": "Password changed successfully.",
+    "currentPasswordWrong": "Current password is incorrect.",
+    "currentPasswordRequired": "Please enter your current password.",
+    "passwordsMismatch": "New password and confirmation do not match.",
+    "ssoPasswordManaged": "Passwords for SSO accounts are managed by your Identity Provider."
   },
   "dashboard": {
     "title": "My Dashboard",
@@ -194,7 +205,14 @@
     "adminSetupNotice": "Administrator initial setup is not complete yet. Check the remaining steps on the Operations Dashboard.",
     "goToAdminDashboard": "Go to Operations Dashboard",
     "recentRequests": "Recent API Requests",
-    "viewAllLogs": "View All"
+    "viewAllLogs": "View All",
+    "serviceUnavailableTitle": "AI service is currently unavailable",
+    "noAllowedModelsNotice": "No models are available yet.",
+    "quotaZeroWarningNoByok": "Ask an administrator to grant quota or add balance.",
+    "quotaZeroWarningByok": "Ask an administrator for quota or register a personal API key.",
+    "serviceUnavailableActionAdmin": "Please ask an administrator for access.",
+    "serviceUnavailableActionByok": "Ask an administrator for quota, or register a personal API key to use BYOK.",
+    "quickStartPrepareDesc": "Prepare an available model and either quota or a BYOK key."
   },
   "keys": {
     "title": "API Key Management",
@@ -217,7 +235,10 @@
     "emptyTitle": "No API keys issued yet",
     "emptyDesc": "Issue your first router API key to use with AI clients.",
     "noPermissionNotice": "Your current policy group does not grant permission to issue router API keys.",
-    "descRouterOnly": "Issue and manage router API keys for your AI clients."
+    "descRouterOnly": "Issue and manage router API keys for your AI clients.",
+    "advancedSettings": "Advanced Settings",
+    "subLimitInvalidTokensError": "Enter an integer of 1 or more (tokens).",
+    "subLimitInvalidUsdError": "Enter at least 0.01 USD with up to two decimal places."
   },
   "byok": {
     "tabTitle": "Personal Provider Keys (BYOK)",
@@ -685,7 +706,7 @@
     "userStep1ReadyDesc": "Your account has available quota or top-up balance for model calls.",
     "userStep2Title": "Issue Your Router API Key",
     "userStep3Title": "Configure Client BaseURL & Key",
-    "userStep3Desc": "Copy the BaseURL snippet below and paste your issued API Key into your CLI or app.",
+    "userStep3Desc": "Connect your client and complete your first successful API call.",
     "expand": "Expand",
     "quickLinksDesc": "Jump quickly to frequently used admin pages."
   },

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { ShieldCheck, UserCircle2, Database } from 'lucide-react';
+import { ShieldCheck, UserCircle2, Database, Lock } from 'lucide-react';
 import { api, APIError } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
+import { Input } from '@/components/ui/input';
 import { Alert } from '@/components/ui/alert';
 import { TotpModal } from '@/components/TotpModal';
 
@@ -31,6 +32,52 @@ export function AccountSecurityPage() {
   const [savingPref, setSavingPref] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [savingPw, setSavingPw] = useState(false);
+  const [pwError, setPwError] = useState('');
+  const [pwNotice, setPwNotice] = useState('');
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwError('');
+    setPwNotice('');
+    if (!currentPw) {
+      setPwError(t('account.currentPasswordRequired'));
+      return;
+    }
+    if (newPw.length < 8) {
+      setPwError(t('auth.passwordMin'));
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setPwError(t('account.passwordsMismatch'));
+      return;
+    }
+    setSavingPw(true);
+    try {
+      await api.changeMyPassword({ current_password: currentPw, new_password: newPw });
+      setCurrentPw('');
+      setNewPw('');
+      setConfirmPw('');
+      setPwNotice(t('account.passwordChanged'));
+    } catch (err) {
+      if (err instanceof APIError && err.code === 'unauthorized') {
+        setPwError(t('account.currentPasswordWrong'));
+      } else if (
+        err instanceof APIError &&
+        err.code === 'validation_error' &&
+        err.message.toLowerCase().includes('password')
+      ) {
+        setPwError(t('auth.passwordMin'));
+      } else {
+        setPwError(err instanceof APIError ? err.message : t('auth.requestFailed'));
+      }
+    } finally {
+      setSavingPw(false);
+    }
+  };
 
   const toggleDataSharing = async (checked: boolean) => {
     setSavingPref(true);
@@ -127,6 +174,66 @@ export function AccountSecurityPage() {
           </dl>
         </CardContent>
       </Card>
+      )}
+
+      {tab === 'profile' && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Lock className="h-5 w-5 text-primary" />
+              {t('account.passwordTitle')}
+            </CardTitle>
+            <CardDescription>{t('account.passwordDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {user?.external_idp ? (
+              <p className="text-xs text-muted-foreground">{t('account.ssoPasswordManaged')}</p>
+            ) : (
+              <form onSubmit={handleChangePassword} className="space-y-3">
+                {pwError && <Alert variant="destructive">{pwError}</Alert>}
+                {pwNotice && <Alert variant="success">{pwNotice}</Alert>}
+                <div className="space-y-1.5">
+                  <Label htmlFor="account-current-password">{t('account.currentPassword')}</Label>
+                  <Input
+                    id="account-current-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={currentPw}
+                    onChange={(e) => setCurrentPw(e.target.value)}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="account-new-password">{t('account.newPassword')}</Label>
+                    <Input
+                      id="account-new-password"
+                      type="password"
+                      autoComplete="new-password"
+                      value={newPw}
+                      onChange={(e) => setNewPw(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="account-confirm-password">{t('account.confirmPassword')}</Label>
+                    <Input
+                      id="account-confirm-password"
+                      type="password"
+                      autoComplete="new-password"
+                      value={confirmPw}
+                      onChange={(e) => setConfirmPw(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">{t('auth.passwordMin')}</p>
+                <div className="flex justify-end">
+                  <Button type="submit" disabled={savingPw}>
+                    {savingPw ? t('common.loading') : t('account.updatePassword')}
+                  </Button>
+                </div>
+              </form>
+            )}
+          </CardContent>
+        </Card>
       )}
 
       {/* 2FA Card */}

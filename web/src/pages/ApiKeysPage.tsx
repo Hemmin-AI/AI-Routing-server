@@ -64,7 +64,9 @@ export function ApiKeysPage() {
   const [forcedModel, setForcedModel] = useState('');
   const [byokMode, setByokMode] = useState<'auto' | 'shared_only' | 'byok_only'>('auto');
   const [subMode, setSubMode] = useState<'none' | 'tokens' | 'usd'>('none');
-  const [subValueStr, setSubValueStr] = useState('0');
+  const [subTokensInput, setSubTokensInput] = useState('1000');
+  const [subUsdInput, setSubUsdInput] = useState('10');
+  const [createError, setCreateError] = useState('');
   const [rawCreatedKey, setRawCreatedKey] = useState('');
   const [copied, setCopied] = useState(false);
 
@@ -81,6 +83,39 @@ export function ApiKeysPage() {
   const [bModelsText, setBModelsText] = useState('');
   const [bPrefer, setBPrefer] = useState(true);
   const [bEnabled, setBEnabled] = useState(true);
+
+  const subValueStr = subMode === 'usd' ? subUsdInput : subTokensInput;
+  const updateSubValue = (v: string) => {
+    if (subMode === 'usd') setSubUsdInput(v);
+    else setSubTokensInput(v);
+  };
+  const subNum = Number(subValueStr);
+  const subUsdFormatValid = /^\d+(\.\d{1,2})?$/.test(subValueStr.trim());
+  const subValueInvalid =
+    subMode !== 'none' &&
+    (subValueStr.trim() === '' ||
+      !Number.isFinite(subNum) ||
+      (subMode === 'tokens'
+        ? !Number.isInteger(subNum) || subNum < 1
+        : !subUsdFormatValid || subNum < 0.01));
+
+  const resetCreateForm = () => {
+    setName('');
+    setForcedModel('');
+    setByokMode('auto');
+    setSubMode('none');
+    setSubTokensInput('1000');
+    setSubUsdInput('10');
+    setCreateError('');
+  };
+  const openCreateDialog = () => {
+    resetCreateForm();
+    setCreateOpen(true);
+  };
+  const closeCreateDialog = () => {
+    setCreateOpen(false);
+    resetCreateForm();
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -115,29 +150,33 @@ export function ApiKeysPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setCreateError('');
+    if (subValueInvalid) {
+      setCreateError(
+        subMode === 'tokens'
+          ? t('keys.subLimitInvalidTokensError')
+          : t('keys.subLimitInvalidUsdError'),
+      );
+      return;
+    }
     let val = 0;
-    if (subMode === 'tokens') val = Math.max(0, Math.round(Number(subValueStr) || 0));
-    if (subMode === 'usd') val = Math.max(0, usdToNanoUSD(Number(subValueStr) || 0));
+    if (subMode === 'tokens') val = Math.round(subNum);
+    if (subMode === 'usd') val = usdToNanoUSD(subNum);
 
     try {
       const res = await api.createMyKey({
         name,
         forced_model: forcedModel.trim(),
-        byok_mode: byokMode,
+        byok_mode: byokEnabled ? byokMode : 'shared_only',
         sub_limit_mode: subMode,
         sub_limit_value: val,
       });
-      setCreateOpen(false);
-      setName('');
-      setForcedModel('');
-      setByokMode('auto');
-      setSubMode('none');
-      setSubValueStr('0');
       setRawCreatedKey(res.raw_key);
       setCopied(false);
+      closeCreateDialog();
       await load();
     } catch (err) {
-      setError(err instanceof APIError ? err.message : 'Failed to create key');
+      setCreateError(err instanceof APIError ? err.message : 'Failed to create key');
     }
   };
 
@@ -266,7 +305,7 @@ export function ApiKeysPage() {
               <CardDescription>{t('keys.keyCount', { count: keys.length })}</CardDescription>
             </div>
             {hasRouterPerm && keys.length > 0 && (
-              <Button onClick={() => setCreateOpen(true)}>
+              <Button onClick={openCreateDialog}>
                 <Plus className="h-4 w-4" />
                 {t('keys.issue')}
               </Button>
@@ -283,7 +322,7 @@ export function ApiKeysPage() {
                 title={t('keys.emptyTitle')}
                 description={t('keys.emptyDesc')}
                 action={
-                  <Button onClick={() => setCreateOpen(true)}>
+                  <Button onClick={openCreateDialog}>
                     <Plus className="h-4 w-4" />
                     {t('keys.issue')}
                   </Button>
@@ -607,12 +646,19 @@ export function ApiKeysPage() {
         </Card>
       )}
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent>
+      <Dialog
+        open={createOpen}
+        onOpenChange={(open) => {
+          if (open) setCreateOpen(true);
+          else closeCreateDialog();
+        }}
+      >
+        <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>{t('keys.issue')}</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreate} className="space-y-4">
+            {createError && <Alert variant="destructive">{createError}</Alert>}
             <div className="space-y-1.5">
               <Label>{t('keys.keyName')}</Label>
               <Input
@@ -622,48 +668,67 @@ export function ApiKeysPage() {
                 placeholder={t('keys.keyNamePlaceholder')}
               />
             </div>
-            <div className="space-y-1.5">
-              <Label>{t('keys.forcedModel')}</Label>
-              <Input
-                value={forcedModel}
-                onChange={(e) => setForcedModel(e.target.value)}
-                placeholder={t('keys.forcedModelPlaceholder')}
-              />
-              <p className="text-xs text-muted-foreground">{t('keys.forcedModelDesc')}</p>
-            </div>
-            <div className="space-y-1.5">
-              <Label>{t('byok.modeLabel')}</Label>
-              <Select
-                value={byokMode}
-                onChange={(e) => setByokMode(e.target.value as 'auto' | 'shared_only' | 'byok_only')}
-              >
-                <option value="auto">{t('byok.mode_auto')}</option>
-                <option value="shared_only">{t('byok.mode_shared_only')}</option>
-                <option value="byok_only">{t('byok.mode_byok_only')}</option>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>{t('keys.subLimitMode')}</Label>
-              <Select value={subMode} onChange={(e) => setSubMode(e.target.value as 'none' | 'tokens' | 'usd')}>
-                <option value="none">{t('common.none')}</option>
-                <option value="tokens">{t('common.tokens')}</option>
-                <option value="usd">USD ($)</option>
-              </Select>
-            </div>
-            {subMode !== 'none' && (
-              <div className="space-y-1.5">
-                <Label>{t('keys.subLimitValue')}</Label>
-                <Input
-                  type="number"
-                  step={subMode === 'usd' ? '0.01' : '1'}
-                  min="0"
-                  value={subValueStr}
-                  onChange={(e) => setSubValueStr(e.target.value)}
-                />
+            <details className="rounded-md border bg-muted/20 p-3">
+              <summary className="cursor-pointer text-sm font-medium">{t('keys.advancedSettings')}</summary>
+              <div className="space-y-3 mt-3">
+                <div className="space-y-1.5">
+                  <Label>{t('keys.forcedModel')}</Label>
+                  <Input
+                    value={forcedModel}
+                    onChange={(e) => setForcedModel(e.target.value)}
+                    placeholder={t('keys.forcedModelPlaceholder')}
+                  />
+                  <p className="text-xs text-muted-foreground">{t('keys.forcedModelDesc')}</p>
+                </div>
+                {byokEnabled && (
+                  <div className="space-y-1.5">
+                    <Label>{t('byok.modeLabel')}</Label>
+                    <Select
+                      value={byokMode}
+                      onChange={(e) => setByokMode(e.target.value as 'auto' | 'shared_only' | 'byok_only')}
+                    >
+                      <option value="auto">{t('byok.mode_auto')}</option>
+                      <option value="shared_only">{t('byok.mode_shared_only')}</option>
+                      <option value="byok_only">{t('byok.mode_byok_only')}</option>
+                    </Select>
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <Label>{t('keys.subLimitMode')}</Label>
+                  <Select
+                    value={subMode}
+                    onChange={(e) => setSubMode(e.target.value as 'none' | 'tokens' | 'usd')}
+                  >
+                    <option value="none">{t('common.none')}</option>
+                    <option value="tokens">{t('common.tokens')}</option>
+                    <option value="usd">USD ($)</option>
+                  </Select>
+                </div>
+                {subMode !== 'none' && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="api-key-sub-limit">{t('keys.subLimitValue')}</Label>
+                    <Input
+                      id="api-key-sub-limit"
+                      type="number"
+                      step={subMode === 'usd' ? '0.01' : '1'}
+                      min={subMode === 'usd' ? '0.01' : '1'}
+                      value={subValueStr}
+                      aria-invalid={subValueInvalid}
+                      onChange={(e) => updateSubValue(e.target.value)}
+                    />
+                    {subValueInvalid && (
+                      <p className="text-xs text-destructive">
+                        {subMode === 'tokens'
+                          ? t('keys.subLimitInvalidTokensError')
+                          : t('keys.subLimitInvalidUsdError')}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
-            )}
+            </details>
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
+              <Button type="button" variant="outline" onClick={closeCreateDialog}>
                 {t('common.cancel')}
               </Button>
               <Button type="submit">{t('common.create')}</Button>

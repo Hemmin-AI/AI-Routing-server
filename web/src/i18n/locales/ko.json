@@ -168,7 +168,18 @@
     "tabSecurity": "보안 · 2단계 인증",
     "tabPrivacy": "개인정보 · 기록",
     "privacyUnavailable": "대화 기록 정책 정보를 불러올 수 없습니다.",
-    "subtitleWithoutTotp": "내 계정 정보와 대화 기록·데이터 공유 설정을 관리합니다."
+    "subtitleWithoutTotp": "내 계정 정보와 대화 기록·데이터 공유 설정을 관리합니다.",
+    "passwordTitle": "비밀번호 변경",
+    "passwordDesc": "현재 비밀번호를 확인한 뒤 새 비밀번호로 변경합니다.",
+    "currentPassword": "현재 비밀번호",
+    "newPassword": "새 비밀번호",
+    "confirmPassword": "새 비밀번호 확인",
+    "updatePassword": "비밀번호 변경",
+    "passwordChanged": "비밀번호가 변경되었습니다.",
+    "currentPasswordWrong": "현재 비밀번호가 올바르지 않습니다.",
+    "currentPasswordRequired": "현재 비밀번호를 입력해 주세요.",
+    "passwordsMismatch": "새 비밀번호와 확인 값이 일치하지 않습니다.",
+    "ssoPasswordManaged": "SSO 계정의 비밀번호는 연결된 IdP에서 관리됩니다."
   },
   "dashboard": {
     "title": "내 대시보드",
@@ -194,7 +205,14 @@
     "adminSetupNotice": "관리자 초기 설정이 아직 완료되지 않았습니다. 운영 대시보드에서 남은 단계를 확인할 수 있습니다.",
     "goToAdminDashboard": "운영 대시보드로 이동",
     "recentRequests": "최근 API 요청",
-    "viewAllLogs": "전체 보기"
+    "viewAllLogs": "전체 보기",
+    "serviceUnavailableTitle": "현재 AI 서비스를 사용할 수 없습니다",
+    "noAllowedModelsNotice": "사용 가능한 모델이 아직 없습니다.",
+    "quotaZeroWarningNoByok": "관리자에게 할당량 또는 잔액 충전을 요청하세요.",
+    "quotaZeroWarningByok": "관리자에게 할당량을 요청하거나 개인 API Key를 등록하세요.",
+    "serviceUnavailableActionAdmin": "관리자에게 사용 권한을 요청해 주세요.",
+    "serviceUnavailableActionByok": "관리자에게 사용 권한을 요청하거나, 개인 API Key를 등록해 BYOK로 사용할 수 있습니다.",
+    "quickStartPrepareDesc": "사용 가능한 모델과 할당량 또는 BYOK 키를 준비합니다."
   },
   "keys": {
     "title": "API Key 관리",
@@ -217,7 +235,10 @@
     "emptyTitle": "발급된 API Key가 없습니다",
     "emptyDesc": "AI 클라이언트에서 사용할 첫 번째 라우터 API Key를 발급해 보세요.",
     "noPermissionNotice": "현재 소속된 정책 그룹에는 라우터 API Key 발급 권한이 없습니다.",
-    "descRouterOnly": "AI 클라이언트에서 사용할 라우터 API Key를 발급하고 관리합니다."
+    "descRouterOnly": "AI 클라이언트에서 사용할 라우터 API Key를 발급하고 관리합니다.",
+    "advancedSettings": "고급 설정",
+    "subLimitInvalidTokensError": "1 이상의 정수(토큰)를 입력해 주세요.",
+    "subLimitInvalidUsdError": "0.01 USD 이상의 금액을 소수점 둘째 자리까지 입력해 주세요."
   },
   "byok": {
     "tabTitle": "개인 프로바이더 키 (BYOK)",
@@ -685,7 +706,7 @@
     "userStep1ReadyDesc": "모델을 호출할 수 있는 할당량 또는 충전 잔액이 준비되어 있습니다.",
     "userStep2Title": "내 라우터 API Key 발급",
     "userStep3Title": "AI 클라이언트에 BaseURL과 키 입력",
-    "userStep3Desc": "아래 클라이언트 연결 예시의 BaseURL과 발급받은 키를 CLI 또는 웹 도구에 설정하세요.",
+    "userStep3Desc": "클라이언트를 연결하고 최초 API 호출에 성공하면 완료됩니다.",
     "expand": "펼치기",
     "quickLinksDesc": "자주 사용하는 관리 화면으로 빠르게 이동합니다."
   },

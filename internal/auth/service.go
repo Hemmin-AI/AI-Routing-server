@@ -540,6 +540,31 @@ func (s *Service) DisableUserTOTP(ctx context.Context, user domain.User, passwor
 	return nil
 }
 
+func (s *Service) ChangePassword(ctx context.Context, user domain.User, currentPassword, newPassword string) error {
+	fresh, err := s.users.GetWithGroupByID(ctx, user.ID)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(fresh.PasswordHash) == "" {
+		return fmt.Errorf("%w: password login is not enabled for this account", domain.ErrValidation)
+	}
+	ok, err := crypto.VerifyPassword(currentPassword, fresh.PasswordHash)
+	if err != nil || !ok {
+		return domain.ErrUnauthorized
+	}
+	newHash, err := crypto.HashPassword(newPassword)
+	if err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrValidation, err)
+	}
+	if err := s.users.UpdatePasswordHash(ctx, fresh.ID, newHash); err != nil {
+		return err
+	}
+	if s.logs != nil {
+		_ = s.logs.InsertAuditLog(ctx, &fresh.ID, "auth.password_changed", "user", fresh.ID.String(), nil)
+	}
+	return nil
+}
+
 // OIDC / SAML SSO flows
 
 func (s *Service) StartOIDCLogin(ctx context.Context, origin string) (string, error) {

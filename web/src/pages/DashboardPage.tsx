@@ -40,6 +40,7 @@ export function DashboardPage() {
   const [activeKeyCount, setActiveKeyCount] = useState(0);
   const [usageBlocked, setUsageBlocked] = useState(false);
   const [recentLogs, setRecentLogs] = useState<UserLogEntry[]>([]);
+  const [hasEnabledByokKey, setHasEnabledByokKey] = useState(false);
 
   const canRouterKeys = hasPermission('self.keys');
   const canUseKeys = canRouterKeys || byokEnabled;
@@ -57,6 +58,17 @@ export function DashboardPage() {
       api.adminSummary().then(setAdminSummary).catch(() => {});
     }
   }, [canSetupAdmin, canRouterKeys]);
+
+  useEffect(() => {
+    if (!byokEnabled) {
+      setHasEnabledByokKey(false);
+      return;
+    }
+    api
+      .myBYOK()
+      .then((res) => setHasEnabledByokKey((res.byok_keys || []).some((k) => k.enabled)))
+      .catch(() => setHasEnabledByokKey(false));
+  }, [byokEnabled]);
 
   useEffect(() => {
     if (effectiveLogging && !effectiveLogging.self_usage_allowed) {
@@ -105,12 +117,27 @@ export function DashboardPage() {
       adminSummary.virtual_model_count === 0 ||
       activeKeyCount === 0);
 
+  const hasAllowedModels = (data?.allowed_models?.length ?? 0) > 0;
+  const hasQuotaOrBalance = Boolean(data && !isBlockedZero);
+  const byokReady = byokEnabled && hasEnabledByokKey;
+  const serviceReady = hasAllowedModels && (hasQuotaOrBalance || byokReady);
+  const hasActiveKey = activeKeyCount > 0;
+  const hasSuccessfulRequest =
+    recentLogs.some((l) => l.status === 'success') ||
+    (data?.shared_usage?.total_requests ?? 0) + (data?.byok_usage?.total_requests ?? 0) > 0;
+  const unavailableReasons: string[] = [];
+  if (data) {
+    if (!hasAllowedModels) unavailableReasons.push(t('dashboard.noAllowedModelsNotice'));
+    if (!hasQuotaOrBalance && !byokReady) {
+      unavailableReasons.push(byokEnabled ? t('dashboard.quotaZeroWarningByok') : t('dashboard.quotaZeroWarningNoByok'));
+    }
+  }
   const checklistSteps: ChecklistStep[] = [
     {
       id: 'quota',
       title: t('checklist.userStep1Title'),
-      desc: isBlockedZero ? t('dashboard.quotaZeroWarning') : t('checklist.userStep1ReadyDesc'),
-      done: !isBlockedZero,
+      desc: serviceReady ? t('checklist.userStep1ReadyDesc') : t('dashboard.quickStartPrepareDesc'),
+      done: serviceReady,
     },
     ...(canUseKeys
       ? [
@@ -120,7 +147,7 @@ export function DashboardPage() {
             desc: canRouterKeys
               ? t('checklist.adminStep4Desc', { count: activeKeyCount })
               : t('byok.desc'),
-            done: activeKeyCount > 0,
+            done: hasActiveKey,
             to: canRouterKeys ? '/keys' : '/keys?tab=byok',
             actionLabel: canRouterKeys ? t('nav.apiKeys') : t('byok.addKey'),
           },
@@ -130,7 +157,7 @@ export function DashboardPage() {
       id: 'connect',
       title: t('checklist.userStep3Title'),
       desc: t('checklist.userStep3Desc'),
-      done: activeKeyCount > 0 && (data?.allowed_models?.length ?? 0) > 0,
+      done: hasSuccessfulRequest,
     },
   ];
 
@@ -141,7 +168,23 @@ export function DashboardPage() {
         {g && <Badge variant="secondary">{g.name}</Badge>}
       </div>
 
-      {isBlockedZero && <Alert variant="warning">{t('dashboard.quotaZeroWarning')}</Alert>}
+      {unavailableReasons.length > 0 && (
+        <Alert variant="warning">
+          <div className="space-y-1.5 text-sm">
+            <div className="font-semibold">{t('dashboard.serviceUnavailableTitle')}</div>
+            <ul className="list-disc pl-5 text-xs space-y-0.5">
+              {unavailableReasons.map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+            <div className="text-xs">
+              {byokEnabled
+                ? t('dashboard.serviceUnavailableActionByok')
+                : t('dashboard.serviceUnavailableActionAdmin')}
+            </div>
+          </div>
+        </Alert>
+      )}
       {usageBlocked && <Alert variant="warning">{t('dashboard.usageViewDisabled')}</Alert>}
 
       {adminSetupNeeded && (
@@ -155,11 +198,14 @@ export function DashboardPage() {
         </Alert>
       )}
 
-      {!isAdmin && canUseKeys && activeKeyCount === 0 && (
+      {!isAdmin && canUseKeys && data && (
         <QuickStartChecklist
           title={t('checklist.userTitle')}
           description={t('checklist.userDesc')}
           steps={checklistSteps}
+          collapsible
+          defaultOpen={false}
+          hideWhenComplete
         />
       )}
 

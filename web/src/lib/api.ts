@@ -288,6 +288,20 @@ export interface ProviderInstance {
   updated_at: string;
 }
 
+export interface DiscoveredProviderModel {
+  id: string;
+  display_name?: string;
+  owned_by?: string;
+}
+
+export interface ProviderModelImportResult {
+  created_upstream: number;
+  skipped_upstream: number;
+  created_virtual: number;
+  skipped_virtual: number;
+  virtual_model_names?: string[];
+}
+
 export interface UpstreamModel {
   id: string;
   provider_instance_id: string;
@@ -701,6 +715,22 @@ export const api = {
     request<ProviderInstance>(`/admin/providers/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteProvider: (id: string) =>
     request<{ ok: boolean }>(`/admin/providers/${id}`, { method: 'DELETE' }),
+  discoverProviderModels: (id: string) =>
+    request<{ provider_id: string; models: DiscoveredProviderModel[] }>(
+      `/admin/providers/${id}/discover-models`,
+      { method: 'POST' },
+    ),
+  importProviderModels: (
+    id: string,
+    body: {
+      models: Array<{ upstream_model_id: string; display_name?: string }>;
+      create_virtual_models: boolean;
+    },
+  ) =>
+    request<ProviderModelImportResult>(`/admin/providers/${id}/models/import`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   adminUpstreamModels: () => request<{ upstream_models: UpstreamModel[] }>('/admin/upstream-models'),
   createUpstreamModel: (body: unknown) =>

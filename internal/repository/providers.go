@@ -3,10 +3,13 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -259,6 +262,99 @@ func (r *ProviderRepo) UpdateUpstreamModel(ctx context.Context, m domain.Upstrea
 		return m, domain.ErrNotFound
 	}
 	return r.GetUpstreamModel(ctx, m.ID)
+}
+
+// UpstreamModelImportItem describes one model selected for import from a provider.
+type UpstreamModelImportItem struct {
+	UpstreamModelID string
+	DisplayName     string
+}
+
+// ModelImportResult reports how many upstream and virtual models were created or skipped.
+type ModelImportResult struct {
+	CreatedUpstream   int      `json:"created_upstream"`
+	SkippedUpstream   int      `json:"skipped_upstream"`
+	CreatedVirtual    int      `json:"created_virtual"`
+	SkippedVirtual    int      `json:"skipped_virtual"`
+	VirtualModelNames []string `json:"virtual_model_names,omitempty"`
+}
+
+// ImportUpstreamModels inserts upstream models for a provider, skipping models that
+// already exist for that provider. When createVirtualModels is true, a virtual model
+// with the same name is also created (with the upstream model as its sole target)
+// unless a virtual model with that name already exists.
+func (r *ProviderRepo) ImportUpstreamModels(ctx context.Context, providerID uuid.UUID, items []UpstreamModelImportItem, createVirtualModels bool) (ModelImportResult, error) {
+	res := ModelImportResult{}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return res, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, item := range items {
+		modelID := strings.TrimSpace(item.UpstreamModelID)
+		if modelID == "" {
+			continue
+		}
+		display := strings.TrimSpace(item.DisplayName)
+		if display == "" {
+			display = modelID
+		}
+		newID := uuid.New()
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO upstream_models (id, provider_instance_id, upstream_model_id, display_name, enabled)
+			VALUES ($1, $2, $3, $4, true)
+			ON CONFLICT (provider_instance_id, upstream_model_id) DO NOTHING
+		`, newID, providerID, modelID, display)
+		if err != nil {
+			return res, mapPGError(err)
+		}
+		var upstreamID uuid.UUID
+		if tag.RowsAffected() > 0 {
+			res.CreatedUpstream++
+			upstreamID = newID
+		} else {
+			res.SkippedUpstream++
+			if err := tx.QueryRow(ctx, `
+				SELECT id FROM upstream_models WHERE provider_instance_id = $1 AND upstream_model_id = $2
+			`, providerID, modelID).Scan(&upstreamID); err != nil {
+				return res, mapPGError(err)
+			}
+		}
+
+		if !createVirtualModels {
+			continue
+		}
+		var existingVM uuid.UUID
+		err = tx.QueryRow(ctx, `SELECT id FROM virtual_models WHERE name = $1`, modelID).Scan(&existingVM)
+		if err == nil {
+			res.SkippedVirtual++
+			continue
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return res, mapPGError(err)
+		}
+		vmID := uuid.New()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO virtual_models (id, name, description, aliases, unsupported_feature_policy, enabled)
+			VALUES ($1, $2, '', '{}'::text[], 'error', true)
+		`, vmID, modelID); err != nil {
+			return res, mapPGError(err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO virtual_model_targets (id, virtual_model_id, upstream_model_id, priority, weight, enabled)
+			VALUES ($1, $2, $3, 100, 100, true)
+		`, uuid.New(), vmID, upstreamID); err != nil {
+			return res, mapPGError(err)
+		}
+		res.CreatedVirtual++
+		res.VirtualModelNames = append(res.VirtualModelNames, modelID)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return res, err
+	}
+	return res, nil
 }
 
 func (r *ProviderRepo) DeleteUpstreamModel(ctx context.Context, id uuid.UUID) error {

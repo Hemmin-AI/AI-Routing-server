@@ -19,6 +19,8 @@ interface UsagePayload {
   period_end?: string;
   period_used_tokens: number;
   period_used_nano_usd: number;
+  period_reserved_tokens?: number;
+  period_reserved_usd?: number;
   topup_tokens: number;
   topup_nano_usd: number;
   allowed_models: string[];
@@ -148,6 +150,22 @@ export function DashboardPage() {
               data.period_used_nano_usd >= g.quota_limit &&
               !hasAnyTopupBalance)),
       );
+  const reservedQuotaRaw = data
+    ? g?.quota_mode === 'usd'
+      ? (data.period_reserved_usd ?? 0)
+      : (data.period_reserved_tokens ?? 0)
+    : 0;
+  const hasReservedQuota = Boolean(
+    data && g && g.quota_mode !== 'unlimited' && (g.quota_limit ?? 0) > 0 && reservedQuotaRaw > 0,
+  );
+  const quotaUsedRaw = data
+    ? g?.quota_mode === 'usd'
+      ? data.period_used_nano_usd
+      : data.period_used_tokens
+    : 0;
+  const quotaRemainingRaw = Math.max(0, (g?.quota_limit ?? 0) - quotaUsedRaw - reservedQuotaRaw);
+  const formatQuotaValue = (value: number) =>
+    g?.quota_mode === 'usd' ? formatCost(value, data?.display) : formatTokens(value);
   const hasTopupBalance = data?.has_topup_balance ?? hasAnyTopupBalance;
   const hasQuotaOrBalance = data
     ? data.has_available_quota_or_balance ?? Boolean(!isBlockedZero && !quotaExhausted)
@@ -177,13 +195,25 @@ export function DashboardPage() {
           g.quota_mode === 'usd' && data.display
             ? formatCost(g.quota_limit, data.display)
             : formatTokens(g.quota_limit);
-        unavailableReasons.push(
-          t('dashboard.quotaExhaustedNotice', {
-            used: usedLabel,
-            limit: limitLabel,
-            reset: data.period_end ? formatDateTime(data.period_end) : '-',
-          }),
-        );
+        const resetLabel = data.period_end ? formatDateTime(data.period_end) : '-';
+        if (hasReservedQuota) {
+          unavailableReasons.push(
+            t('dashboard.quotaExhaustedNoticeReserved', {
+              used: usedLabel,
+              reserved: formatQuotaValue(reservedQuotaRaw),
+              limit: limitLabel,
+              reset: resetLabel,
+            }),
+          );
+        } else {
+          unavailableReasons.push(
+            t('dashboard.quotaExhaustedNotice', {
+              used: usedLabel,
+              limit: limitLabel,
+              reset: resetLabel,
+            }),
+          );
+        }
       } else {
         unavailableReasons.push(
           byokEnabled ? t('dashboard.quotaZeroWarningByok') : t('dashboard.quotaZeroWarningNoByok'),
@@ -250,7 +280,7 @@ export function DashboardPage() {
           </div>
         </Alert>
       )}
-      {quotaExhausted && hasTopupBalance && hasQuotaOrBalance && (
+      {quotaExhausted && hasTopupBalance && hasQuotaOrBalance && hasAllowedModels && (
         <Alert variant="warning">
           <div className="space-y-1 text-xs">
             <div className="font-semibold">{t('dashboard.quotaExhaustedTopupTitle')}</div>
@@ -323,11 +353,29 @@ export function DashboardPage() {
                         : `${formatCost(data.period_used_nano_usd, data.display)} / ${formatCost(g.quota_limit, data.display)}`}
               </CardTitle>
             </CardHeader>
-            <CardContent className="text-xs text-muted-foreground space-y-0.5">
-              <div>
-                {formatTokens(data.period_used_tokens)} {t('common.tokens')} ·{' '}
-                {formatCost(data.period_used_nano_usd, data.display)}
-              </div>
+            <CardContent className="text-xs text-muted-foreground space-y-1">
+              {hasReservedQuota ? (
+                <div className="space-y-1 rounded-md border bg-muted/20 p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>{t('dashboard.quotaUsedLabel')}</span>
+                    <span className="font-medium text-foreground">{formatQuotaValue(quotaUsedRaw)}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span>{t('dashboard.quotaInFlightLabel')}</span>
+                    <span className="font-medium text-foreground">{formatQuotaValue(reservedQuotaRaw)}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span>{t('dashboard.quotaAvailableLabel')}</span>
+                    <span className="font-medium text-foreground">{formatQuotaValue(quotaRemainingRaw)}</span>
+                  </div>
+                  <p className="pt-1 text-[11px] text-muted-foreground">{t('dashboard.quotaReservedNote')}</p>
+                </div>
+              ) : (
+                <div>
+                  {formatTokens(data.period_used_tokens)} {t('common.tokens')} ·{' '}
+                  {formatCost(data.period_used_nano_usd, data.display)}
+                </div>
+              )}
               {data.byok_usage && data.byok_usage.total_requests > 0 && (
                 <div className="text-primary">
                   {t('byok.usageSummary', {

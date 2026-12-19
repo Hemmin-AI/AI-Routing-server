@@ -220,7 +220,12 @@
     "quickStartPrepareDescNoByok": "Prepare an available model and quota.",
     "copyBaseUrl": "Copy Base URL",
     "quotaExhaustedTopupTitle": "Default quota is exhausted",
-    "quotaExhaustedTopupDesc": "You have used all default quota for this period. You can continue using your top-up balance ({{balance}})."
+    "quotaExhaustedTopupDesc": "You have used all default quota for this period. You can continue using your top-up balance ({{balance}}).",
+    "quotaUsedLabel": "Used",
+    "quotaInFlightLabel": "In Progress",
+    "quotaAvailableLabel": "Available",
+    "quotaReservedNote": "Available quota may change once in-flight requests complete.",
+    "quotaExhaustedNoticeReserved": "Default quota is exhausted or reserved by in-flight requests (used {{used}} / in progress {{reserved}} / limit {{limit}}, next reset {{reset}})."
   },
   "keys": {
     "title": "API Key Management",
@@ -419,7 +424,28 @@
     "emptyHint": "After registering a provider, add upstream models and pricing, then link virtual models.",
     "upstreamEmptyTitle": "No upstream models registered yet",
     "upstreamEmptyDesc": "Add the actual model IDs and token pricing you want to call from providers.",
-    "upstreamNeedsProvider": "Register a provider instance first before adding upstream models."
+    "upstreamNeedsProvider": "Register a provider instance first before adding upstream models.",
+    "discoverModels": "Import Models",
+    "discoverTitle": "Import Models from Provider",
+    "discoverDesc": "Calls the provider's model listing API with the saved credentials to show models currently available.",
+    "discoverLoading": "Loading model list...",
+    "discoverLoadFailed": "Failed to load the provider model list.",
+    "discoverImportFailed": "Failed to add the selected models.",
+    "discoverEmpty": "The provider returned no models.",
+    "discoverNoMatch": "No models match your search.",
+    "discoverSearchPlaceholder": "Search model ID",
+    "discoverSelectAll": "Select all new",
+    "discoverClearAll": "Clear selection",
+    "discoverTotal": "{{count}} models found",
+    "discoverSelectedCount": "{{count}} selected",
+    "discoverAlreadyRegistered": "Already added",
+    "discoverCreateVirtual": "Also create virtual models with the same name",
+    "discoverPricingNote": "Imported models are added with zero pricing. Edit prices in the upstream model list as needed.",
+    "discoverRetry": "Reload",
+    "discoverImportAction": "Add Selected ({{count}})",
+    "discoverImported": "Added {{upstream}} upstream models and {{virtual}} virtual models.",
+    "discoverImportSkippedNote": "Skipped {{count}} items that already existed.",
+    "discoverPermissionReadOnly": "Model management permission is required to import models."
   },
   "models": {
     "title": "Virtual Models & Aliases",

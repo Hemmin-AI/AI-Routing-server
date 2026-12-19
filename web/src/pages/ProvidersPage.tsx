@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Pencil, Plug, Plus, Trash2 } from 'lucide-react';
-import { api, APIError, type ProviderInstance, type UpstreamModel } from '@/lib/api';
+import { Download, Pencil, Plug, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { api, APIError, type DiscoveredProviderModel, type ProviderInstance, type UpstreamModel } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatMTokToUSDInput, parseUSDInputToMTokNano } from '@/lib/currency';
 import { formatAdapterLabel, formatAuthTypeLabel } from '@/lib/labels';
@@ -98,6 +98,17 @@ export function ProvidersPage() {
   const [umLongOut, setUmLongOut] = useState('0');
   const [umEnabled, setUmEnabled] = useState(true);
 
+  const [dmOpen, setDmOpen] = useState(false);
+  const [dmProviderID, setDmProviderID] = useState('');
+  const [dmModels, setDmModels] = useState<DiscoveredProviderModel[]>([]);
+  const [dmLoading, setDmLoading] = useState(false);
+  const [dmImporting, setDmImporting] = useState(false);
+  const [dmError, setDmError] = useState('');
+  const [dmNotice, setDmNotice] = useState('');
+  const [dmSearch, setDmSearch] = useState('');
+  const [dmSelected, setDmSelected] = useState<Set<string>>(new Set());
+  const [dmCreateVirtual, setDmCreateVirtual] = useState(true);
+
   const load = useCallback(async () => {
     try {
       const [pRes, uRes] = await Promise.all([api.adminProviders(), api.adminUpstreamModels()]);
@@ -135,6 +146,103 @@ export function ProvidersPage() {
       setError(err instanceof APIError ? err.message : 'Failed to save provider compatibility setting');
     } finally {
       setSavingCompat(false);
+    }
+  };
+
+  const loadDiscovered = useCallback(async (providerID: string) => {
+    if (!providerID) return;
+    setDmLoading(true);
+    setDmError('');
+    setDmModels([]);
+    setDmSelected(new Set());
+    try {
+      const res = await api.discoverProviderModels(providerID);
+      setDmModels(res.models || []);
+    } catch (err) {
+      setDmError(err instanceof APIError ? err.message : t('providers.discoverLoadFailed'));
+    } finally {
+      setDmLoading(false);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    if (dmOpen && dmProviderID) {
+      void loadDiscovered(dmProviderID);
+    }
+  }, [dmOpen, dmProviderID, loadDiscovered]);
+
+  const openDiscovery = (providerID: string) => {
+    setDmNotice('');
+    setDmError('');
+    setDmSearch('');
+    setDmSelected(new Set());
+    setDmCreateVirtual(true);
+    setDmProviderID(providerID || providers[0]?.id || '');
+    setDmOpen(true);
+  };
+
+  const dmRegisteredIDs = new Set(
+    upstreams.filter((u) => u.provider_instance_id === dmProviderID).map((u) => u.upstream_model_id),
+  );
+  const dmQuery = dmSearch.trim().toLowerCase();
+  const dmFiltered = dmModels.filter(
+    (m) =>
+      !dmQuery ||
+      m.id.toLowerCase().includes(dmQuery) ||
+      (m.display_name || '').toLowerCase().includes(dmQuery),
+  );
+  const dmSelectable = dmFiltered.filter((m) => !dmRegisteredIDs.has(m.id));
+  const dmSelectedModels = dmModels.filter((m) => dmSelected.has(m.id) && !dmRegisteredIDs.has(m.id));
+  const dmAllSelected = dmSelectable.length > 0 && dmSelectable.every((m) => dmSelected.has(m.id));
+
+  const toggleDmModel = (id: string) => {
+    setDmSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleDmSelectAll = () => {
+    setDmSelected((prev) => {
+      const next = new Set(prev);
+      if (dmAllSelected) {
+        dmSelectable.forEach((m) => next.delete(m.id));
+      } else {
+        dmSelectable.forEach((m) => next.add(m.id));
+      }
+      return next;
+    });
+  };
+
+  const importDiscovered = async () => {
+    if (!dmProviderID || dmSelectedModels.length === 0) return;
+    setDmImporting(true);
+    setDmError('');
+    try {
+      const res = await api.importProviderModels(dmProviderID, {
+        models: dmSelectedModels.map((m) => ({
+          upstream_model_id: m.id,
+          display_name: m.display_name || m.id,
+        })),
+        create_virtual_models: dmCreateVirtual,
+      });
+      const skipped = res.skipped_upstream + res.skipped_virtual;
+      let msg = t('providers.discoverImported', {
+        upstream: res.created_upstream,
+        virtual: res.created_virtual,
+      });
+      if (skipped > 0) {
+        msg += ` ${t('providers.discoverImportSkippedNote', { count: skipped })}`;
+      }
+      setDmOpen(false);
+      setDmNotice(msg);
+      await load();
+    } catch (err) {
+      setDmError(err instanceof APIError ? err.message : t('providers.discoverImportFailed'));
+    } finally {
+      setDmImporting(false);
     }
   };
 
@@ -303,7 +411,13 @@ export function ProvidersPage() {
           <h1 className="text-xl sm:text-2xl font-bold break-keep">{t('providers.title')}</h1>
           <p className="text-sm text-muted-foreground mt-1">{t('providers.subtitle')}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {(canManageProviders || canManageModels) && tab === 'upstreams' && providers.length > 0 && (
+            <Button variant="outline" onClick={() => openDiscovery(providers[0].id)}>
+              <Download className="h-4 w-4" />
+              {t('providers.discoverModels')}
+            </Button>
+          )}
           {canManageModels && tab === 'upstreams' && upstreams.length > 0 && providers.length > 0 && (
             <Button variant="outline" onClick={() => openNewUM('')}>
               <Plus className="h-4 w-4" />
@@ -344,6 +458,7 @@ export function ProvidersPage() {
 
       {error && <Alert variant="destructive">{error}</Alert>}
       {compatNotice && <Alert variant="success">{compatNotice}</Alert>}
+      {dmNotice && <Alert variant="success">{dmNotice}</Alert>}
 
       {tab === 'providers' && (
       <Card>
@@ -408,6 +523,17 @@ export function ProvidersPage() {
                     </Badge>
                   </TableCell>
                   <TableCell className="flex gap-1.5">
+                    {(canManageProviders || canManageModels) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label={t('providers.discoverModels')}
+                        title={t('providers.discoverModels')}
+                        onClick={() => openDiscovery(p.id)}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                     {canManageProviders && (
                       <>
                         <Button
@@ -460,11 +586,19 @@ export function ProvidersPage() {
                   : t('providers.upstreamEmptyDesc')
               }
               action={
-                canManageModels && providers.length > 0 ? (
-                  <Button variant="outline" onClick={() => openNewUM('')}>
-                    <Plus className="h-4 w-4" />
-                    {t('providers.addUpstream')}
-                  </Button>
+                providers.length > 0 && (canManageModels || canManageProviders) ? (
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <Button variant="outline" onClick={() => openDiscovery(providers[0].id)}>
+                      <Download className="h-4 w-4" />
+                      {t('providers.discoverModels')}
+                    </Button>
+                    {canManageModels && (
+                      <Button variant="outline" onClick={() => openNewUM('')}>
+                        <Plus className="h-4 w-4" />
+                        {t('providers.addUpstream')}
+                      </Button>
+                    )}
+                  </div>
                 ) : canManageProviders && providers.length === 0 ? (
                   <Button variant="outline" onClick={openNewProvider}>
                     <Plus className="h-4 w-4" />
@@ -751,6 +885,145 @@ export function ProvidersPage() {
               <Button type="submit">{t('common.save')}</Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={dmOpen} onOpenChange={setDmOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t('providers.discoverTitle')}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-xs text-muted-foreground">{t('providers.discoverDesc')}</p>
+            <div>
+              <Label>{t('providers.providerCol')}</Label>
+              <Select value={dmProviderID} onChange={(e) => setDmProviderID(e.target.value)}>
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({formatAdapterLabel(t, p.adapter_type)})
+                  </option>
+                ))}
+              </Select>
+            </div>
+            {dmError && (
+              <Alert variant="destructive">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="break-words">{dmError}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => loadDiscovered(dmProviderID)}
+                    disabled={dmLoading}
+                  >
+                    {t('providers.discoverRetry')}
+                  </Button>
+                </div>
+              </Alert>
+            )}
+            {dmLoading ? (
+              <div className="py-8 text-center text-sm text-muted-foreground">{t('providers.discoverLoading')}</div>
+            ) : dmModels.length === 0 ? (
+              !dmError && (
+                <div className="py-8 text-center text-sm text-muted-foreground">{t('providers.discoverEmpty')}</div>
+              )
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[180px]">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      className="pl-8"
+                      value={dmSearch}
+                      onChange={(e) => setDmSearch(e.target.value)}
+                      placeholder={t('providers.discoverSearchPlaceholder')}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={toggleDmSelectAll}
+                    disabled={!canManageModels || dmSelectable.length === 0}
+                  >
+                    {dmAllSelected ? t('providers.discoverClearAll') : t('providers.discoverSelectAll')}
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>{t('providers.discoverTotal', { count: dmModels.length })}</span>
+                  <span>{t('providers.discoverSelectedCount', { count: dmSelectedModels.length })}</span>
+                </div>
+                <div className="max-h-64 divide-y overflow-y-auto rounded-md border">
+                  {dmFiltered.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-muted-foreground">{t('providers.discoverNoMatch')}</div>
+                  ) : (
+                    dmFiltered.map((m) => {
+                      const registered = dmRegisteredIDs.has(m.id);
+                      return (
+                        <label
+                          key={m.id}
+                          className={`flex items-center gap-2.5 px-3 py-2 ${
+                            registered || !canManageModels ? 'cursor-default opacity-70' : 'cursor-pointer hover:bg-muted/40'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            className="h-4 w-4 shrink-0 accent-primary"
+                            disabled={registered || !canManageModels}
+                            checked={!registered && dmSelected.has(m.id)}
+                            onChange={() => toggleDmModel(m.id)}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-mono text-xs">{m.id}</div>
+                            {m.display_name && m.display_name !== m.id && (
+                              <div className="truncate text-[11px] text-muted-foreground">{m.display_name}</div>
+                            )}
+                          </div>
+                          {registered && (
+                            <Badge variant="secondary" className="shrink-0 text-[10px]">
+                              {t('providers.discoverAlreadyRegistered')}
+                            </Badge>
+                          )}
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+                {canManageModels && (
+                  <div className="flex items-center gap-2">
+                    <Switch checked={dmCreateVirtual} onCheckedChange={setDmCreateVirtual} />
+                    <Label>{t('providers.discoverCreateVirtual')}</Label>
+                  </div>
+                )}
+                <p className="text-[11px] text-muted-foreground">{t('providers.discoverPricingNote')}</p>
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  {!canManageModels && (
+                    <span className="text-xs text-muted-foreground">{t('providers.discoverPermissionReadOnly')}</span>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => loadDiscovered(dmProviderID)}
+                    disabled={dmLoading || dmImporting}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t('providers.discoverRetry')}
+                  </Button>
+                  {canManageModels && (
+                    <Button
+                      type="button"
+                      onClick={importDiscovered}
+                      disabled={dmImporting || dmSelectedModels.length === 0}
+                    >
+                      {dmImporting
+                        ? t('common.loading')
+                        : t('providers.discoverImportAction', { count: dmSelectedModels.length })}
+                    </Button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </DialogContent>
       </Dialog>
 

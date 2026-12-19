@@ -14,6 +14,7 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/crypto"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/discovery"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/legal"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
@@ -42,6 +43,7 @@ type AdminHandlers struct {
 	authSvc     *auth.Service
 	bodyStore   storage.BodyStore
 	adminNetMgr *AdminNetworkManager
+	discovery   *discovery.Client
 }
 
 func (h *AdminHandlers) WithPhase2(legalRepo *repository.LegalRepo, recorder *logging.Recorder, retention *logging.RetentionWorker) *AdminHandlers {
@@ -87,6 +89,7 @@ func NewAdminHandlers(
 		logs:      logs,
 		refresher: refresher,
 		cipher:    cipher,
+		discovery: discovery.NewClient(),
 	}
 }
 
@@ -102,27 +105,27 @@ func (h *AdminHandlers) GetSettings(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandlers) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	actor, _ := UserFromContext(r.Context())
 	var req struct {
-		SelfSignupEnabled         *bool                  `json:"self_signup_enabled"`
-		DisplayCurrency           *string                `json:"display_currency"`
-		ExchangeRateMode          *string                `json:"exchange_rate_mode"`
-		FixedExchangeRate         *string                `json:"fixed_exchange_rate"`
-		Timezone                  *string                `json:"timezone"`
-		Anthropic1MBetaHeader     *string                `json:"anthropic_1m_beta_header"`
-		LogForceEnabled           *bool                  `json:"log_force_enabled"`
-		LogUserOptInAllowed       *bool                  `json:"log_user_opt_in_allowed"`
-		LogSelfViewAllowed        *bool                  `json:"log_self_view_allowed"`
-		LogSelfDeleteAllowed      *bool                  `json:"log_self_delete_allowed"`
-		LogSelfUsageAllowed       *bool                  `json:"log_self_usage_allowed"`
-		LogRetentionDays          *int                   `json:"log_retention_days"`
-		MaskingEnabled            *bool                  `json:"masking_enabled"`
-		MaskingPresets            *domain.MaskingPresets `json:"masking_presets"`
-		MaskingCustomRules        *[]domain.MaskingRule  `json:"masking_custom_rules"`
-		LegalEnabled              *bool                  `json:"legal_enabled"`
-		ResponsesStateTTLHours    *int                   `json:"responses_state_ttl_hours"`
-		BYOKEnabled               *bool                  `json:"byok_enabled"`
-		AdminNetworkMode          *string                `json:"admin_network_mode"`
-		AdminSeparateAddr         *string                `json:"admin_separate_addr"`
-		AdminAllowedCIDRs         *[]string              `json:"admin_allowed_cidrs"`
+		SelfSignupEnabled      *bool                  `json:"self_signup_enabled"`
+		DisplayCurrency        *string                `json:"display_currency"`
+		ExchangeRateMode       *string                `json:"exchange_rate_mode"`
+		FixedExchangeRate      *string                `json:"fixed_exchange_rate"`
+		Timezone               *string                `json:"timezone"`
+		Anthropic1MBetaHeader  *string                `json:"anthropic_1m_beta_header"`
+		LogForceEnabled        *bool                  `json:"log_force_enabled"`
+		LogUserOptInAllowed    *bool                  `json:"log_user_opt_in_allowed"`
+		LogSelfViewAllowed     *bool                  `json:"log_self_view_allowed"`
+		LogSelfDeleteAllowed   *bool                  `json:"log_self_delete_allowed"`
+		LogSelfUsageAllowed    *bool                  `json:"log_self_usage_allowed"`
+		LogRetentionDays       *int                   `json:"log_retention_days"`
+		MaskingEnabled         *bool                  `json:"masking_enabled"`
+		MaskingPresets         *domain.MaskingPresets `json:"masking_presets"`
+		MaskingCustomRules     *[]domain.MaskingRule  `json:"masking_custom_rules"`
+		LegalEnabled           *bool                  `json:"legal_enabled"`
+		ResponsesStateTTLHours *int                   `json:"responses_state_ttl_hours"`
+		BYOKEnabled            *bool                  `json:"byok_enabled"`
+		AdminNetworkMode       *string                `json:"admin_network_mode"`
+		AdminSeparateAddr      *string                `json:"admin_separate_addr"`
+		AdminAllowedCIDRs      *[]string              `json:"admin_allowed_cidrs"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")

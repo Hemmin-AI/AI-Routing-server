@@ -562,6 +562,52 @@ export interface SystemSettings {
   admin_allowed_cidrs: string[];
 }
 
+export interface SystemVersionInfo {
+  version: string;
+  commit: string;
+  build_date: string;
+  go_version: string;
+}
+
+export interface UpdateCheckStatus {
+  enabled: boolean;
+  repo: string;
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_name: string;
+  release_notes: string;
+  published_at: string;
+  checked_at: string;
+  interval_seconds: number;
+  error?: string;
+}
+
+export interface UpdaterState {
+  state: string;
+  running: boolean;
+  target_version?: string;
+  previous_version?: string;
+  message?: string;
+  error?: string;
+  backup_path?: string;
+  started_at?: string;
+  updated_at?: string;
+}
+
+export interface UpdaterAvailability {
+  available: boolean;
+  state: UpdaterState;
+  error?: string;
+}
+
+export interface SystemUpdateStatus {
+  version: SystemVersionInfo;
+  update: UpdateCheckStatus;
+  updater: UpdaterAvailability;
+}
+
 export interface BalanceLedgerEntry {
   id: string;
   user_id: string;
@@ -831,6 +877,14 @@ export const api = {
   adminSummary: (params?: URLSearchParams) =>
     request<AdminSummaryResponse>(`/admin/usage/summary${params && params.toString() ? `?${params.toString()}` : ''}`),
   adminSettings: () => request<SystemSettings>('/admin/settings'),
+  adminSystemUpdate: () => request<SystemUpdateStatus>('/admin/system/update'),
+  checkSystemUpdate: () =>
+    request<SystemUpdateStatus>('/admin/system/update/check', { method: 'POST' }),
+  applySystemUpdate: (body: { version: string; confirm: boolean }) =>
+    request<SystemUpdateStatus>('/admin/system/update/apply', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   updateAdminSettings: (body: Partial<SystemSettings>) =>
     request<SystemSettings>('/admin/settings', { method: 'PUT', body: JSON.stringify(body) }),
   refreshExchangeRate: () =>

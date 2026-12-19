@@ -26,10 +26,21 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/updatecheck"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/updater"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/version"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/webui"
 )
 
 func main() {
+	if handled, err := runEarlyCommand(os.Args[1:]); handled {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("configuration error: %v", err)
@@ -148,8 +159,30 @@ func main() {
 	}
 
 	mw := api.NewMiddleware(authSvc, cfg.SecureCookies)
+	updateChecker := updatecheck.New(updatecheck.ConfigFromEnv())
+	updateChecker.Start(ctx)
+	updaterSocket := strings.TrimSpace(os.Getenv("UPDATER_SOCKET"))
+	if updaterSocket == "" {
+		updaterSocket = updater.DefaultSocketPath
+	}
+	updaterClient := updater.NewClient(updaterSocket)
 	adminHandlers := api.NewAdminHandlers(settingsRepo, providerRepo, groupRepo, userRepo, keyRepo, billingSvc, billingRepo, logRepo, refresher, cipher).
-		WithPhase2(legalRepo, bodyRecorder, retentionWorker)
+		WithPhase2(legalRepo, bodyRecorder, retentionWorker).
+		WithUpdate(updateChecker, updaterClient)
+
+	readyCheck := func(ctx context.Context) error {
+		if err := pool.Ping(ctx); err != nil {
+			return fmt.Errorf("database ping failed: %w", err)
+		}
+		status, err := db.SchemaStatus(ctx, pool)
+		if err != nil {
+			return err
+		}
+		if !status.UpToDate {
+			return fmt.Errorf("database schema is at %s, expected %s", status.Latest, status.Expected)
+		}
+		return nil
+	}
 
 	deps := api.RouterDeps{
 		MW:      mw,
@@ -158,6 +191,7 @@ func main() {
 		Admin:   adminHandlers,
 		Gateway: gwHandler,
 		WebUI:   uiHandler,
+		Ready:   readyCheck,
 	}
 
 	separateAdmin := cfg.AdminListenAddr != ""
@@ -182,7 +216,7 @@ func main() {
 
 	errCh := make(chan error, 2)
 	go func() {
-		log.Printf("AI-Routing-server listening on %s (admin mounted=%v)", cfg.ListenAddr, !separateAdmin)
+		log.Printf("AI-Routing-server %s listening on %s (admin mounted=%v)", version.Version, cfg.ListenAddr, !separateAdmin)
 		if err := mainSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -211,7 +245,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	_ = mainSrv.Shutdown(shutdownCtx)
 	if adminSrv != nil {

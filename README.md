@@ -44,7 +44,7 @@ curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/downlo
 
 ### Install as a systemd service (Linux, root)
 
-On a server with PostgreSQL ready, the following installs the binary and creates the `airouter` system user, `/etc/ai-routing-server/ai-routing-server.env`, and `/etc/systemd/system/ai-routing-server.service`, then enables and starts the service. If `MASTER_KEY` is not provided, a secure random key is generated and written to the environment file.
+On a server with PostgreSQL ready, the following installs the binary and creates the `airouter` system user, `/etc/ai-routing-server/ai-routing-server.env`, `/etc/systemd/system/ai-routing-server.service`, and the local `ai-routing-updater.service`, then enables and starts them. If `MASTER_KEY` is not provided, a secure random key is generated and written to the environment file.
 
 ```bash
 curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh \
@@ -53,8 +53,8 @@ curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/downlo
 ```
 
 - An existing environment file is preserved. Add `--force` to overwrite it.
-- Additional environment variables such as `ADMIN_LISTEN_ADDR` and `SECURE_COOKIES` can be passed with `sudo env VAR=value ...`, or edited in `/etc/ai-routing-server/ai-routing-server.env` after installation and applied with `systemctl restart ai-routing-server`.
-- To update, run the same install script again.
+- Additional environment variables such as `ADMIN_LISTEN_ADDR`, `SECURE_COOKIES`, and `SHUTDOWN_TIMEOUT` can be passed with `sudo env VAR=value ...`, or edited in `/etc/ai-routing-server/ai-routing-server.env` after installation and applied with `systemctl restart ai-routing-server`.
+- To update, run the same install script again, or use the admin UI update flow on systemd installs described below.
 
 ### Release Publishing
 
@@ -64,6 +64,31 @@ When a tag matching `v*` is pushed, `.github/workflows/release.yml` automaticall
 git tag v0.1.0
 git push origin v0.1.0
 ```
+
+## System Updates
+
+- `ai-routing-server --version` and `/api/version` expose the build version, commit, and build date. `/readyz` verifies database connectivity and that the latest embedded migration is applied.
+- The server periodically checks the latest GitHub Release (`UPDATE_CHECK_ENABLED`, default `true`; `UPDATE_CHECK_INTERVAL`, default `24h`; `UPDATE_REPO`; `UPDATE_API_BASE_URL` for mirrors). Results and release notes appear in the admin console under **System Settings → System Update**.
+- On native systemd installs created by `install.sh --systemd`, an independent root-owned `ai-routing-updater` service is available over a local Unix socket. Administrators with the `admin.update` permission can apply an update from the same admin page.
+  - Flow: download release → verify `checksums.txt` SHA-256 → stop and drain the service → create and verify a PostgreSQL backup with `pg_dump`/`pg_restore` → swap the binary → start the service → wait for `/readyz`.
+  - If backup, install, startup, or readiness fails, the previous binary is restored automatically. The database is **not** restored automatically, to protect billing and usage records written after the backup.
+  - Update checking only is available in container deployments; Docker, Railway, and similar platforms should be updated by redeploying the new image/release.
+
+## Backup and Restore
+
+Backups use `pg_dump`/`pg_restore` (PostgreSQL 16 client tools must be installed where the command runs).
+
+```bash
+# Create and verify a custom-format backup with a .sha256 sidecar; keep the newest 5
+DATABASE_URL='postgres://...' ai-routing-server backup --dir /var/backups/ai-routing-server --keep 5
+
+# Restore (stop the service first; requires --confirm and verifies the sidecar)
+sudo systemctl stop ai-routing-server
+DATABASE_URL='postgres://...' ai-routing-server restore /var/backups/ai-routing-server/ai-routing-server_YYYYMMDDTHHMMSSZ.dump --confirm
+sudo systemctl start ai-routing-server
+```
+
+Restore runs with `--clean --if-exists --single-transaction`. Keep `MASTER_KEY` and the environment file backed up separately in a secure location; losing `MASTER_KEY` makes encrypted provider keys, BYOK credentials, 2FA secrets, and stored bodies unrecoverable. Do not store plaintext `MASTER_KEY` alongside database backups.
 
 ## Quick Start (Docker Compose)
 

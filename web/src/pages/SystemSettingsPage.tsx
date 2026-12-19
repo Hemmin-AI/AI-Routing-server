@@ -14,6 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
+import { SystemUpdateCard } from '@/components/SystemUpdateCard';
 
 const TIMEZONE_PRESETS = ['system', 'UTC', 'Asia/Seoul', 'Asia/Tokyo', 'America/New_York', 'Europe/London'];
 
@@ -24,13 +25,14 @@ const CURRENCY_LABELS: Record<string, string> = {
   EUR: 'EUR (€)',
 };
 
-type SettingsTab = 'general' | 'currency' | 'smtp';
+type SettingsTab = 'general' | 'currency' | 'smtp' | 'update';
 
 function parseSettingsTab(param: string | null, hash: string): SettingsTab {
+  if (hash === '#update') return 'update';
   if (hash === '#smtp') return 'smtp';
   if (hash === '#billing' || hash === '#currency') return 'currency';
   if (hash === '#timezone' || hash === '#general' || hash === '#routing') return 'general';
-  if (param === 'currency' || param === 'smtp') return param;
+  if (param === 'currency' || param === 'smtp' || param === 'update') return param;
   return 'general';
 }
 
@@ -302,6 +304,7 @@ export function SystemSettingsPage() {
     { id: 'general', label: t('settings.tabGeneral'), dirty: timezoneDirty },
     { id: 'currency', label: t('settings.tabCurrency'), dirty: billingDirty },
     { id: 'smtp', label: t('settings.tabSMTP'), dirty: smtpDirty },
+    { id: 'update', label: t('settings.tabUpdate'), dirty: false },
   ];
 
   return (
@@ -330,6 +333,8 @@ export function SystemSettingsPage() {
 
       {error && <Alert variant="destructive">{error}</Alert>}
       {savedNotice && <Alert variant="success">{savedNotice}</Alert>}
+
+      {tab === 'update' && <SystemUpdateCard />}
 
       {tab === 'general' && (
         <form onSubmit={handleSaveTimezone} className="space-y-4">

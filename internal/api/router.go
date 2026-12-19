@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/gateway"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/version"
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 )
@@ -18,6 +20,35 @@ type RouterDeps struct {
 	Admin   *AdminHandlers
 	Gateway *gateway.Handler
 	WebUI   http.Handler
+	Ready   func(context.Context) error
+}
+
+func mountProbeRoutes(r chi.Router, d RouterDeps) {
+	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	})
+	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if d.Ready != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			if err := d.Ready(ctx); err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+					"status":  "not_ready",
+					"error":   err.Error(),
+					"version": version.Version,
+				})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "ready",
+			"version": version.Version,
+			"commit":  version.Commit,
+		})
+	})
+	r.Get("/api/version", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, version.Current())
+	})
 }
 
 // BuildMainRouter builds the primary HTTP server router.
@@ -31,9 +62,7 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 	}
 	r.Use(spaNavigationMiddleware(d.WebUI, mountAdmin, d.MW))
 
-	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
-	})
+	mountProbeRoutes(r, d)
 
 	// 1. Model Invocation Gateway (/v1/*, /v1beta/*) — API key auth ONLY.
 	if d.Gateway != nil {
@@ -107,9 +136,7 @@ func BuildAdminRouter(d RouterDeps) http.Handler {
 	}
 	r.Use(spaNavigationMiddleware(d.WebUI, true, nil))
 
-	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
-	})
+	mountProbeRoutes(r, d)
 	mountAuthRoutes(r, d)
 	r.Get("/api/legal/active", d.Auth.ActiveLegal)
 
@@ -214,6 +241,9 @@ func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Get("/settings", d.Admin.GetSettings)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Put("/settings", d.Admin.UpdateSettings)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/settings/refresh-rate", d.Admin.RefreshExchangeRate)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Get("/system/update", d.Admin.GetSystemUpdate)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/system/update/check", d.Admin.CheckSystemUpdate)
+		ar.With(d.MW.RequirePermission(domain.PermAdminUpdate)).Post("/system/update/apply", d.Admin.ApplySystemUpdate)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Put("/auth/config", d.Admin.UpdateAuthConfig)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/auth/smtp/test", d.Admin.TestSMTP)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/auth/oidc/test", d.Admin.TestOIDC)

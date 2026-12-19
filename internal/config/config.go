@@ -23,6 +23,7 @@ type Config struct {
 	SecureCookies     bool
 	ReadHeaderTimeout time.Duration
 	UpstreamTimeout   time.Duration
+	ShutdownTimeout   time.Duration
 }
 
 // Load parses bootstrap environment variables and validates required inputs.
@@ -80,6 +81,15 @@ func Load() (*Config, error) {
 		upstreamTimeout = d
 	}
 
+	shutdownTimeout := 30 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("SHUTDOWN_TIMEOUT")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("invalid SHUTDOWN_TIMEOUT %q: must be a positive duration", raw)
+		}
+		shutdownTimeout = d
+	}
+
 	return &Config{
 		DatabaseURL:       dbURL,
 		MasterKeyBytes:    keyBytes,
@@ -89,6 +99,7 @@ func Load() (*Config, error) {
 		SecureCookies:     secureCookies,
 		ReadHeaderTimeout: readHeaderTimeout,
 		UpstreamTimeout:   upstreamTimeout,
+		ShutdownTimeout:   shutdownTimeout,
 	}, nil
 }
 

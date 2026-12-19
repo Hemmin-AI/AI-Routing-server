@@ -75,7 +75,12 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           mkdir -p dist
-          go build -trimpath -ldflags="-s -w" -o dist/ai-routing-server ./cmd/server
+          VERSION="${GITHUB_REF_NAME}"
+          COMMIT="${GITHUB_SHA::7}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          go build -trimpath \
+            -ldflags="-s -w -X github.com/Hemmin-AI/AI-Routing-server/internal/version.Version=${VERSION} -X github.com/Hemmin-AI/AI-Routing-server/internal/version.Commit=${COMMIT} -X github.com/Hemmin-AI/AI-Routing-server/internal/version.BuildDate=${BUILD_DATE}" \
+            -o dist/ai-routing-server ./cmd/server
           tar -czf "ai-routing-server_${GOOS}_${GOARCH}.tar.gz" -C dist ai-routing-server
 
       - name: Upload archive

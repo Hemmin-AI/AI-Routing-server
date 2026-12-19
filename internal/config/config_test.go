@@ -13,6 +13,7 @@ func TestLoadValidationAndDefaults(t *testing.T) {
 	t.Setenv("MASTER_KEY", "")
 	t.Setenv("LISTEN_ADDR", "")
 	t.Setenv("PORT", "")
+	t.Setenv("SHUTDOWN_TIMEOUT", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected error when DATABASE_URL is empty")
 	}
@@ -42,6 +43,9 @@ func TestLoadValidationAndDefaults(t *testing.T) {
 	}
 	if cfg.UpstreamTimeout != 10*time.Minute {
 		t.Fatalf("unexpected UpstreamTimeout: %v", cfg.UpstreamTimeout)
+	}
+	if cfg.ShutdownTimeout != 30*time.Second {
+		t.Fatalf("unexpected ShutdownTimeout: %v", cfg.ShutdownTimeout)
 	}
 	if cfg.MasterKeyWarning != "" {
 		t.Fatalf("expected no warning for 32-byte base64 key, got %q", cfg.MasterKeyWarning)

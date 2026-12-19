@@ -472,7 +472,9 @@
     "discardCloseDesc": "Closing now will discard your edits to this policy group.",
     "keepEditing": "Keep Editing",
     "discardCloseButton": "Discard & Close",
-    "quotaUnitSeparateNote": "Token and cost (USD) limits are stored separately, so switching units will not overwrite each other."
+    "quotaUnitSeparateNote": "Token and cost (USD) limits are stored separately, so switching units will not overwrite each other.",
+    "resetDayInvalidError": "Enter a whole number between 1 and 31 for the monthly reset day.",
+    "resetIntervalInvalidError": "Enter a whole number of 1 or more for the signup interval days."
   },
   "users": {
     "title": "Users & Invites",

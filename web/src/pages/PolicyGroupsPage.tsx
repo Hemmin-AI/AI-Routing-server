@@ -88,8 +88,8 @@ export function PolicyGroupsPage() {
   const [quotaTokensInput, setQuotaTokensInput] = useState('1000');
   const [quotaUsdInput, setQuotaUsdInput] = useState('10');
   const [resetCycle, setResetCycle] = useState<'daily' | 'monthly_day' | 'signup_interval' | 'never'>('monthly_day');
-  const [resetDay, setResetDay] = useState(1);
-  const [resetInterval, setResetInterval] = useState(30);
+  const [resetDayInput, setResetDayInput] = useState('1');
+  const [resetIntervalInput, setResetIntervalInput] = useState('30');
   const [rpmUnlimited, setRpmUnlimited] = useState(true);
   const [rpmInput, setRpmInput] = useState('60');
   const [allowAllModels, setAllowAllModels] = useState(true);
@@ -154,8 +154,8 @@ export function PolicyGroupsPage() {
     setQuotaTokensInput('1000');
     setQuotaUsdInput('10');
     setResetCycle('monthly_day');
-    setResetDay(1);
-    setResetInterval(30);
+    setResetDayInput('1');
+    setResetIntervalInput('30');
     setRpmUnlimited(true);
     setRpmInput('60');
     setAllowAllModels(true);
@@ -182,8 +182,8 @@ export function PolicyGroupsPage() {
       setQuotaUsdInput('10');
     }
     setResetCycle(tpl.reset_cycle);
-    setResetDay(1);
-    setResetInterval(30);
+    setResetDayInput('1');
+    setResetIntervalInput('30');
     setRpmUnlimited(true);
     setRpmInput('60');
     setAllowAllModels(true);
@@ -209,8 +209,8 @@ export function PolicyGroupsPage() {
       setQuotaUsdInput('10');
     }
     setResetCycle(g.reset_cycle);
-    setResetDay(g.reset_day);
-    setResetInterval(g.reset_interval_days);
+    setResetDayInput(String(g.reset_day));
+    setResetIntervalInput(String(g.reset_interval_days));
     setRpmUnlimited(g.rpm_limit === 0);
     setRpmInput(String(g.rpm_limit > 0 ? g.rpm_limit : 60));
     setAllowAllModels(g.allow_all_models);
@@ -238,6 +238,21 @@ export function PolicyGroupsPage() {
   const rpmInvalid =
     !rpmUnlimited &&
     (!rpmInput.trim() || !Number.isFinite(rpmNum) || rpmNum < 1 || !Number.isInteger(rpmNum));
+  const resetDayNum = Number(resetDayInput);
+  const resetDayInvalid =
+    resetCycle === 'monthly_day' &&
+    (resetDayInput.trim() === '' ||
+      !Number.isFinite(resetDayNum) ||
+      !Number.isInteger(resetDayNum) ||
+      resetDayNum < 1 ||
+      resetDayNum > 31);
+  const resetIntervalNum = Number(resetIntervalInput);
+  const resetIntervalInvalid =
+    resetCycle === 'signup_interval' &&
+    (resetIntervalInput.trim() === '' ||
+      !Number.isFinite(resetIntervalNum) ||
+      !Number.isInteger(resetIntervalNum) ||
+      resetIntervalNum < 1);
 
   const formSnapshot = useMemo(
     () =>
@@ -250,8 +265,8 @@ export function PolicyGroupsPage() {
         quotaTokensInput,
         quotaUsdInput,
         resetCycle,
-        resetDay,
-        resetInterval,
+        resetDayInput,
+        resetIntervalInput,
         rpmUnlimited,
         rpmInput,
         allowAllModels,
@@ -273,8 +288,8 @@ export function PolicyGroupsPage() {
       quotaTokensInput,
       quotaUsdInput,
       resetCycle,
-      resetDay,
-      resetInterval,
+      resetDayInput,
+      resetIntervalInput,
       rpmUnlimited,
       rpmInput,
       allowAllModels,
@@ -325,6 +340,16 @@ export function PolicyGroupsPage() {
       setError(t('groups.rpmInvalidError'));
       return;
     }
+    if (resetDayInvalid) {
+      setStep(1);
+      setError(t('groups.resetDayInvalidError'));
+      return;
+    }
+    if (resetIntervalInvalid) {
+      setStep(1);
+      setError(t('groups.resetIntervalInvalidError'));
+      return;
+    }
     const num = Number(quotaInput) || 0;
     const effectiveMode = quotaPreset === 'unlimited' ? 'unlimited' : quotaPreset === 'none' ? 'tokens' : quotaMode;
     const quotaLimit =
@@ -341,8 +366,8 @@ export function PolicyGroupsPage() {
       quota_mode: effectiveMode,
       quota_limit: quotaLimit,
       reset_cycle: resetCycle,
-      reset_day: Number(resetDay) || 1,
-      reset_interval_days: Number(resetInterval) || 30,
+      reset_day: resetDayInvalid ? 1 : resetDayNum || 1,
+      reset_interval_days: resetIntervalInvalid ? 30 : resetIntervalNum || 30,
       rpm_limit: rpmUnlimited ? 0 : Math.round(rpmNum),
       tpm_limit: 0,
       allow_all_models: allowAllModels,
@@ -796,25 +821,37 @@ export function PolicyGroupsPage() {
                   </div>
                   {resetCycle === 'monthly_day' && (
                     <div className="space-y-1">
-                      <Label>{t('groups.resetDay')}</Label>
+                      <Label htmlFor="group-reset-day-input">{t('groups.resetDay')}</Label>
                       <Input
+                        id="group-reset-day-input"
                         type="number"
                         min="1"
                         max="31"
-                        value={resetDay}
-                        onChange={(e) => setResetDay(Number(e.target.value))}
+                        step="1"
+                        value={resetDayInput}
+                        aria-invalid={resetDayInvalid}
+                        onChange={(e) => setResetDayInput(e.target.value)}
                       />
+                      {resetDayInvalid && (
+                        <p className="text-xs text-destructive">{t('groups.resetDayInvalidError')}</p>
+                      )}
                     </div>
                   )}
                   {resetCycle === 'signup_interval' && (
                     <div className="space-y-1">
-                      <Label>{t('groups.resetInterval')}</Label>
+                      <Label htmlFor="group-reset-interval-input">{t('groups.resetInterval')}</Label>
                       <Input
+                        id="group-reset-interval-input"
                         type="number"
                         min="1"
-                        value={resetInterval}
-                        onChange={(e) => setResetInterval(Number(e.target.value))}
+                        step="1"
+                        value={resetIntervalInput}
+                        aria-invalid={resetIntervalInvalid}
+                        onChange={(e) => setResetIntervalInput(e.target.value)}
                       />
+                      {resetIntervalInvalid && (
+                        <p className="text-xs text-destructive">{t('groups.resetIntervalInvalidError')}</p>
+                      )}
                     </div>
                   )}
                 </div>

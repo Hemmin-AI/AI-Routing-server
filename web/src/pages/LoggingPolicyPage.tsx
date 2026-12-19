@@ -56,6 +56,7 @@ export function LoggingPolicyPage() {
   const [previewError, setPreviewError] = useState('');
   const [previewDays, setPreviewDays] = useState<number | null>(null);
   const previewReqId = useRef(0);
+  const savedDaysRef = useRef(0);
   const [confirmRetentionOpen, setConfirmRetentionOpen] = useState(false);
   const [runningRetention, setRunningRetention] = useState(false);
   const [retentionSummary, setRetentionSummary] = useState('');
@@ -97,6 +98,7 @@ export function LoggingPolicyPage() {
       if (reqId !== previewReqId.current) return;
       setPreview(p);
       setPreviewDays(days);
+      if (days === savedDaysRef.current) setSavedPreview(p);
     } catch (err) {
       if (reqId !== previewReqId.current) return;
       setPreview(null);
@@ -114,25 +116,22 @@ export function LoggingPolicyPage() {
         setSavedSettings(s);
         setSettings(s);
         const days = s.log_retention_days || 0;
+        savedDaysRef.current = days;
         if ([0, 30, 90, 365].includes(days)) {
           setRetentionSelect(String(days));
         } else {
           setRetentionSelect('custom');
           setCustomRetentionDays(String(days));
         }
-        loadPreview(days);
-        api
-          .retentionPreview(days)
-          .then(setSavedPreview)
-          .catch(() => {});
       })
       .catch((err) => setError(err instanceof APIError ? err.message : 'Failed to load settings'));
-  }, [loadPreview]);
+  }, []);
 
+  const hasSettings = Boolean(settings);
   useEffect(() => {
-    if (!settings) return;
+    if (!hasSettings) return;
     loadPreview(effectiveRetentionDays);
-  }, [effectiveRetentionDays, settings, loadPreview]);
+  }, [effectiveRetentionDays, hasSettings, loadPreview]);
 
   const policyDirty = useMemo(() => {
     if (!savedSettings || !settings) return false;
@@ -267,15 +266,14 @@ export function LoggingPolicyPage() {
       });
       setSavedSettings(updated);
       setSettings((prev) => (prev ? { ...prev, log_retention_days: updated.log_retention_days } : updated));
+      savedDaysRef.current = updated.log_retention_days;
+      if (previewFresh && preview && previewDays === updated.log_retention_days) {
+        setSavedPreview(preview);
+      } else {
+        loadPreview(updated.log_retention_days);
+      }
       setNotice(t('logging.retentionSavedNotice'));
-      await Promise.all([
-        refreshProfile(),
-        loadPreview(updated.log_retention_days),
-        api
-          .retentionPreview(updated.log_retention_days)
-          .then(setSavedPreview)
-          .catch(() => {}),
-      ]);
+      await refreshProfile();
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Failed to save retention settings');
     } finally {
@@ -338,11 +336,8 @@ export function LoggingPolicyPage() {
         });
         setSavedSettings(updated);
         setSettings((prev) => (prev ? { ...prev, log_retention_days: updated.log_retention_days } : updated));
+        savedDaysRef.current = updated.log_retention_days;
         await refreshProfile();
-        api
-          .retentionPreview(updated.log_retention_days)
-          .then(setSavedPreview)
-          .catch(() => {});
       }
       const res = await api.runRetention();
       setConfirmRetentionOpen(false);

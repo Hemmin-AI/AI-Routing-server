@@ -472,7 +472,9 @@
     "discardCloseDesc": "이 정책 그룹의 수정 내용을 저장하지 않고 닫으면 변경 사항이 사라집니다.",
     "keepEditing": "계속 편집",
     "discardCloseButton": "변경 사항 버리고 닫기",
-    "quotaUnitSeparateNote": "토큰 한도와 비용(USD) 한도는 각각 별도로 보관되므로 단위를 바꿔도 입력값이 서로 덮어쓰이지 않습니다."
+    "quotaUnitSeparateNote": "토큰 한도와 비용(USD) 한도는 각각 별도로 보관되므로 단위를 바꿔도 입력값이 서로 덮어쓰이지 않습니다.",
+    "resetDayInvalidError": "매월 기준일은 1~31 사이의 정수를 입력해 주세요.",
+    "resetIntervalInvalidError": "가입일 기준 주기는 1 이상의 정수를 입력해 주세요."
   },
   "users": {
     "title": "사용자 및 초대",

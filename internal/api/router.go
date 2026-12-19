@@ -71,6 +71,9 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/logs", d.Me.Logs)
 		mr.Get("/logs/{id}/body", d.Me.LogBody)
 		mr.Delete("/logs/{id}", d.Me.SoftDeleteLog)
+
+		mr.With(d.MW.RequirePermission(domain.PermSelfPlayground)).Get("/playground/models", d.Me.PlaygroundModels)
+		mr.With(d.MW.RequirePermission(domain.PermSelfPlayground)).Post("/playground/chat", d.Me.PlaygroundChat)
 	})
 
 	// 4. Admin Portal (/admin/*) — Session + CSRF + Network Policy + 2FA + Fine-grained Permissions.
@@ -233,7 +236,6 @@ func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/virtual-models", d.Admin.CreateVirtualModel)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Put("/virtual-models/{id}", d.Admin.UpdateVirtualModel)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Delete("/virtual-models/{id}", d.Admin.DeleteVirtualModel)
-		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/playground/chat", d.Admin.PlaygroundChat)
 
 		ar.With(d.MW.RequirePermission(domain.PermAdminGroups)).Get("/policy-group-templates", d.Admin.PolicyGroupTemplates)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminGroups, domain.PermAdminUsers, domain.PermAdminBilling)).Get("/policy-groups", d.Admin.ListPolicyGroups)

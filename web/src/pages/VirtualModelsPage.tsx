@@ -172,7 +172,7 @@ export function VirtualModelsPage() {
                         aria-label={t('playground.openForModel')}
                         title={t('playground.openForModel')}
                       >
-                        <Link to={`/admin/playground?model=${encodeURIComponent(vm.name)}`}>
+                        <Link to={`/playground?model=${encodeURIComponent(vm.name)}`}>
                           <MessageSquare className="h-3.5 w-3.5" />
                         </Link>
                       </Button>

@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Bot, Check, Copy, MessageSquare, Send, Square, Trash2, User } from 'lucide-react';
-import { api, APIError, type VirtualModel } from '@/lib/api';
+import { api, APIError, type PlaygroundModel } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -64,8 +65,10 @@ function extractErrorText(raw: unknown, fallback: string): string {
 
 export function PlaygroundPage() {
   const { t } = useTranslation();
+  const { hasPermission } = useAuth();
+  const canPlayground = hasPermission('self.playground');
   const [searchParams] = useSearchParams();
-  const [models, setModels] = useState<VirtualModel[]>([]);
+  const [models, setModels] = useState<PlaygroundModel[]>([]);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState('');
   const [selectedModel, setSelectedModel] = useState(() => {
@@ -88,13 +91,15 @@ export function PlaygroundPage() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const loadModels = useCallback(async () => {
+    if (!canPlayground) {
+      setModelsLoading(false);
+      return;
+    }
     setModelsLoading(true);
     setModelsError('');
     try {
-      const res = await api.adminVirtualModels();
-      const enabled = (res.virtual_models || [])
-        .filter((m) => m.enabled)
-        .sort((a, b) => a.name.localeCompare(b.name));
+      const res = await api.myPlaygroundModels();
+      const enabled = (res.models || []).slice().sort((a, b) => a.name.localeCompare(b.name));
       setModels(enabled);
       const requested = searchParams.get('model') || '';
       setSelectedModel((prev) => {
@@ -107,7 +112,7 @@ export function PlaygroundPage() {
     } finally {
       setModelsLoading(false);
     }
-  }, [searchParams, t]);
+  }, [canPlayground, searchParams, t]);
 
   useEffect(() => {
     void loadModels();
@@ -308,7 +313,7 @@ export function PlaygroundPage() {
     const started = performance.now();
 
     try {
-      const resp = await api.adminPlaygroundChat(body, controller.signal);
+      const resp = await api.myPlaygroundChat(body, controller.signal);
       const contentType = (resp.headers.get('content-type') || '').toLowerCase();
       if (!resp.ok) {
         const raw = await resp.text();
@@ -318,7 +323,14 @@ export function PlaygroundPage() {
         } catch {
           // ignore
         }
-        const msg = extractErrorText(parsed, `HTTP ${resp.status}`);
+        let msg = extractErrorText(parsed, `HTTP ${resp.status}`);
+        const errCode =
+          parsed && typeof parsed === 'object'
+            ? ((parsed as Record<string, unknown>).error as Record<string, unknown> | undefined)?.code
+            : undefined;
+        if (errCode === 'insufficient_quota') msg = t('playground.quotaExceeded');
+        else if (errCode === 'rpm_limit_exceeded') msg = t('playground.rpmLimitExceeded');
+        else if (errCode === 'model_not_allowed') msg = t('playground.modelNotAllowed');
         patchAssistant(assistantId, { status: 'error', error: msg, elapsedMs: Math.round(performance.now() - started) });
         return;
       }
@@ -378,6 +390,10 @@ export function PlaygroundPage() {
         <p className="text-sm text-muted-foreground mt-1">{t('playground.subtitle')}</p>
       </div>
 
+      {!canPlayground ? (
+        <Alert variant="warning">{t('playground.noPermission')}</Alert>
+      ) : (
+        <>
       {error && <Alert variant="destructive">{error}</Alert>}
       {modelsError && <Alert variant="destructive">{modelsError}</Alert>}
 
@@ -392,7 +408,7 @@ export function PlaygroundPage() {
               description={t('playground.noModelsDesc')}
               action={
                 <Button asChild variant="outline">
-                  <Link to="/admin/models">{t('playground.goModels')}</Link>
+                  <Link to={hasPermission('admin.models') ? '/admin/models' : '/'}>{t('playground.goModels')}</Link>
                 </Button>
               }
             />
@@ -409,15 +425,15 @@ export function PlaygroundPage() {
                 <Label>{t('playground.model')}</Label>
                 <Select value={selectedModel} onChange={(e) => setSelectedModel(e.target.value)}>
                   {models.map((m) => (
-                    <option key={m.id} value={m.name}>
+                    <option key={m.name} value={m.name}>
                       {m.name}
                     </option>
                   ))}
                 </Select>
-                {currentModel && currentModel.targets.length > 0 && (
+                {currentModel && (currentModel.targets?.length ?? 0) > 0 && (
                   <div className="space-y-1 rounded-md border bg-muted/20 p-2 text-[11px] text-muted-foreground">
                     <div className="font-medium text-foreground">{t('playground.targetsLabel')}</div>
-                    {currentModel.targets.map((target) => (
+                    {(currentModel.targets || []).map((target) => (
                       <div key={target.id || `${target.upstream_model_id}-${target.priority}`} className="break-all">
                         {target.priority}. {target.provider_name || '-'} / {target.upstream_model_code || '-'}
                       </div>
@@ -463,7 +479,7 @@ export function PlaygroundPage() {
                 <Label>{t('playground.stream')}</Label>
                 <Switch checked={streamEnabled} onCheckedChange={setStreamEnabled} />
               </div>
-              <p className="text-[11px] text-muted-foreground">{t('playground.nonBillableNote')}</p>
+              <p className="text-[11px] text-muted-foreground">{t('playground.billingNote')}</p>
             </CardContent>
           </Card>
 
@@ -602,6 +618,8 @@ export function PlaygroundPage() {
             </CardContent>
           </Card>
         </div>
+      )}
+        </>
       )}
     </div>
   );

@@ -27,11 +27,11 @@ func NewService(repo *repository.BillingRepo, settings *repository.SettingsRepo,
 }
 
 type ReserveInput struct {
-	User              domain.User
-	APIKey            domain.APIKey
-	EstimatedTokens   int64
-	EstimatedNanoUSD  int64
-	Now               time.Time
+	User             domain.User
+	APIKey           domain.APIKey
+	EstimatedTokens  int64
+	EstimatedNanoUSD int64
+	Now              time.Time
 }
 
 type Reservation struct {
@@ -114,27 +114,31 @@ func (s *Service) Reserve(ctx context.Context, in ReserveInput) (*Reservation, e
 	}
 
 	// Lock API key row if sub-limit applies or to verify still active.
-	var keyStatus, subMode string
-	var subVal, keyUsedTokens, keyUsedUSD int64
-	if err := tx.QueryRow(ctx, `
-		SELECT status, sub_limit_mode, sub_limit_value, used_tokens, used_nano_usd
-		FROM api_keys
-		WHERE id = $1
-		FOR UPDATE
-	`, in.APIKey.ID).Scan(&keyStatus, &subMode, &subVal, &keyUsedTokens, &keyUsedUSD); err != nil {
-		return nil, err
-	}
-	if keyStatus != "active" {
-		return nil, domain.ErrUnauthorized
-	}
-	switch subMode {
-	case domain.SubLimitTokens:
-		if keyUsedTokens >= subVal || keyUsedTokens+estTokens > subVal {
-			return nil, domain.ErrQuotaExceeded
+	// A zero APIKey.ID represents a session-based call (e.g. model playground),
+	// which has no per-key sub-limit and therefore skips the API key lookup.
+	if in.APIKey.ID != uuid.Nil {
+		var keyStatus, subMode string
+		var subVal, keyUsedTokens, keyUsedUSD int64
+		if err := tx.QueryRow(ctx, `
+			SELECT status, sub_limit_mode, sub_limit_value, used_tokens, used_nano_usd
+			FROM api_keys
+			WHERE id = $1
+			FOR UPDATE
+		`, in.APIKey.ID).Scan(&keyStatus, &subMode, &subVal, &keyUsedTokens, &keyUsedUSD); err != nil {
+			return nil, err
 		}
-	case domain.SubLimitUSD:
-		if keyUsedUSD >= subVal || keyUsedUSD+estUSD > subVal {
-			return nil, domain.ErrQuotaExceeded
+		if keyStatus != "active" {
+			return nil, domain.ErrUnauthorized
+		}
+		switch subMode {
+		case domain.SubLimitTokens:
+			if keyUsedTokens >= subVal || keyUsedTokens+estTokens > subVal {
+				return nil, domain.ErrQuotaExceeded
+			}
+		case domain.SubLimitUSD:
+			if keyUsedUSD >= subVal || keyUsedUSD+estUSD > subVal {
+				return nil, domain.ErrQuotaExceeded
+			}
 		}
 	}
 
@@ -305,16 +309,18 @@ func (s *Service) Settle(ctx context.Context, res *Reservation, actualTokens, ac
 			}
 		}
 
-		if _, err := tx.Exec(ctx, `
-			UPDATE api_keys
-			SET used_tokens = used_tokens + $2,
-			    used_nano_usd = used_nano_usd + $3,
-			    last_used_at = now()
-			WHERE id = $1
-		`, res.APIKeyID, actualTokens, actualNanoUSD); err != nil {
-			return err
+		if res.APIKeyID != uuid.Nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE api_keys
+				SET used_tokens = used_tokens + $2,
+				    used_nano_usd = used_nano_usd + $3,
+				    last_used_at = now()
+				WHERE id = $1
+			`, res.APIKeyID, actualTokens, actualNanoUSD); err != nil {
+				return err
+			}
 		}
-	} else {
+	} else if res.APIKeyID != uuid.Nil {
 		_, _ = tx.Exec(ctx, "UPDATE api_keys SET last_used_at = now() WHERE id = $1", res.APIKeyID)
 	}
 

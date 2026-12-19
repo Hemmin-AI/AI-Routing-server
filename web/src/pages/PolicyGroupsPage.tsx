@@ -31,6 +31,7 @@ const ALL_PERMISSIONS = [
   'self.keys',
   'self.usage',
   'self.byok',
+  'self.playground',
   'admin.settings',
   'admin.providers',
   'admin.models',
@@ -94,7 +95,7 @@ export function PolicyGroupsPage() {
   const [rpmInput, setRpmInput] = useState('60');
   const [allowAllModels, setAllowAllModels] = useState(true);
   const [allowedModelIDs, setAllowedModelIDs] = useState<string[]>([]);
-  const [permissions, setPermissions] = useState<string[]>(['self.keys', 'self.usage', 'self.byok']);
+  const [permissions, setPermissions] = useState<string[]>(['self.keys', 'self.usage', 'self.byok', 'self.playground']);
   const [logViewGroupIDs, setLogViewGroupIDs] = useState<string[]>([]);
   const [logForceOv, setLogForceOv] = useState<TriState>('inherit');
   const [logUserChoiceOv, setLogUserChoiceOv] = useState<TriState>('inherit');
@@ -160,7 +161,7 @@ export function PolicyGroupsPage() {
     setRpmInput('60');
     setAllowAllModels(true);
     setAllowedModelIDs([]);
-    setPermissions(['self.keys', 'self.usage', 'self.byok']);
+    setPermissions(['self.keys', 'self.usage', 'self.byok', 'self.playground']);
     setLogViewGroupIDs([]);
     initOverrideStates();
     setOpen(true);

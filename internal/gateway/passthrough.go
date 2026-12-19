@@ -538,9 +538,10 @@ func readGatewayBody(w http.ResponseWriter, r *http.Request, protocol string) ([
 }
 
 // PlaygroundChat executes an OpenAI Chat Completions request for an
-// authenticated administrator through the normal routing/translation pipeline.
-// Billing, quota reservations, rate limits, and request/conversation logging are
-// skipped so playground tests do not affect usage records.
+// authenticated user (session-based playground) through the normal
+// routing/translation pipeline. It enforces policy group quota/top-up balances,
+// allowed models, RPM limits, and standard request logging, but runs without a
+// router API key (sub-limits are not applied).
 func (h *Handler) PlaygroundChat(w http.ResponseWriter, r *http.Request, user domain.User, bodyBytes []byte) {
 	if user.PolicyGroup == nil {
 		WriteProtocolError(w, domain.ProtocolOpenAIChat, http.StatusForbidden, "permission_error", "no_policy_group", "User has no policy group")
@@ -554,8 +555,8 @@ func (h *Handler) PlaygroundChat(w http.ResponseWriter, r *http.Request, user do
 		WriteProtocolError(w, domain.ProtocolOpenAIChat, http.StatusBadRequest, "invalid_request_error", "invalid_json", "Invalid JSON request body")
 		return
 	}
-	key := domain.APIKey{Status: "active", BYOKMode: domain.BYOKModeSharedOnly}
-	h.executeResolved(w, r, key, user, domain.ProtocolOpenAIChat, "", "/chat/completions", false, true, false, bodyBytes)
+	key := domain.APIKey{ID: uuid.Nil, Status: "active", BYOKMode: domain.BYOKModeSharedOnly}
+	h.executeResolved(w, r, key, user, domain.ProtocolOpenAIChat, "", "/chat/completions", false, false, false, bodyBytes)
 }
 
 func (h *Handler) executeResolved(
@@ -980,11 +981,15 @@ func (h *Handler) recordRequestLog(
 		id := target.ProviderInstance.ID
 		piID = &id
 	}
-	kID := keyID
+	var apiKeyID *uuid.UUID
+	if keyID != uuid.Nil {
+		kID := keyID
+		apiKeyID = &kID
+	}
 	_ = h.logs.InsertRequestLog(context.Background(), domain.RequestLog{
 		RequestID:          reqID,
 		UserID:             userID,
-		APIKeyID:           &kID,
+		APIKeyID:           apiKeyID,
 		IngressProtocol:    ingressProtocol,
 		EgressProtocol:     target.ProviderInstance.AdapterType,
 		RequestedModel:     requestedModel,

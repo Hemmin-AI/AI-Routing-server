@@ -333,6 +333,12 @@ export interface UpstreamModel {
   enabled: boolean;
 }
 
+export interface PlaygroundModel {
+  name: string;
+  description?: string;
+  targets?: VirtualModelTarget[];
+}
+
 export interface OpenRouterCatalogModel {
   id: string;
   name: string;
@@ -779,13 +785,14 @@ export const api = {
   applyOpenRouterPricing: () =>
     request<OpenRouterPricingApplyResult>('/admin/upstream-models/openrouter-pricing', { method: 'POST' }),
 
-  adminPlaygroundChat: (body: unknown, signal?: AbortSignal) => {
+  myPlaygroundModels: () => request<{ models: PlaygroundModel[] }>('/me/playground/models'),
+  myPlaygroundChat: (body: unknown, signal?: AbortSignal) => {
     const headers = new Headers({
       'Content-Type': 'application/json',
       Accept: 'text/event-stream, application/json',
     });
     if (csrfTokenMemory) headers.set('X-CSRF-Token', csrfTokenMemory);
-    return fetch('/admin/playground/chat', {
+    return fetch('/me/playground/chat', {
       method: 'POST',
       headers,
       credentials: 'include',

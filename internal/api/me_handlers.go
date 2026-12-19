@@ -12,6 +12,7 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/gateway"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
@@ -33,6 +34,7 @@ type MeHandlers struct {
 	byok        *repository.BYOKRepo
 	cipher      storage.KeyCipher
 	resolver    *routing.Resolver
+	gateway     *gateway.Handler
 }
 
 func (h *MeHandlers) WithPhase2(users *repository.UserRepo, legalRepo *repository.LegalRepo, recorder *logging.Recorder) *MeHandlers {
@@ -46,6 +48,12 @@ func (h *MeHandlers) WithPhase3(byok *repository.BYOKRepo, cipher storage.KeyCip
 	h.byok = byok
 	h.cipher = cipher
 	h.resolver = resolver
+	return h
+}
+
+// WithGateway attaches the gateway handler used by the session-based model playground.
+func (h *MeHandlers) WithGateway(gw *gateway.Handler) *MeHandlers {
+	h.gateway = gw
 	return h
 }
 

@@ -16,7 +16,6 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/crypto"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/discovery"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
-	"github.com/Hemmin-AI/AI-Routing-server/internal/gateway"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/legal"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/openrouter"
@@ -47,13 +46,6 @@ type AdminHandlers struct {
 	adminNetMgr *AdminNetworkManager
 	discovery   *discovery.Client
 	openRouter  *openrouter.Client
-	gateway     *gateway.Handler
-}
-
-// WithGateway attaches the gateway handler used by the admin model playground.
-func (h *AdminHandlers) WithGateway(gw *gateway.Handler) *AdminHandlers {
-	h.gateway = gw
-	return h
 }
 
 func (h *AdminHandlers) WithPhase2(legalRepo *repository.LegalRepo, recorder *logging.Recorder, retention *logging.RetentionWorker) *AdminHandlers {

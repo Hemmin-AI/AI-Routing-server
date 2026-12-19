@@ -345,6 +345,7 @@ func DefaultPolicyGroupTemplates() []domain.PolicyGroupTemplate {
 				domain.PermSelfKeys,
 				domain.PermSelfUsage,
 				domain.PermSelfBYOK,
+				domain.PermSelfPlayground,
 				domain.PermAdminSettings,
 				domain.PermAdminProviders,
 				domain.PermAdminModels,

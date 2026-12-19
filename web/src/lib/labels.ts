@@ -4,6 +4,7 @@ const PERM_KEY_MAP: Record<string, string> = {
   'self.keys': 'labels.perm_self_keys',
   'self.usage': 'labels.perm_self_usage',
   'self.byok': 'labels.perm_self_byok',
+  'self.playground': 'labels.perm_self_playground',
   'admin.settings': 'labels.perm_admin_settings',
   'admin.providers': 'labels.perm_admin_providers',
   'admin.models': 'labels.perm_admin_models',

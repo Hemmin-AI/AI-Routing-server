@@ -14,7 +14,7 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 )
 
-func TestPlaygroundChatUsesPipelineWithoutBilling(t *testing.T) {
+func TestPlaygroundChatBillsAndLogsWithoutAPIKey(t *testing.T) {
 	env := setupGatewayEnv(t)
 	ctx := context.Background()
 
@@ -68,7 +68,8 @@ func TestPlaygroundChatUsesPipelineWithoutBilling(t *testing.T) {
 		t.Fatalf("unexpected response body: %s", rec.Body.String())
 	}
 
-	// Playground must not create request logs, conversation bodies, quota usage or API keys.
+	// Playground runs without an API key but still records request logs and
+	// settles quota usage like a normal gateway call.
 	count := func(query string) int {
 		t.Helper()
 		var n int
@@ -77,17 +78,20 @@ func TestPlaygroundChatUsesPipelineWithoutBilling(t *testing.T) {
 		}
 		return n
 	}
-	if n := count("SELECT count(*) FROM request_logs"); n != 0 {
-		t.Fatalf("request_logs = %d, want 0", n)
+	if n := count("SELECT count(*) FROM request_logs"); n != 1 {
+		t.Fatalf("request_logs = %d, want 1", n)
 	}
-	if n := count("SELECT count(*) FROM conversation_bodies"); n != 0 {
-		t.Fatalf("conversation_bodies = %d, want 0", n)
-	}
-	if n := count("SELECT count(*) FROM quota_usage_periods"); n != 0 {
-		t.Fatalf("quota_usage_periods = %d, want 0", n)
+	if n := count("SELECT count(*) FROM request_logs WHERE api_key_id IS NULL"); n != 1 {
+		t.Fatalf("request_logs with NULL api_key_id = %d, want 1", n)
 	}
 	if n := count("SELECT count(*) FROM api_keys"); n != 0 {
 		t.Fatalf("api_keys = %d, want 0", n)
+	}
+	if n := count("SELECT count(*) FROM conversation_bodies"); n != 0 {
+		t.Fatalf("conversation_bodies = %d, want 0 (logging disabled)", n)
+	}
+	if n := count("SELECT COALESCE(SUM(used_tokens), 0)::int FROM quota_usage_periods"); n != 7 {
+		t.Fatalf("quota used_tokens = %d, want 7", n)
 	}
 
 	// Streaming path also succeeds without recording logs.
@@ -115,7 +119,7 @@ func TestPlaygroundChatUsesPipelineWithoutBilling(t *testing.T) {
 	if !strings.Contains(streamRec.Header().Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("unexpected content-type: %s", streamRec.Header().Get("Content-Type"))
 	}
-	if n := count("SELECT count(*) FROM request_logs"); n != 0 {
-		t.Fatalf("request_logs after stream = %d, want 0", n)
+	if n := count("SELECT count(*) FROM request_logs"); n != 2 {
+		t.Fatalf("request_logs after stream = %d, want 2", n)
 	}
 }

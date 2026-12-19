@@ -37,13 +37,14 @@ function AppRoutes() {
         <Route path="/keys" element={<ApiKeysPage />} />
         <Route path="/logs" element={<UsageLogsPage />} />
         <Route path="/account" element={<AccountSecurityPage />} />
+        <Route path="/playground" element={<PlaygroundPage />} />
 
         {isAdmin && (
           <>
             <Route path="/admin" element={<AdminOverviewPage />} />
             <Route path="/admin/providers" element={<ProvidersPage />} />
             <Route path="/admin/models" element={<VirtualModelsPage />} />
-            <Route path="/admin/playground" element={<PlaygroundPage />} />
+            <Route path="/admin/playground" element={<Navigate to="/playground" replace />} />
             <Route path="/admin/routing" element={<RoutingPolicyPage />} />
             <Route path="/admin/groups" element={<PolicyGroupsPage />} />
             <Route path="/admin/users" element={<UsersPage />} />

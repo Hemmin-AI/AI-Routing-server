@@ -82,6 +82,7 @@ const (
 	PermSelfKeys                = "self.keys"
 	PermSelfUsage               = "self.usage"
 	PermSelfBYOK                = "self.byok"
+	PermSelfPlayground          = "self.playground"
 	PermAdminSettings           = "admin.settings"
 	PermAdminProviders          = "admin.providers"
 	PermAdminModels             = "admin.models"

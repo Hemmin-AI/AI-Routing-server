@@ -218,7 +218,9 @@
     "quotaExhaustedShort": "Quota exhausted",
     "quotaNotAssigned": "No default quota",
     "quickStartPrepareDescNoByok": "Prepare an available model and quota.",
-    "copyBaseUrl": "Copy Base URL"
+    "copyBaseUrl": "Copy Base URL",
+    "quotaExhaustedTopupTitle": "Default quota is exhausted",
+    "quotaExhaustedTopupDesc": "You have used all default quota for this period. You can continue using your top-up balance ({{balance}})."
   },
   "keys": {
     "title": "API Key Management",

@@ -25,6 +25,9 @@ interface UsagePayload {
   shared_usage?: UsageTotals;
   byok_usage?: UsageTotals;
   has_successful_request?: boolean;
+  quota_state?: 'unlimited' | 'none' | 'active' | 'exhausted';
+  has_available_quota_or_balance?: boolean;
+  has_topup_balance?: boolean;
   display: DisplaySettings;
 }
 
@@ -130,28 +133,41 @@ export function DashboardPage() {
       activeKeyCount === 0);
 
   const hasAllowedModels = (data?.allowed_models?.length ?? 0) > 0;
-  const quotaExhausted = Boolean(
-    data &&
-      g &&
-      ((g.quota_mode === 'tokens' &&
-        g.quota_limit > 0 &&
-        data.period_used_tokens >= g.quota_limit &&
-        data.topup_tokens <= 0) ||
-        (g.quota_mode === 'usd' &&
-          g.quota_limit > 0 &&
-          data.period_used_nano_usd >= g.quota_limit &&
-          data.topup_nano_usd <= 0)),
-  );
-  const hasQuotaOrBalance = Boolean(data && !isBlockedZero && !quotaExhausted);
+  const hasAnyTopupBalance = Boolean(data && (data.topup_tokens > 0 || data.topup_nano_usd > 0));
+  const quotaExhausted = data?.quota_state
+    ? data.quota_state === 'exhausted'
+    : Boolean(
+        data &&
+          g &&
+          ((g.quota_mode === 'tokens' &&
+            g.quota_limit > 0 &&
+            data.period_used_tokens >= g.quota_limit &&
+            !hasAnyTopupBalance) ||
+            (g.quota_mode === 'usd' &&
+              g.quota_limit > 0 &&
+              data.period_used_nano_usd >= g.quota_limit &&
+              !hasAnyTopupBalance)),
+      );
+  const hasTopupBalance = data?.has_topup_balance ?? hasAnyTopupBalance;
+  const hasQuotaOrBalance = data
+    ? data.has_available_quota_or_balance ?? Boolean(!isBlockedZero && !quotaExhausted)
+    : false;
   const byokReady = byokEnabled && hasEnabledByokKey;
   const serviceReady = hasAllowedModels && (hasQuotaOrBalance || byokReady);
   const hasActiveKey = activeKeyCount > 0;
   const hasSuccessfulRequest =
     Boolean(data?.has_successful_request) || recentLogs.some((l) => l.status === 'success');
+  const quotaBlocking = !hasQuotaOrBalance && !byokReady;
+  const topupParts: string[] = [];
+  if (data) {
+    if (data.topup_nano_usd > 0) topupParts.push(formatCost(data.topup_nano_usd, data.display));
+    if (data.topup_tokens > 0) topupParts.push(`${formatTokens(data.topup_tokens)} ${t('common.tokens')}`);
+  }
+  const topupBalanceLabel = topupParts.join(' + ') || '0';
   const unavailableReasons: string[] = [];
   if (data) {
     if (!hasAllowedModels) unavailableReasons.push(t('dashboard.noAllowedModelsNotice'));
-    if (!hasQuotaOrBalance && !byokReady) {
+    if (quotaBlocking) {
       if (quotaExhausted && g) {
         const usedLabel =
           g.quota_mode === 'usd' && data.display
@@ -176,7 +192,7 @@ export function DashboardPage() {
     }
   }
   const unavailableAction =
-    quotaExhausted && !byokReady
+    quotaBlocking && quotaExhausted
       ? t('dashboard.quotaExhaustedAction')
       : byokEnabled
         ? t('dashboard.serviceUnavailableActionByok')
@@ -231,6 +247,14 @@ export function DashboardPage() {
               ))}
             </ul>
             <div className="text-xs">{unavailableAction}</div>
+          </div>
+        </Alert>
+      )}
+      {quotaExhausted && hasTopupBalance && hasQuotaOrBalance && (
+        <Alert variant="warning">
+          <div className="space-y-1 text-xs">
+            <div className="font-semibold">{t('dashboard.quotaExhaustedTopupTitle')}</div>
+            <div>{t('dashboard.quotaExhaustedTopupDesc', { balance: topupBalanceLabel })}</div>
           </div>
         </Alert>
       )}

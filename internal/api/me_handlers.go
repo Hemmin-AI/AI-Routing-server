@@ -666,23 +666,27 @@ func (h *MeHandlers) Usage(w http.ResponseWriter, r *http.Request) {
 	uid := user.ID
 	sharedUsage, byokUsage, _ := h.logs.GetUsageSummarySplit(r.Context(), &uid)
 	hasSuccessfulRequest, _ := h.logs.HasSuccessfulRequest(r.Context(), user.ID)
+	availability := billing.ComputeUsageAvailability(*user.PolicyGroup, periodUsage, bal)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"policy_group":           user.PolicyGroup,
-		"period_start":           periodStart,
-		"period_end":             periodEnd,
-		"period_used_tokens":     periodUsage.UsedTokens,
-		"period_used_nano_usd":   periodUsage.UsedNanoUSD,
-		"period_reserved_tokens": periodUsage.ReservedTokens,
-		"period_reserved_usd":    periodUsage.ReservedNanoUSD,
-		"topup_tokens":           bal.TopupTokens,
-		"topup_nano_usd":         bal.TopupNanoUSD,
-		"ledger":                 ledger,
-		"allowed_models":         modelNames,
-		"shared_usage":           sharedUsage,
-		"byok_usage":             byokUsage,
-		"has_successful_request": hasSuccessfulRequest,
-		"display":                buildDisplaySettings(cfg),
+		"policy_group":                   user.PolicyGroup,
+		"period_start":                   periodStart,
+		"period_end":                     periodEnd,
+		"period_used_tokens":             periodUsage.UsedTokens,
+		"period_used_nano_usd":           periodUsage.UsedNanoUSD,
+		"period_reserved_tokens":         periodUsage.ReservedTokens,
+		"period_reserved_usd":            periodUsage.ReservedNanoUSD,
+		"topup_tokens":                   bal.TopupTokens,
+		"topup_nano_usd":                 bal.TopupNanoUSD,
+		"ledger":                         ledger,
+		"allowed_models":                 modelNames,
+		"shared_usage":                   sharedUsage,
+		"byok_usage":                     byokUsage,
+		"has_successful_request":         hasSuccessfulRequest,
+		"quota_state":                    availability.QuotaState,
+		"has_available_quota_or_balance": availability.HasAvailableQuotaOrBalance,
+		"has_topup_balance":              availability.HasTopupBalance,
+		"display":                        buildDisplaySettings(cfg),
 	})
 }
 

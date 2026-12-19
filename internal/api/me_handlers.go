@@ -747,6 +747,33 @@ func (h *MeHandlers) Usage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *MeHandlers) UsageStats(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	cfg, err := h.settings.GetTyped(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	effLog := logging.Evaluate(cfg, *user.PolicyGroup, user)
+	if !effLog.SelfUsageAllowed {
+		writeJSONError(w, http.StatusForbidden, "usage_view_disabled", "Self usage viewing is disabled by policy")
+		return
+	}
+	q := r.URL.Query()
+	from := parseTimeQuery(q.Get("from"))
+	to := parseTimeQuery(q.Get("to"))
+	if from != nil && to != nil && from.After(*to) {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "from must be before to")
+		return
+	}
+	stats, err := h.logs.GetUserUsageStats(r.Context(), user.ID, from, to)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, stats)
+}
+
 func (h *MeHandlers) Logs(w http.ResponseWriter, r *http.Request) {
 	user, _ := UserFromContext(r.Context())
 	cfg, err := h.settings.GetTyped(r.Context())
@@ -778,6 +805,10 @@ func (h *MeHandlers) Logs(w http.ResponseWriter, r *http.Request) {
 	if rawBYOK := strings.TrimSpace(q.Get("is_byok")); rawBYOK == "true" || rawBYOK == "false" {
 		b := rawBYOK == "true"
 		filter.IsBYOK = &b
+	}
+	if origin := strings.TrimSpace(q.Get("origin")); origin == "playground" || origin == "api_key" {
+		noKey := origin == "playground"
+		filter.NoAPIKey = &noKey
 	}
 	if from := parseTimeQuery(q.Get("from")); from != nil {
 		filter.From = from

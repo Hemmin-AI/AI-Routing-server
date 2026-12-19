@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
+  BookOpen,
   Bot,
   ChevronDown,
   ChevronRight,
@@ -22,6 +23,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sun,
+  UserCircle2,
   Users,
   X,
 } from 'lucide-react';
@@ -32,6 +34,14 @@ import { OnboardingModal } from '@/components/OnboardingModal';
 import { LegalViewerModal } from '@/components/LegalViewerModal';
 import { TotpModal } from '@/components/TotpModal';
 import { cn } from '@/lib/utils';
+import {
+  applyThemeMode,
+  getThemeMode,
+  resolveThemeDark,
+  setThemeMode as persistThemeMode,
+  subscribeThemeMode,
+  type ThemeMode,
+} from '@/lib/theme';
 
 interface NavItem {
   to: string;
@@ -65,39 +75,62 @@ function isItemActive(to: string, pathname: string, search: string): boolean {
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { user, status, effectiveLogging, legalConsent, totpStatus, byokEnabled, isAdmin, hasPermission, logout } = useAuth();
   const location = useLocation();
-  const [dark, setDark] = useState(() => localStorage.getItem('air_theme') === 'dark');
+  const [themeMode, setThemeModeState] = useState<ThemeMode>(() => getThemeMode());
   const [legalViewerOpen, setLegalViewerOpen] = useState(false);
   const [totpRecoveryPending, setTotpRecoveryPending] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(loadCollapsedSections);
   const [mobileCollapsed, setMobileCollapsed] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', dark);
-    localStorage.setItem('air_theme', dark ? 'dark' : 'light');
-  }, [dark]);
+    applyThemeMode(themeMode);
+    const media = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    const onSystemChange = () => {
+      if (themeMode === 'system') applyThemeMode('system');
+    };
+    media?.addEventListener('change', onSystemChange);
+    const unsubscribe = subscribeThemeMode((mode) => {
+      if (mode !== themeMode) setThemeModeState(mode);
+    });
+    return () => {
+      media?.removeEventListener('change', onSystemChange);
+      unsubscribe();
+    };
+  }, [themeMode]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
-  }, [location.pathname]);
+    setProfileMenuOpen(false);
+  }, [location.pathname, location.search]);
 
-  const toggleLang = () => {
-    const next = i18n.language === 'ko' ? 'en' : 'ko';
-    i18n.changeLanguage(next);
-    localStorage.setItem('air_lang', next);
+  const toggleTheme = () => {
+    persistThemeMode(resolveThemeDark(themeMode) ? 'light' : 'dark');
   };
+  const themeDark = resolveThemeDark(themeMode);
 
   const canViewAdminLogs = hasPermission('admin.logs.metadata') || hasPermission('admin.logs.scoped.metadata');
-  const userNav: NavItem[] = [
+
+  const userMainNav: NavItem[] = [
     { to: '/', label: t('nav.dashboard'), icon: LayoutDashboard, show: true },
+  ].filter((x) => x.show);
+  const userDevNav: NavItem[] = [
     { to: '/playground', label: t('nav.playground'), icon: MessageSquare, show: hasPermission('self.playground') },
     { to: '/keys', label: t('nav.apiKeys'), icon: KeyRound, show: hasPermission('self.keys') || byokEnabled },
-    { to: '/logs', label: t('nav.usageLogs'), icon: Activity, show: hasPermission('self.usage') },
-    { to: '/account', label: t('nav.accountSecurity'), icon: ShieldCheck, show: true },
+    { to: '/connect', label: t('nav.connectGuide'), icon: BookOpen, show: true },
   ].filter((x) => x.show);
+  const userMonitorNav: NavItem[] = [
+    { to: '/logs', label: t('nav.usageLogs'), icon: Activity, show: hasPermission('self.usage') },
+  ].filter((x) => x.show);
+
+  const userSections: NavSection[] = [
+    { id: 'main', title: '', items: userMainNav },
+    { id: 'devtools', title: t('nav.devtoolsSection'), items: userDevNav },
+    { id: 'monitoring', title: t('nav.monitoringSection'), items: userMonitorNav },
+  ].filter((sec) => sec.items.length > 0);
 
   const adminOpsNav: NavItem[] = [
     { to: '/admin', label: t('nav.adminOverview'), icon: LayoutDashboard, show: canViewAdminLogs || isAdmin },
@@ -145,20 +178,18 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/admin/settings?tab=smtp', label: t('nav.systemSMTP'), icon: Settings, show: hasPermission('admin.settings') },
   ].filter((x) => x.show);
 
-  const showLegalLink = Boolean(legalConsent?.legal_enabled || status?.legal_enabled);
+  const adminSections: NavSection[] = isAdmin
+    ? [
+        { id: 'ops', title: t('nav.adminOpsSection'), items: adminOpsNav },
+        { id: 'routing', title: t('nav.adminRoutingSection'), items: adminRoutingNav },
+        { id: 'users', title: t('nav.adminUsersSection'), items: adminUsersNav },
+        { id: 'privacy', title: t('nav.adminPrivacySection'), items: adminPrivacyNav },
+        { id: 'system', title: t('nav.adminSystemSection'), items: adminSystemNav },
+      ].filter((sec) => sec.items.length > 0)
+    : [];
+  const navSections: NavSection[] = [...userSections, ...adminSections];
 
-  const navSections: NavSection[] = [
-    { id: 'user', title: t('nav.userSection'), items: userNav },
-    ...(isAdmin
-      ? [
-          { id: 'ops', title: t('nav.adminOpsSection'), items: adminOpsNav },
-          { id: 'routing', title: t('nav.adminRoutingSection'), items: adminRoutingNav },
-          { id: 'users', title: t('nav.adminUsersSection'), items: adminUsersNav },
-          { id: 'privacy', title: t('nav.adminPrivacySection'), items: adminPrivacyNav },
-          { id: 'system', title: t('nav.adminSystemSection'), items: adminSystemNav },
-        ]
-      : []),
-  ].filter((sec) => sec.items.length > 0);
+  const showLegalLink = Boolean(legalConsent?.legal_enabled || status?.legal_enabled);
 
   let activeSection = navSections.find((sec) =>
     sec.items.some((item) => isItemActive(item.to, location.pathname, location.search)),
@@ -198,7 +229,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     if (!mobileMenuOpen) return;
     const collapsed: Record<string, boolean> = {};
     for (const sec of navSections) {
-      collapsed[sec.id] = sec.id !== activeSectionId;
+      collapsed[sec.id] = sec.id !== activeSectionId && sec.title !== '';
     }
     setMobileCollapsed(collapsed);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -225,20 +256,22 @@ export function Layout({ children }: { children: React.ReactNode }) {
     if (items.length === 0) return null;
     const isCollapsed = Boolean((isMobile ? mobileCollapsed : collapsedSections)[id]);
     return (
-      <div key={id}>
-        <button
-          type="button"
-          aria-expanded={!isCollapsed}
-          onClick={() => toggleSection(id, isMobile)}
-          className="w-full flex items-center justify-between px-2 py-3 md:py-0.5 mb-0 text-xs md:text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors rounded"
-        >
-          <span className="truncate">{title}</span>
-          {isCollapsed ? (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
-          ) : (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
-          )}
-        </button>
+      <div key={id} className={title ? '' : 'pb-1'}>
+        {title && (
+          <button
+            type="button"
+            aria-expanded={!isCollapsed}
+            onClick={() => toggleSection(id, isMobile)}
+            className="w-full flex items-center justify-between px-2 py-3 md:py-0.5 mb-0 text-xs md:text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground transition-colors rounded"
+          >
+            <span className="truncate">{title}</span>
+            {isCollapsed ? (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+            )}
+          </button>
+        )}
         {!isCollapsed && (
           <div className="space-y-0.5">
             {items.map((item) => {
@@ -250,7 +283,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   to={item.to}
                   onClick={() => setMobileMenuOpen(false)}
                   className={cn(
-                    'flex items-center gap-2 rounded-md px-2.5 py-3 md:px-2 md:py-1 text-sm md:text-[12.5px] leading-5 md:leading-4 font-medium transition-colors',
+                    'flex items-center gap-2 rounded-md px-2.5 py-3 md:px-2 md:py-1.5 text-sm md:text-[12.5px] leading-5 md:leading-4 font-medium transition-colors',
                     active ? 'bg-primary text-primary-foreground' : 'text-foreground/80 hover:bg-accent',
                   )}
                 >
@@ -284,8 +317,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </div>
 
       <nav className={cn('flex-1 px-2 space-y-1.5 overflow-y-auto', isMobile ? 'py-2' : 'py-1.5')}>
-        {renderSection(navSections[0], isMobile)}
-        {isAdmin && navSections.length > 1 && (
+        {userSections.map((sec) => renderSection(sec, isMobile))}
+        {isAdmin && adminSections.length > 0 && (
           <>
             <div className="flex items-center gap-1.5 px-2 pt-2 md:pt-1.5 pb-0.5 border-t">
               <Shield className="h-3.5 w-3.5 text-primary shrink-0" />
@@ -294,40 +327,104 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </span>
             </div>
             <div className="space-y-1.5">
-              {navSections.slice(1).map((sec) => renderSection(sec, isMobile))}
+              {adminSections.map((sec) => renderSection(sec, isMobile))}
             </div>
           </>
         )}
       </nav>
 
-      <div className="px-2.5 py-2 border-t space-y-1.5">
-        <Link
-          to="/account"
-          className="block rounded-md px-2 py-1 text-xs leading-tight hover:bg-accent transition-colors"
-        >
-          <div className="font-medium truncate">{user?.display_name}</div>
-          <div className="text-[11px] text-muted-foreground truncate">{user?.email}</div>
-        </Link>
-        {showLegalLink && (
-          <button
-            type="button"
-            onClick={() => setLegalViewerOpen(true)}
-            className="w-full text-left px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground underline"
-          >
-            {t('legal.footerLink')}
-          </button>
-        )}
+      <div className="relative px-2.5 py-2 border-t space-y-1.5">
         <div className="flex items-center gap-1">
-          <Button variant="outline" size="sm" className="flex-1 h-8 text-xs" onClick={toggleLang}>
-            {i18n.language === 'ko' ? 'EN' : '한국어'}
+          <Button
+            asChild
+            variant={location.pathname === '/account' ? 'default' : 'outline'}
+            size="sm"
+            className="flex-1 h-8 text-xs"
+          >
+            <Link to="/account?tab=general" aria-label={t('nav.userSettings')}>
+              <Settings className="h-3.5 w-3.5" />
+              {t('nav.userSettings')}
+            </Link>
           </Button>
-          <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setDark((d) => !d)}>
-            {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          </Button>
-          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={logout} title={t('auth.logout')}>
-            <LogOut className="h-3.5 w-3.5" />
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-8 w-8"
+            onClick={toggleTheme}
+            aria-label={t('common.toggleTheme')}
+            title={t('common.toggleTheme')}
+          >
+            {themeDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
           </Button>
         </div>
+        <button
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={profileMenuOpen}
+          aria-label={t('nav.profileMenu')}
+          onClick={() => setProfileMenuOpen((v) => !v)}
+          className="w-full flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent transition-colors"
+        >
+          <span className="min-w-0">
+            <span className="block text-xs font-medium truncate">{user?.display_name}</span>
+            <span className="block text-[11px] text-muted-foreground truncate">{user?.email}</span>
+          </span>
+          <ChevronDown className={cn('h-3.5 w-3.5 shrink-0 transition-transform', profileMenuOpen && 'rotate-180')} />
+        </button>
+        {profileMenuOpen && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setProfileMenuOpen(false)} aria-hidden="true" />
+            <div
+              role="menu"
+              className="absolute bottom-full left-2 right-2 z-50 mb-1 rounded-md border bg-card p-1 shadow-lg"
+            >
+              <Link
+                to="/account?tab=profile"
+                role="menuitem"
+                onClick={() => setProfileMenuOpen(false)}
+                className="flex items-center gap-2 rounded px-2 py-2 text-xs hover:bg-accent"
+              >
+                <UserCircle2 className="h-3.5 w-3.5" />
+                {t('nav.profile')}
+              </Link>
+              <Link
+                to="/account?tab=general"
+                role="menuitem"
+                onClick={() => setProfileMenuOpen(false)}
+                className="flex items-center gap-2 rounded px-2 py-2 text-xs hover:bg-accent"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                {t('nav.userSettings')}
+              </Link>
+              {showLegalLink && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setLegalViewerOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs hover:bg-accent"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  {t('legal.footerLink')}
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  void logout();
+                }}
+                className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-destructive hover:bg-accent"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                {t('auth.logout')}
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </>
   );
@@ -348,11 +445,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <div className="font-bold text-sm truncate">{t('appTitle')}</div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <Button variant="outline" size="sm" onClick={toggleLang}>
-            {i18n.language === 'ko' ? 'EN' : '한국어'}
-          </Button>
-          <Button variant="outline" size="icon" onClick={() => setDark((d) => !d)}>
-            {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          <Button
+            variant="outline"
+            size="icon"
+            onClick={toggleTheme}
+            aria-label={t('common.toggleTheme')}
+            title={t('common.toggleTheme')}
+          >
+            {themeDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </Button>
         </div>
       </header>

@@ -23,6 +23,7 @@ func NewLogRepo(pool *pgxpool.Pool) *LogRepo {
 type LogFilter struct {
 	UserID             *uuid.UUID
 	APIKeyID           *uuid.UUID
+	NoAPIKey           *bool // true: only playground/session calls with no API key; false: only API-key calls.
 	KeyQuery           string
 	PolicyGroupID      *uuid.UUID
 	ProviderInstanceID *uuid.UUID
@@ -576,6 +577,107 @@ type UsageSummary struct {
 	TotalNanoUSD  int64 `json:"total_nano_usd"`
 }
 
+type UsageStatsTotals struct {
+	Requests    int64 `json:"requests"`
+	Success     int64 `json:"success"`
+	Error       int64 `json:"error"`
+	Aborted     int64 `json:"aborted"`
+	TotalTokens int64 `json:"total_tokens"`
+	CostNanoUSD int64 `json:"cost_nano_usd"`
+}
+
+type ModelUsageStat struct {
+	Model       string `json:"model"`
+	Requests    int64  `json:"requests"`
+	TotalTokens int64  `json:"total_tokens"`
+	CostNanoUSD int64  `json:"cost_nano_usd"`
+}
+
+type OriginUsageStat struct {
+	Origin      string `json:"origin"`
+	Requests    int64  `json:"requests"`
+	TotalTokens int64  `json:"total_tokens"`
+	CostNanoUSD int64  `json:"cost_nano_usd"`
+}
+
+type UserUsageStats struct {
+	Totals   UsageStatsTotals  `json:"totals"`
+	ByModel  []ModelUsageStat  `json:"by_model"`
+	ByOrigin []OriginUsageStat `json:"by_origin"`
+}
+
+// GetUserUsageStats aggregates a user's request logs for a time range, grouped
+// by model and by call origin (API key vs session playground).
+func (r *LogRepo) GetUserUsageStats(ctx context.Context, userID uuid.UUID, from, to *time.Time) (UserUsageStats, error) {
+	out := UserUsageStats{ByModel: []ModelUsageStat{}, ByOrigin: []OriginUsageStat{}}
+	whereSQL, args := buildLogWhereWithSoftDelete(LogFilter{UserID: &userID, From: from, To: to}, true)
+
+	if err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*),
+		       COUNT(*) FILTER (WHERE l.status = 'success'),
+		       COUNT(*) FILTER (WHERE l.status = 'error'),
+		       COUNT(*) FILTER (WHERE l.status = 'aborted'),
+		       COALESCE(SUM(l.total_tokens), 0),
+		       COALESCE(SUM(l.cost_nano_usd), 0)
+		FROM request_logs l
+	`+whereSQL, args...).Scan(
+		&out.Totals.Requests,
+		&out.Totals.Success,
+		&out.Totals.Error,
+		&out.Totals.Aborted,
+		&out.Totals.TotalTokens,
+		&out.Totals.CostNanoUSD,
+	); err != nil {
+		return UserUsageStats{}, err
+	}
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT l.requested_model, COUNT(*), COALESCE(SUM(l.total_tokens), 0), COALESCE(SUM(l.cost_nano_usd), 0)
+		FROM request_logs l
+	`+whereSQL+`
+		GROUP BY l.requested_model
+		ORDER BY COALESCE(SUM(l.total_tokens), 0) DESC, COUNT(*) DESC, l.requested_model ASC
+		LIMIT 20
+	`, args...)
+	if err != nil {
+		return UserUsageStats{}, err
+	}
+	for rows.Next() {
+		var stat ModelUsageStat
+		if err := rows.Scan(&stat.Model, &stat.Requests, &stat.TotalTokens, &stat.CostNanoUSD); err != nil {
+			rows.Close()
+			return UserUsageStats{}, err
+		}
+		out.ByModel = append(out.ByModel, stat)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return UserUsageStats{}, err
+	}
+	rows.Close()
+
+	originRows, err := r.pool.Query(ctx, `
+		SELECT CASE WHEN l.api_key_id IS NULL THEN 'playground' ELSE 'api_key' END AS origin,
+		       COUNT(*), COALESCE(SUM(l.total_tokens), 0), COALESCE(SUM(l.cost_nano_usd), 0)
+		FROM request_logs l
+	`+whereSQL+`
+		GROUP BY 1
+		ORDER BY 1
+	`, args...)
+	if err != nil {
+		return UserUsageStats{}, err
+	}
+	defer originRows.Close()
+	for originRows.Next() {
+		var stat OriginUsageStat
+		if err := originRows.Scan(&stat.Origin, &stat.Requests, &stat.TotalTokens, &stat.CostNanoUSD); err != nil {
+			return UserUsageStats{}, err
+		}
+		out.ByOrigin = append(out.ByOrigin, stat)
+	}
+	return out, originRows.Err()
+}
+
 func (r *LogRepo) HasSuccessfulRequest(ctx context.Context, userID uuid.UUID) (bool, error) {
 	var exists bool
 	err := r.pool.QueryRow(ctx, `
@@ -720,6 +822,13 @@ func buildLogWhereWithSoftDelete(f LogFilter, excludeSoftDeleted bool) (string, 
 	}
 	if f.APIKeyID != nil {
 		add("l.api_key_id = $%d", *f.APIKeyID)
+	}
+	if f.NoAPIKey != nil {
+		if *f.NoAPIKey {
+			clauses = append(clauses, "l.api_key_id IS NULL")
+		} else {
+			clauses = append(clauses, "l.api_key_id IS NOT NULL")
+		}
 	}
 	if strings.TrimSpace(f.KeyQuery) != "" {
 		kq := "%" + strings.TrimSpace(f.KeyQuery) + "%"

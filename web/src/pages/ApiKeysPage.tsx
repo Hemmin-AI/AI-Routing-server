@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowRight, BookOpen, Check, Copy, KeyRound, MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, APIError, type APIKey, type UserProviderKey } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost, usdToNanoUSD } from '@/lib/currency';
@@ -42,8 +42,11 @@ export function ApiKeysPage() {
   const { display, byokEnabled, byokSystemEnabled, hasPermission } = useAuth();
   const hasBYOKPerm = hasPermission('self.byok');
   const hasRouterPerm = hasPermission('self.keys');
+  const canPlayground = hasPermission('self.playground');
+  const canViewUsage = hasPermission('self.usage');
   const canManageSettings = hasPermission('admin.settings');
   const canManageGroups = hasPermission('admin.groups');
+  const baseUrl = window.location.origin;
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get('tab');
   const tab: 'router' | 'byok' =
@@ -57,6 +60,8 @@ export function ApiKeysPage() {
   const [byokKeys, setByokKeys] = useState<UserProviderKey[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [allowedModels, setAllowedModels] = useState<string[]>([]);
+  const [copiedBase, setCopiedBase] = useState(false);
 
   // Router key dialog
   const [createOpen, setCreateOpen] = useState(false);
@@ -146,6 +151,47 @@ export function ApiKeysPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        let loaded = false;
+        if (canViewUsage) {
+          try {
+            const res = await api.myUsage();
+            if (active) setAllowedModels(res.allowed_models || []);
+            loaded = true;
+          } catch {
+            loaded = false;
+          }
+        }
+        if (!loaded && canPlayground) {
+          const res = await api.myPlaygroundModels();
+          if (active) setAllowedModels((res.models || []).map((m) => m.name));
+          loaded = true;
+        }
+        if (!loaded && active) {
+          setAllowedModels([]);
+        }
+      } catch {
+        if (active) setAllowedModels([]);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [canPlayground, canViewUsage]);
+
+  const copyBaseURL = async () => {
+    try {
+      await navigator.clipboard.writeText(baseUrl);
+      setCopiedBase(true);
+      window.setTimeout(() => setCopiedBase(false), 2000);
+    } catch {
+      // ignore clipboard failures
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -296,6 +342,79 @@ export function ApiKeysPage() {
       </div>
 
       {error && <Alert variant="destructive">{error}</Alert>}
+
+      {tab === 'router' && hasRouterPerm && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <BookOpen className="h-4 w-4 text-primary" />
+              {t('keys.connectCardTitle')}
+            </CardTitle>
+            <CardDescription>{t('keys.connectCardDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-muted-foreground">Base URL</span>
+              <code className="min-w-0 flex-1 truncate rounded bg-muted px-2 py-1 font-mono">{baseUrl}</code>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={t('keys.copyBaseUrl')}
+                onClick={() => void copyBaseURL()}
+              >
+                {copiedBase ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedBase ? t('common.copied') : t('common.copy')}
+              </Button>
+            </div>
+            <div className="grid gap-1 rounded-md border bg-muted/20 p-2 font-mono text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sans text-muted-foreground">OpenAI / Codex CLI / OpenWebUI</span>
+                <span className="truncate">{baseUrl}/v1</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sans text-muted-foreground">Claude Code (Anthropic)</span>
+                <span className="truncate">{baseUrl}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-sans text-muted-foreground">Gemini CLI / GenAI SDK</span>
+                <span className="truncate">{baseUrl}</span>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button asChild variant="outline" size="sm">
+                <Link to="/connect">
+                  {t('keys.openConnectGuide')}
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </Button>
+              {canPlayground && (
+                <Button asChild variant="outline" size="sm">
+                  <Link to="/playground">
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    {t('keys.openPlayground')}
+                  </Link>
+                </Button>
+              )}
+            </div>
+            {canPlayground && (
+              <p className="text-[11px] text-muted-foreground">{t('keys.playgroundNoKeyNotice')}</p>
+            )}
+            {allowedModels.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-muted-foreground">{t('keys.availableModels')}</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {allowedModels.map((m) => (
+                    <Badge key={m} variant="outline" className="font-mono text-[11px]">
+                      {m}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {tab === 'router' ? (
         <Card>
@@ -660,8 +779,9 @@ export function ApiKeysPage() {
           <form onSubmit={handleCreate} className="space-y-4">
             {createError && <Alert variant="destructive">{createError}</Alert>}
             <div className="space-y-1.5">
-              <Label>{t('keys.keyName')}</Label>
+              <Label htmlFor="api-key-name">{t('keys.keyName')}</Label>
               <Input
+                id="api-key-name"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -672,8 +792,9 @@ export function ApiKeysPage() {
               <summary className="cursor-pointer text-sm font-medium">{t('keys.advancedSettings')}</summary>
               <div className="space-y-3 mt-3">
                 <div className="space-y-1.5">
-                  <Label>{t('keys.forcedModel')}</Label>
+                  <Label htmlFor="api-key-forced-model">{t('keys.forcedModel')}</Label>
                   <Input
+                    id="api-key-forced-model"
                     value={forcedModel}
                     onChange={(e) => setForcedModel(e.target.value)}
                     placeholder={t('keys.forcedModelPlaceholder')}
@@ -744,13 +865,14 @@ export function ApiKeysPage() {
           </DialogHeader>
           <form onSubmit={handleSaveBYOK} className="space-y-3">
             <div>
-              <Label>{t('common.name')}</Label>
-              <Input required value={bName} onChange={(e) => setBName(e.target.value)} placeholder="My Personal OpenAI" />
+              <Label htmlFor="byok-name">{t('common.name')}</Label>
+              <Input id="byok-name" required value={bName} onChange={(e) => setBName(e.target.value)} placeholder="My Personal OpenAI" />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <Label>{t('providers.adapterType')}</Label>
+                <Label htmlFor="byok-adapter">{t('providers.adapterType')}</Label>
                 <Select
+                  id="byok-adapter"
                   value={bAdapter}
                   onChange={(e) => {
                     const next = e.target.value;
@@ -768,8 +890,9 @@ export function ApiKeysPage() {
                 </Select>
               </div>
               <div>
-                <Label>{t('providers.authType')}</Label>
+                <Label htmlFor="byok-auth-type">{t('providers.authType')}</Label>
                 <Select
+                  id="byok-auth-type"
                   value={bAuthType}
                   onChange={(e) => setBAuthType(e.target.value as 'api_key' | 'custom_header')}
                 >
@@ -779,13 +902,14 @@ export function ApiKeysPage() {
               </div>
             </div>
             <div>
-              <Label>{t('providers.baseUrl')}</Label>
-              <Input required value={bBaseURL} onChange={(e) => setBBaseURL(e.target.value)} />
+              <Label htmlFor="byok-base-url">{t('providers.baseUrl')}</Label>
+              <Input id="byok-base-url" required value={bBaseURL} onChange={(e) => setBBaseURL(e.target.value)} />
             </div>
             {bAuthType === 'api_key' ? (
               <div>
-                <Label>{t('providers.apiKeySecret')}</Label>
+                <Label htmlFor="byok-api-key">{t('providers.apiKeySecret')}</Label>
                 <Input
+                  id="byok-api-key"
                   type="password"
                   required={!editingBYOK}
                   value={bApiKey}
@@ -796,12 +920,13 @@ export function ApiKeysPage() {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <Label>{t('providers.headerName')}</Label>
-                  <Input value={bHeaderName} onChange={(e) => setBHeaderName(e.target.value)} placeholder="X-Api-Key" />
+                  <Label htmlFor="byok-header-name">{t('providers.headerName')}</Label>
+                  <Input id="byok-header-name" value={bHeaderName} onChange={(e) => setBHeaderName(e.target.value)} placeholder="X-Api-Key" />
                 </div>
                 <div>
-                  <Label>{t('providers.headerValue')}</Label>
+                  <Label htmlFor="byok-header-value">{t('providers.headerValue')}</Label>
                   <Input
+                    id="byok-header-value"
                     type="password"
                     required={!editingBYOK}
                     value={bHeaderValue}
@@ -812,8 +937,9 @@ export function ApiKeysPage() {
               </div>
             )}
             <div>
-              <Label>{t('byok.modelsInputLabel')}</Label>
+              <Label htmlFor="byok-models">{t('byok.modelsInputLabel')}</Label>
               <Input
+                id="byok-models"
                 required
                 value={bModelsText}
                 onChange={(e) => setBModelsText(e.target.value)}
@@ -822,12 +948,12 @@ export function ApiKeysPage() {
               <p className="text-xs text-muted-foreground mt-1">{t('byok.modelsInputHelp')}</p>
             </div>
             <div className="flex items-center gap-2">
-              <Switch checked={bPrefer} onCheckedChange={setBPrefer} />
-              <Label>{t('byok.preferSwitch')}</Label>
+              <Switch id="byok-prefer" checked={bPrefer} onCheckedChange={setBPrefer} />
+              <Label htmlFor="byok-prefer">{t('byok.preferSwitch')}</Label>
             </div>
             <div className="flex items-center gap-2">
-              <Switch checked={bEnabled} onCheckedChange={setBEnabled} />
-              <Label>{t('common.enabled')}</Label>
+              <Switch id="byok-enabled" checked={bEnabled} onCheckedChange={setBEnabled} />
+              <Label htmlFor="byok-enabled">{t('common.enabled')}</Label>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setByokOpen(false)}>
@@ -852,7 +978,19 @@ export function ApiKeysPage() {
               {copied ? t('common.copied') : t('common.copy')}
             </Button>
           </div>
-          <div className="mt-4 flex justify-end">
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            {canPlayground && (
+              <Button asChild variant="outline" size="sm">
+                <Link to="/playground" onClick={() => setRawCreatedKey('')}>
+                  {t('keys.openPlayground')}
+                </Link>
+              </Button>
+            )}
+            <Button asChild variant="outline" size="sm">
+              <Link to="/connect" onClick={() => setRawCreatedKey('')}>
+                {t('keys.openConnectGuide')}
+              </Link>
+            </Button>
             <Button onClick={() => setRawCreatedKey('')}>{t('common.close')}</Button>
           </div>
         </DialogContent>

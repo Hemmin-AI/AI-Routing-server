@@ -18,6 +18,7 @@ import { LegalDocumentsPage } from '@/pages/LegalDocumentsPage';
 import { AuthSecurityPage } from '@/pages/AuthSecurityPage';
 import { RoutingPolicyPage } from '@/pages/RoutingPolicyPage';
 import { PlaygroundPage } from '@/pages/PlaygroundPage';
+import { ConnectGuidePage } from '@/pages/ConnectGuidePage';
 
 function AppRoutes() {
   const { loading, user, isAdmin } = useAuth();
@@ -38,6 +39,7 @@ function AppRoutes() {
         <Route path="/logs" element={<UsageLogsPage />} />
         <Route path="/account" element={<AccountSecurityPage />} />
         <Route path="/playground" element={<PlaygroundPage />} />
+        <Route path="/connect" element={<ConnectGuidePage />} />
 
         {isAdmin && (
           <>

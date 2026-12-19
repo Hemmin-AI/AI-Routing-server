@@ -131,6 +131,27 @@ func TestPlaygroundChatBillsAndLogsWithoutAPIKey(t *testing.T) {
 	if n := count("SELECT COALESCE(SUM(used_tokens), 0)::int FROM quota_usage_periods"); n != 14 {
 		t.Fatalf("quota used_tokens after stream = %d, want 14", n)
 	}
+
+	stats, err := env.logs.GetUserUsageStats(ctx, adminUser.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("GetUserUsageStats: %v", err)
+	}
+	if stats.Totals.Requests != 2 || stats.Totals.Success != 2 || stats.Totals.TotalTokens != 14 {
+		t.Fatalf("unexpected usage totals: %+v", stats.Totals)
+	}
+	if len(stats.ByModel) != 2 || len(stats.ByOrigin) != 1 || stats.ByOrigin[0].Origin != "playground" || stats.ByOrigin[0].Requests != 2 {
+		t.Fatalf("unexpected usage breakdown: models=%+v origins=%+v", stats.ByModel, stats.ByOrigin)
+	}
+	playgroundOnly := true
+	playgroundLogs, total, err := env.logs.ListUserLogs(ctx, adminUser.ID, repository.LogFilter{NoAPIKey: &playgroundOnly})
+	if err != nil || total != 2 || len(playgroundLogs) != 2 {
+		t.Fatalf("NoAPIKey filter = (%d logs, total %d, err %v), want 2", len(playgroundLogs), total, err)
+	}
+	apiKeyOnly := false
+	_, total, err = env.logs.ListUserLogs(ctx, adminUser.ID, repository.LogFilter{NoAPIKey: &apiKeyOnly})
+	if err != nil || total != 0 {
+		t.Fatalf("API-key-only filter total = %d, err=%v, want 0", total, err)
+	}
 }
 
 func TestPlaygroundChatDeductsUserTopupBalance(t *testing.T) {

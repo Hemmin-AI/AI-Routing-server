@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { ShieldCheck } from 'lucide-react';
-import { api, APIError, type AdminSummaryResponse, type PolicyGroup, type UsageTotals, type UserLogEntry } from '@/lib/api';
+import { ArrowRight, BookOpen, Check, Copy, MessageSquare, Play, ShieldCheck } from 'lucide-react';
+import { api, APIError, type AdminSummaryResponse, type PolicyGroup, type UsageTotals, type UserLogEntry, type UserUsageStats } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost, type DisplaySettings } from '@/lib/currency';
 import { formatDateTime, formatTokens } from '@/lib/utils';
-import { formatLogStatusLabel, formatQuotaModeLabel, formatResetCycleLabel } from '@/lib/labels';
+import { formatLogStatusLabel, formatResetCycleLabel } from '@/lib/labels';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
@@ -46,6 +46,7 @@ export function DashboardPage() {
   const [activeKeyCount, setActiveKeyCount] = useState(0);
   const [usageBlocked, setUsageBlocked] = useState(false);
   const [recentLogs, setRecentLogs] = useState<UserLogEntry[]>([]);
+  const [monthStats, setMonthStats] = useState<UserUsageStats | null>(null);
   const [hasEnabledByokKey, setHasEnabledByokKey] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState('');
 
@@ -97,6 +98,14 @@ export function DashboardPage() {
         .myLogs(new URLSearchParams({ limit: '5', offset: '0' }))
         .then((res) => setRecentLogs(res.logs || []))
         .catch(() => setRecentLogs([]));
+      const now = new Date();
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      api
+        .myUsageStats(
+          new URLSearchParams({ from: monthStart.toISOString(), to: now.toISOString() }),
+        )
+        .then(setMonthStats)
+        .catch(() => setMonthStats(null));
     }
     api
       .myUsage()
@@ -166,6 +175,24 @@ export function DashboardPage() {
   const quotaRemainingRaw = Math.max(0, (g?.quota_limit ?? 0) - quotaUsedRaw - reservedQuotaRaw);
   const formatQuotaValue = (value: number) =>
     g?.quota_mode === 'usd' ? formatCost(value, data?.display) : formatTokens(value);
+  const quotaAssigned = Boolean(g && g.quota_mode !== 'unlimited' && (g.quota_limit ?? 0) > 0);
+  const quotaPct = quotaAssigned
+    ? Math.min(100, Math.max(0, Math.round(((quotaUsedRaw + reservedQuotaRaw) / (g?.quota_limit || 1)) * 100)))
+    : 0;
+  const remainingQuotaLabel = !g
+    ? '-'
+    : g.quota_mode === 'unlimited'
+      ? t('common.unlimited')
+      : (g.quota_limit ?? 0) <= 0
+        ? t('dashboard.quotaNotAssigned')
+        : formatQuotaValue(quotaRemainingRaw);
+  const monthRequests =
+    monthStats?.totals.requests ??
+    (data?.shared_usage?.total_requests ?? 0) + (data?.byok_usage?.total_requests ?? 0);
+  const monthSuccessRate =
+    monthStats && monthStats.totals.requests > 0
+      ? Math.round((monthStats.totals.success / monthStats.totals.requests) * 100)
+      : null;
   const hasTopupBalance = data?.has_topup_balance ?? hasAnyTopupBalance;
   const hasQuotaOrBalance = data
     ? data.has_available_quota_or_balance ?? Boolean(!isBlockedZero && !quotaExhausted)
@@ -257,15 +284,56 @@ export function DashboardPage() {
       title: t('checklist.userStep3Title'),
       desc: t('checklist.userStep3Desc'),
       done: hasSuccessfulRequest,
+      to: '/connect',
+      actionLabel: t('nav.connectGuide'),
     },
   ];
 
+  const checklistComplete = checklistSteps.length > 0 && checklistSteps.every((step) => step.done);
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between gap-2">
-        <h1 className="text-2xl font-bold">{t('dashboard.title')}</h1>
-        {g && <Badge variant="secondary">{g.name}</Badge>}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <h1 className="text-2xl font-bold">{t('dashboard.title')}</h1>
+          {g && <Badge variant="secondary">{g.name}</Badge>}
+        </div>
+        {hasPermission('self.playground') && (
+          <Button asChild size="sm">
+            <Link to="/playground">
+              <MessageSquare className="h-4 w-4" />
+              {t('dashboard.openPlayground')}
+            </Link>
+          </Button>
+        )}
       </div>
+
+      {(effectiveLogging || totpStatus?.system_enabled) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {effectiveLogging && (
+            <Link
+              to="/account?tab=privacy"
+              className="inline-flex items-center gap-1.5 rounded-full border bg-card px-3 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+              {effectiveLogging.should_log
+                ? effectiveLogging.reason === 'forced'
+                  ? t('dashboard.loggingActiveForced')
+                  : t('dashboard.loggingActiveOptIn')
+                : t('dashboard.loggingInactive')}
+            </Link>
+          )}
+          {totpStatus?.system_enabled && (
+            <Link
+              to="/account?tab=security"
+              className="inline-flex items-center gap-1.5 rounded-full border bg-card px-3 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+              2FA: {totpStatus.user_enabled ? t('common.enabled') : t('account.totpNotRegistered')}
+            </Link>
+          )}
+        </div>
+      )}
 
       {unavailableReasons.length > 0 && (
         <Alert variant="warning">
@@ -313,7 +381,7 @@ export function DashboardPage() {
           description={t('checklist.userDesc')}
           steps={checklistSteps}
           collapsible
-          defaultOpen={false}
+          defaultOpen={!checklistComplete}
           hideWhenComplete
         />
       )}
@@ -321,46 +389,42 @@ export function DashboardPage() {
       {data && g && (
         <div className="grid gap-4 md:grid-cols-3">
           <Card>
-            <CardHeader>
-              <CardDescription>{t('dashboard.policyGroup')}</CardDescription>
-              <CardTitle>{g.name}</CardTitle>
-            </CardHeader>
-            <CardContent className="text-xs text-muted-foreground space-y-1">
-              <div>
-                {t('groups.quotaMode')}:{' '}
-                <span className="font-medium text-foreground">{formatQuotaModeLabel(t, g.quota_mode)}</span>
-              </div>
-              <div>
-                {t('groups.resetCycle')}:{' '}
-                <span className="font-medium text-foreground">
-                  {formatResetCycleLabel(t, g.reset_cycle, g.reset_day, g.reset_interval_days)}
-                </span>
-              </div>
-              {data.period_end && (
-                <div>
-                  {t('dashboard.nextReset')}: {formatDateTime(data.period_end)}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardDescription>{t('dashboard.quotaUsed')}</CardDescription>
+            <CardHeader className="pb-2">
+              <CardDescription>{t('dashboard.remainingQuota')}</CardDescription>
               <CardTitle>
-                {g.quota_mode === 'unlimited'
-                  ? t('common.unlimited')
-                  : g.quota_limit === 0
-                    ? t('dashboard.quotaNotAssigned')
-                    : quotaExhausted
-                      ? t('dashboard.quotaExhaustedShort')
-                      : g.quota_mode === 'tokens'
-                        ? `${formatTokens(data.period_used_tokens)} / ${formatTokens(g.quota_limit)}`
-                        : `${formatCost(data.period_used_nano_usd, data.display)} / ${formatCost(g.quota_limit, data.display)}`}
+                {remainingQuotaLabel}
+                {quotaExhausted && quotaAssigned && (
+                  <Badge variant="warning" className="ml-2 align-middle">
+                    {t('dashboard.quotaExhaustedShort')}
+                  </Badge>
+                )}
               </CardTitle>
             </CardHeader>
-            <CardContent className="text-xs text-muted-foreground space-y-1">
-              {hasReservedQuota ? (
+            <CardContent className="text-xs text-muted-foreground space-y-2">
+              {quotaAssigned ? (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span>{t('dashboard.quotaUsed')}</span>
+                    <span>{quotaPct}%</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                    <div
+                      className="h-full rounded-full bg-primary transition-all"
+                      style={{ width: `${quotaPct}%` }}
+                    />
+                  </div>
+                  <div>
+                    {formatQuotaValue(quotaUsedRaw + reservedQuotaRaw)} / {formatQuotaValue(g.quota_limit)}
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  {g.quota_mode === 'unlimited'
+                    ? t('dashboard.unlimitedQuotaHint')
+                    : t('dashboard.quotaNotAssignedHint')}
+                </div>
+              )}
+              {hasReservedQuota && (
                 <div className="space-y-1 rounded-md border bg-muted/20 p-2">
                   <div className="flex items-center justify-between gap-2">
                     <span>{t('dashboard.quotaUsedLabel')}</span>
@@ -376,12 +440,20 @@ export function DashboardPage() {
                   </div>
                   <p className="pt-1 text-[11px] text-muted-foreground">{t('dashboard.quotaReservedNote')}</p>
                 </div>
-              ) : (
-                <div>
-                  {formatTokens(data.period_used_tokens)} {t('common.tokens')} ·{' '}
-                  {formatCost(data.period_used_nano_usd, data.display)}
-                </div>
               )}
+              <div className="space-y-0.5 border-t pt-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span>{t('groups.resetCycle')}</span>
+                  <span className="font-medium text-foreground">
+                    {formatResetCycleLabel(t, g.reset_cycle, g.reset_day, g.reset_interval_days)}
+                  </span>
+                </div>
+                {data.period_end && (
+                  <div>
+                    {t('dashboard.nextReset')}: {formatDateTime(data.period_end)}
+                  </div>
+                )}
+              </div>
               {data.byok_usage && data.byok_usage.total_requests > 0 && (
                 <div className="text-primary">
                   {t('byok.usageSummary', {
@@ -394,44 +466,39 @@ export function DashboardPage() {
           </Card>
 
           <Card>
-            <CardHeader>
+            <CardHeader className="pb-2">
               <CardDescription>{t('dashboard.topupBalance')}</CardDescription>
               <CardTitle>{formatCost(data.topup_nano_usd, data.display)}</CardTitle>
             </CardHeader>
-            <CardContent className="text-xs text-muted-foreground">
-              + {formatTokens(data.topup_tokens)} {t('common.tokens')}
+            <CardContent className="text-xs text-muted-foreground space-y-1">
+              <div>
+                + {formatTokens(data.topup_tokens)} {t('common.tokens')}
+              </div>
+              <div>{t('dashboard.topupBalanceHint')}</div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardDescription>{t('dashboard.thisMonthRequests')}</CardDescription>
+              <CardTitle>{t('dashboard.requestCount', { count: monthRequests })}</CardTitle>
+            </CardHeader>
+            <CardContent className="text-xs text-muted-foreground space-y-1">
+              <div>
+                {t('dashboard.successRateLabel')}:{' '}
+                <span className="font-medium text-foreground">
+                  {monthSuccessRate === null ? '—' : `${monthSuccessRate}%`}
+                </span>
+              </div>
+              {monthStats && (
+                <div>
+                  {formatTokens(monthStats.totals.total_tokens)} {t('common.tokens')} ·{' '}
+                  {formatCost(monthStats.totals.cost_nano_usd, data.display)}
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>
-      )}
-
-      {/* Compact Account & Security Summary linking to /account */}
-      {(effectiveLogging || totpStatus?.system_enabled) && (
-        <Card>
-          <CardContent className="py-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
-              <span className="font-medium">{t('nav.accountSecurity')}</span>
-              {totpStatus?.system_enabled && (
-                <Badge variant={totpStatus.user_enabled ? 'success' : 'secondary'}>
-                  2FA: {totpStatus.user_enabled ? t('common.enabled') : t('account.totpNotRegistered')}
-                </Badge>
-              )}
-              {effectiveLogging && (
-                <Badge variant={effectiveLogging.should_log ? 'warning' : 'secondary'}>
-                  {effectiveLogging.should_log
-                    ? effectiveLogging.reason === 'forced'
-                      ? t('dashboard.loggingActiveForced')
-                      : t('dashboard.loggingActiveOptIn')
-                    : t('dashboard.loggingInactive')}
-                </Badge>
-              )}
-            </div>
-            <Button asChild variant="outline" size="sm">
-              <Link to="/account">{t('dashboard.manageAccountSecurity')}</Link>
-            </Button>
-          </CardContent>
-        </Card>
       )}
 
       <Card>
@@ -486,11 +553,23 @@ export function DashboardPage() {
                 <p className="text-sm text-muted-foreground">{t('dashboard.noAllowedModels')}</p>
               ) : (
                 <div className="flex flex-wrap gap-2">
-                  {data.allowed_models.map((m) => (
-                    <Badge key={m} variant="outline">
-                      {m}
-                    </Badge>
-                  ))}
+                  {data.allowed_models.map((m) =>
+                    hasPermission('self.playground') ? (
+                      <Link
+                        key={m}
+                        to={`/playground?model=${encodeURIComponent(m)}`}
+                        title={t('playground.openForModel')}
+                        className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-mono hover:bg-accent transition-colors"
+                      >
+                        {m}
+                        <Play className="h-3 w-3 text-primary" />
+                      </Link>
+                    ) : (
+                      <Badge key={m} variant="outline" className="font-mono">
+                        {m}
+                      </Badge>
+                    ),
+                  )}
                 </div>
               )}
             </CardContent>
@@ -501,44 +580,39 @@ export function DashboardPage() {
           <CardHeader>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
-                <CardTitle>{t('dashboard.clientConfig')}</CardTitle>
-                <CardDescription>{t('dashboard.clientConfigDesc')}</CardDescription>
+                <CardTitle className="flex items-center gap-2">
+                  <BookOpen className="h-4 w-4 text-primary" />
+                  {t('dashboard.clientConfig')}
+                </CardTitle>
+                <CardDescription>{t('dashboard.clientGuideShortcutDesc')}</CardDescription>
               </div>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className="shrink-0"
+                aria-label={t('dashboard.copyBaseUrl')}
                 onClick={() => copyText('base', baseUrl)}
               >
-                {copiedConfig === 'base' ? t('common.copied') : t('dashboard.copyBaseUrl')}
+                {copiedConfig === 'base' ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                {copiedConfig === 'base' ? t('common.copied') : t('common.copy')}
               </Button>
             </div>
           </CardHeader>
-          <CardContent className="space-y-2 text-xs font-mono min-w-0">
-            {[
-              { key: 'openai', label: '# OpenAI / Codex CLI / OpenWebUI', line: `OPENAI_BASE_URL=${baseUrl}/v1` },
-              { key: 'anthropic', label: '# Claude Code (Anthropic Messages)', line: `ANTHROPIC_BASE_URL=${baseUrl}` },
-              { key: 'gemini', label: '# Gemini CLI / GenAI SDK', line: `GOOGLE_GEMINI_BASE_URL=${baseUrl}` },
-            ].map((item) => (
-              <div key={item.key} className="p-2.5 rounded bg-muted space-y-1 min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-[11px] text-muted-foreground font-sans min-w-0 truncate">{item.label}</div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-[11px] shrink-0"
-                    onClick={() => copyText(item.key, item.line)}
-                  >
-                    {copiedConfig === item.key ? t('common.copied') : t('common.copy')}
-                  </Button>
-                </div>
-                <div className="overflow-x-auto">
-                  <div className="whitespace-pre">{item.line}</div>
-                </div>
-              </div>
-            ))}
+          <CardContent className="space-y-2 text-xs">
+            <div className="rounded bg-muted px-2.5 py-2 font-mono overflow-x-auto">
+              <div className="whitespace-pre">{baseUrl}</div>
+            </div>
+            <Button asChild variant="outline" size="sm">
+              <Link to="/connect">
+                {t('dashboard.openConnectGuide')}
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </Button>
           </CardContent>
         </Card>
       </div>

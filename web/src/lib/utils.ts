@@ -10,10 +10,40 @@ export function formatTokens(n: number | undefined | null): string {
   return val.toLocaleString();
 }
 
+const TIMEZONE_KEY = 'air_timezone';
+
+export function getPreferredTimeZone(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return localStorage.getItem(TIMEZONE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setPreferredTimeZone(tz: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (tz) localStorage.setItem(TIMEZONE_KEY, tz);
+    else localStorage.removeItem(TIMEZONE_KEY);
+  } catch {
+    // ignore storage failures
+  }
+  window.dispatchEvent(new Event('air-timezone-change'));
+}
+
 export function formatDateTime(iso?: string | null): string {
   if (!iso) return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
+  const timeZone = getPreferredTimeZone();
+  if (timeZone) {
+    try {
+      return d.toLocaleString(undefined, { timeZone });
+    } catch {
+      // fall back to the browser timezone when the stored zone is invalid
+    }
+  }
   return d.toLocaleString();
 }
 

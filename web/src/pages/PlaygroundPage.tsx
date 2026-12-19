@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Bot, Check, Copy, MessageSquare, Send, Square, Trash2, User } from 'lucide-react';
-import { api, APIError, type PlaygroundModel } from '@/lib/api';
+import { Bot, Check, Copy, MessageSquare, Send, ShieldCheck, Square, Trash2, User } from 'lucide-react';
+import { api, APIError, type PlaygroundModel, type PlaygroundModelPricing } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -12,12 +12,16 @@ import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Alert } from '@/components/ui/alert';
 import { EmptyState } from '@/components/EmptyState';
+import { Badge } from '@/components/ui/badge';
+import { cn } from '@/lib/utils';
+import { formatCost } from '@/lib/currency';
 
 interface TokenUsage {
   prompt: number;
   completion: number;
   total: number;
   reasoning: number;
+  cached: number;
 }
 
 interface ChatMessage {
@@ -29,6 +33,7 @@ interface ChatMessage {
   error?: string;
   usage?: TokenUsage;
   elapsedMs?: number;
+  pricing?: PlaygroundModelPricing;
 }
 
 const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -107,13 +112,32 @@ function newID(): string {
 function parseUsage(raw: unknown): TokenUsage | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const u = raw as Record<string, unknown>;
+  const promptDetails = (u.prompt_tokens_details || {}) as Record<string, unknown>;
   const details = (u.completion_tokens_details || {}) as Record<string, unknown>;
   const prompt = Number(u.prompt_tokens) || 0;
   const completion = Number(u.completion_tokens) || 0;
   const total = Number(u.total_tokens) || prompt + completion;
   const reasoning = Number(details.reasoning_tokens ?? u.reasoning_tokens ?? 0) || 0;
+  const cached = Math.min(prompt, Number(promptDetails.cached_tokens ?? 0) || 0);
   if (prompt === 0 && completion === 0 && total === 0) return undefined;
-  return { prompt, completion, total, reasoning };
+  return { prompt, completion, total, reasoning, cached };
+}
+
+function estimateCostNanoUSD(usage: TokenUsage, pricing?: PlaygroundModelPricing): number | undefined {
+  if (!pricing) return undefined;
+  const prompt = Math.max(0, usage.prompt);
+  const completion = Math.max(0, usage.completion);
+  const cached = Math.min(prompt, Math.max(0, usage.cached));
+  const reasoning = Math.min(completion, Math.max(0, usage.reasoning));
+  const regularPrompt = prompt - cached;
+  const regularCompletion = completion - reasoning;
+  const nano =
+    (regularPrompt * pricing.input_nano_usd_per_mtok +
+      cached * (pricing.cache_read_nano_usd_per_mtok || pricing.input_nano_usd_per_mtok) +
+      regularCompletion * pricing.output_nano_usd_per_mtok +
+      reasoning * (pricing.reasoning_nano_usd_per_mtok || pricing.output_nano_usd_per_mtok)) /
+    1_000_000;
+  return Math.round(nano);
 }
 
 function extractErrorText(raw: unknown, fallback: string): string {
@@ -131,9 +155,18 @@ function extractErrorText(raw: unknown, fallback: string): string {
 
 export function PlaygroundPage() {
   const { t } = useTranslation();
-  const { hasPermission } = useAuth();
+  const { hasPermission, effectiveLogging, display, user } = useAuth();
   const canPlayground = hasPermission('self.playground');
   const [searchParams] = useSearchParams();
+  const draftKey = user?.id ? `air_playground_draft_${user.id}` : 'air_playground_draft';
+  const [settingsOpen, setSettingsOpen] = useState(() => {
+    try {
+      return localStorage.getItem('air_playground_settings_open') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [modelSearch, setModelSearch] = useState('');
   const [models, setModels] = useState<PlaygroundModel[]>([]);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState('');
@@ -151,7 +184,13 @@ export function PlaygroundPage() {
   const [maxTokens, setMaxTokens] = useState('');
   const [streamEnabled, setStreamEnabled] = useState(true);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(() => {
+    try {
+      return sessionStorage.getItem(draftKey) || '';
+    } catch {
+      return '';
+    }
+  });
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState('');
@@ -209,6 +248,23 @@ export function PlaygroundPage() {
     return () => abortRef.current?.abort();
   }, []);
 
+  useEffect(() => {
+    try {
+      if (input) sessionStorage.setItem(draftKey, input);
+      else sessionStorage.removeItem(draftKey);
+    } catch {
+      // ignore storage failures
+    }
+  }, [draftKey, input]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('air_playground_settings_open', settingsOpen ? '1' : '0');
+    } catch {
+      // ignore storage failures
+    }
+  }, [settingsOpen]);
+
   const currentModel = useMemo(
     () => models.find((m) => m.name === selectedModel) || null,
     [models, selectedModel],
@@ -218,6 +274,34 @@ export function PlaygroundPage() {
     () => sortReasoningEfforts(currentModel?.supported_reasoning_efforts || []),
     [currentModel],
   );
+
+  const filteredModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter(
+      (m) => m.name.toLowerCase().includes(q) || (m.description || '').toLowerCase().includes(q),
+    );
+  }, [modelSearch, models]);
+
+  const conversationUsage = useMemo(() => {
+    let prompt = 0;
+    let completion = 0;
+    let cost = 0;
+    let hasCost = false;
+    let hasUsage = false;
+    for (const m of messages) {
+      if (m.role !== 'assistant' || !m.usage) continue;
+      hasUsage = true;
+      prompt += m.usage.prompt;
+      completion += m.usage.completion;
+      const c = estimateCostNanoUSD(m.usage, m.pricing);
+      if (c !== undefined) {
+        hasCost = true;
+        cost += c;
+      }
+    }
+    return { prompt, completion, cost, hasCost, hasUsage };
+  }, [messages]);
 
   useEffect(() => {
     setReasoningEffort(currentModel?.default_reasoning_effort || '');
@@ -367,7 +451,13 @@ export function PlaygroundPage() {
 
     const userMsg: ChatMessage = { id: newID(), role: 'user', content: text, status: 'done' };
     const assistantId = newID();
-    const assistantMsg: ChatMessage = { id: assistantId, role: 'assistant', content: '', status: 'pending' };
+    const assistantMsg: ChatMessage = {
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+      status: 'pending',
+      pricing: currentModel?.pricing,
+    };
 
     const apiMessages: Array<{ role: string; content: string }> = [];
     if (systemPrompt.trim()) {
@@ -478,9 +568,22 @@ export function PlaygroundPage() {
 
   return (
     <div className="space-y-6">
-      <div className="min-w-0">
-        <h1 className="text-xl sm:text-2xl font-bold break-keep">{t('playground.title')}</h1>
-        <p className="text-sm text-muted-foreground mt-1">{t('playground.subtitle')}</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold break-keep">{t('playground.title')}</h1>
+          <p className="text-sm text-muted-foreground mt-1">{t('playground.subtitle')}</p>
+        </div>
+        {canPlayground && !modelsLoading && models.length > 0 && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-expanded={settingsOpen}
+            onClick={() => setSettingsOpen((v) => !v)}
+          >
+            {settingsOpen ? t('playground.hideSettings') : t('playground.showSettings')}
+          </Button>
+        )}
       </div>
 
       {!canPlayground ? (
@@ -511,107 +614,184 @@ export function PlaygroundPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[300px_minmax(0,1fr)] min-w-0">
-          <Card className="min-w-0">
-            <CardHeader>
-              <CardTitle>{t('playground.settingsTitle')}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="space-y-1.5">
-                <Label>{t('playground.model')}</Label>
-                <Select
-                  value={selectedModel}
-                  onChange={(e) => {
-                    setSelectedModel(e.target.value);
-                    if (e.target.value) setUnavailableModel('');
-                  }}
-                >
-                  <option value="">{t('playground.modelSelectPlaceholder')}</option>
-                  {models.map((m) => (
-                    <option key={m.name} value={m.name}>
-                      {m.name}
-                    </option>
-                  ))}
-                </Select>
-                {currentModel && (currentModel.targets?.length ?? 0) > 0 && (
-                  <div className="space-y-1 rounded-md border bg-muted/20 p-2 text-[11px] text-muted-foreground">
-                    <div className="font-medium text-foreground">{t('playground.targetsLabel')}</div>
-                    {(currentModel.targets || []).map((target) => (
-                      <div key={target.id || `${target.upstream_model_id}-${target.priority}`} className="break-all">
-                        {target.priority}. {target.provider_name || '-'} / {target.upstream_model_code || '-'}
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {supportedEfforts.length > 0 && (
-                  <div className="space-y-1.5">
-                    <Label>{t('playground.reasoningEffort')}</Label>
-                    <Select value={reasoningEffort} onChange={(e) => setReasoningEffort(e.target.value)}>
-                      <option value="">{t('playground.reasoningEffortAuto')}</option>
-                      {supportedEfforts.map((effort) => (
-                        <option key={effort} value={effort}>
-                          {effort}
-                        </option>
-                      ))}
-                    </Select>
-                    <p className="text-[11px] text-muted-foreground">
-                      {currentModel?.default_reasoning_effort
-                        ? t('playground.reasoningEffortHelpWithDefault', {
-                            effort: currentModel.default_reasoning_effort,
-                          })
-                        : t('playground.reasoningEffortHelp')}
+        <div
+          className={cn(
+            'grid gap-4 min-w-0',
+            settingsOpen ? 'lg:grid-cols-[320px_minmax(0,1fr)]' : 'grid-cols-1',
+          )}
+        >
+          {settingsOpen && (
+            <Card className="min-w-0">
+              <CardHeader>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle>{t('playground.settingsTitle')}</CardTitle>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => setSettingsOpen(false)}
+                  >
+                    {t('playground.hideSettings')}
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="playground-model">{t('playground.model')}</Label>
+                  <Input
+                    id="playground-model-search"
+                    className="h-8 text-xs"
+                    aria-label={t('playground.modelSearch')}
+                    placeholder={t('playground.modelSearchPlaceholder')}
+                    value={modelSearch}
+                    onChange={(e) => setModelSearch(e.target.value)}
+                  />
+                  <Select
+                    id="playground-model"
+                    aria-label={t('playground.model')}
+                    value={filteredModels.some((m) => m.name === selectedModel) ? selectedModel : ''}
+                    onChange={(e) => {
+                      setSelectedModel(e.target.value);
+                      if (e.target.value) setUnavailableModel('');
+                    }}
+                  >
+                    {filteredModels.length === 0 ? (
+                      <option value="">{t('playground.noSearchResults')}</option>
+                    ) : (
+                      <>
+                        <option value="">{t('playground.modelSelectPlaceholder')}</option>
+                        {filteredModels.map((m) => (
+                          <option key={m.name} value={m.name}>
+                            {m.name}
+                          </option>
+                        ))}
+                      </>
+                    )}
+                  </Select>
+                  {modelSearch.trim() !== '' && filteredModels.length === 0 && (
+                    <p role="status" className="text-[11px] text-muted-foreground">
+                      {t('playground.noSearchResults')}
                     </p>
+                  )}
+                  {currentModel && (supportedEfforts.length > 0 || (currentModel.targets?.length ?? 0) > 0) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {supportedEfforts.length > 0 && (
+                        <Badge variant="outline" className="text-[10px]">
+                          {t('playground.reasoningSupported', { count: supportedEfforts.length })}
+                        </Badge>
+                      )}
+                      {(currentModel.targets?.length ?? 0) > 0 && (
+                        <Badge variant="outline" className="text-[10px]">
+                          {t('playground.targetsCount', { count: currentModel.targets?.length ?? 0 })}
+                        </Badge>
+                      )}
+                    </div>
+                  )}
+                  {currentModel && (currentModel.targets?.length ?? 0) > 0 && (
+                    <div className="space-y-1 rounded-md border bg-muted/20 p-2 text-[11px] text-muted-foreground">
+                      <div className="font-medium text-foreground">{t('playground.targetsLabel')}</div>
+                      {(currentModel.targets || []).map((target) => (
+                        <div key={target.id || `${target.upstream_model_id}-${target.priority}`} className="break-all">
+                          {target.priority}. {target.provider_name || '-'} / {target.upstream_model_code || '-'}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {supportedEfforts.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <Label htmlFor="playground-reasoning-effort">{t('playground.reasoningEffort')}</Label>
+                      <Select
+                        id="playground-reasoning-effort"
+                        value={reasoningEffort}
+                        onChange={(e) => setReasoningEffort(e.target.value)}
+                      >
+                        <option value="">{t('playground.reasoningEffortAuto')}</option>
+                        {supportedEfforts.map((effort) => (
+                          <option key={effort} value={effort}>
+                            {effort}
+                          </option>
+                        ))}
+                      </Select>
+                      <p className="text-[11px] text-muted-foreground">
+                        {currentModel?.default_reasoning_effort
+                          ? t('playground.reasoningEffortHelpWithDefault', {
+                              effort: currentModel.default_reasoning_effort,
+                            })
+                          : t('playground.reasoningEffortHelp')}
+                      </p>
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="playground-system-prompt">{t('playground.systemPrompt')}</Label>
+                  <textarea
+                    id="playground-system-prompt"
+                    className="min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-xs"
+                    value={systemPrompt}
+                    onChange={(e) => setSystemPrompt(e.target.value)}
+                    placeholder={t('playground.systemPromptPlaceholder')}
+                  />
+                </div>
+                <details className="rounded-md border bg-muted/20 p-3">
+                  <summary className="cursor-pointer select-none text-sm font-medium">
+                    {t('playground.advancedSettings')}
+                  </summary>
+                  <div className="mt-3 space-y-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="playground-temperature">{t('playground.temperature')}</Label>
+                      <Input
+                        id="playground-temperature"
+                        type="number"
+                        min="0"
+                        max="2"
+                        step="0.1"
+                        value={temperature}
+                        onChange={(e) => setTemperature(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="playground-max-tokens">{t('playground.maxTokens')}</Label>
+                      <Input
+                        id="playground-max-tokens"
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={maxTokens}
+                        onChange={(e) => setMaxTokens(e.target.value)}
+                        placeholder={t('playground.maxTokensPlaceholder')}
+                      />
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">{t('playground.temperatureHelp')}</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="playground-stream">{t('playground.stream')}</Label>
+                      <Switch
+                        id="playground-stream"
+                        aria-label={t('playground.stream')}
+                        checked={streamEnabled}
+                        onCheckedChange={setStreamEnabled}
+                      />
+                    </div>
                   </div>
-                )}
-              </div>
-              <div className="space-y-1.5">
-                <Label>{t('playground.systemPrompt')}</Label>
-                <textarea
-                  className="min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-xs"
-                  value={systemPrompt}
-                  onChange={(e) => setSystemPrompt(e.target.value)}
-                  placeholder={t('playground.systemPromptPlaceholder')}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1.5">
-                  <Label>{t('playground.temperature')}</Label>
-                  <Input
-                    type="number"
-                    min="0"
-                    max="2"
-                    step="0.1"
-                    value={temperature}
-                    onChange={(e) => setTemperature(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>{t('playground.maxTokens')}</Label>
-                  <Input
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={maxTokens}
-                    onChange={(e) => setMaxTokens(e.target.value)}
-                    placeholder={t('playground.maxTokensPlaceholder')}
-                  />
-                </div>
-              </div>
-              <p className="text-[11px] text-muted-foreground">{t('playground.temperatureHelp')}</p>
-              <div className="flex items-center justify-between gap-2">
-                <Label>{t('playground.stream')}</Label>
-                <Switch checked={streamEnabled} onCheckedChange={setStreamEnabled} />
-              </div>
-              <p className="text-[11px] text-muted-foreground">{t('playground.billingNote')}</p>
-            </CardContent>
-          </Card>
+                </details>
+                <p className="border-t pt-2 text-[11px] text-muted-foreground">{t('playground.billingNote')}</p>
+              </CardContent>
+            </Card>
+          )}
 
           <Card className="flex min-w-0 flex-col">
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <CardTitle>{t('playground.chatTitle')}</CardTitle>
-                  <CardDescription className="break-words">{selectedModel}</CardDescription>
+                  <CardDescription className="flex flex-wrap items-center gap-1.5 break-words">
+                    <span>{selectedModel}</span>
+                    {supportedEfforts.length > 0 && (
+                      <Badge variant="outline" className="text-[10px]">
+                        {t('playground.reasoningSupported', { count: supportedEfforts.length })}
+                      </Badge>
+                    )}
+                  </CardDescription>
                 </div>
                 <Button
                   type="button"
@@ -637,7 +817,10 @@ export function PlaygroundPage() {
                     <p className="max-w-md text-xs text-muted-foreground">{t('playground.emptyChatDesc')}</p>
                   </div>
                 ) : (
-                  messages.map((m) => (
+                  messages.map((m) => {
+                    const estimatedCost =
+                      m.usage && m.pricing ? estimateCostNanoUSD(m.usage, m.pricing) : undefined;
+                    return (
                     <div
                       key={m.id}
                       className={`flex min-w-0 gap-2 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
@@ -688,6 +871,9 @@ export function PlaygroundPage() {
                             {m.usage && m.usage.reasoning > 0 && (
                               <span>{t('playground.reasoningTokens', { reasoning: m.usage.reasoning })}</span>
                             )}
+                            {estimatedCost !== undefined && (
+                              <span>{t('playground.estimatedCost', { cost: formatCost(estimatedCost, display) })}</span>
+                            )}
                             {m.content && (
                               <button
                                 type="button"
@@ -707,19 +893,49 @@ export function PlaygroundPage() {
                         </div>
                       )}
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
+              {conversationUsage.hasUsage && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+                  <span>
+                    {t('playground.conversationUsage', {
+                      prompt: conversationUsage.prompt,
+                      completion: conversationUsage.completion,
+                    })}
+                  </span>
+                  {conversationUsage.hasCost && (
+                    <span>
+                      {t('playground.estimatedCost', {
+                        cost: formatCost(conversationUsage.cost, display),
+                      })}
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="space-y-1.5">
                 <textarea
                   className="min-h-[72px] max-h-48 w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  aria-label={t('playground.inputLabel')}
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={handleComposerKeyDown}
                   placeholder={t('playground.inputPlaceholder')}
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-muted-foreground">{t('playground.inputHint')}</p>
+                  <div className="min-w-0 space-y-0.5">
+                    {effectiveLogging?.should_log && (
+                      <Link
+                        to="/account?tab=privacy"
+                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        <ShieldCheck className="h-3 w-3 text-primary" />
+                        {t('playground.loggingIndicator')}
+                      </Link>
+                    )}
+                    <p className="text-[11px] text-muted-foreground">{t('playground.inputHint')}</p>
+                  </div>
                   {sending ? (
                     <Button type="button" variant="destructive" size="sm" onClick={stopGeneration}>
                       <Square className="h-3.5 w-3.5" />

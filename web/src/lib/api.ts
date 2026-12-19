@@ -83,6 +83,35 @@ export interface UsageTotals {
   total_nano_usd: number;
 }
 
+export interface UsageStatsTotals {
+  requests: number;
+  success: number;
+  error: number;
+  aborted: number;
+  total_tokens: number;
+  cost_nano_usd: number;
+}
+
+export interface ModelUsageStat {
+  model: string;
+  requests: number;
+  total_tokens: number;
+  cost_nano_usd: number;
+}
+
+export interface OriginUsageStat {
+  origin: 'api_key' | 'playground' | string;
+  requests: number;
+  total_tokens: number;
+  cost_nano_usd: number;
+}
+
+export interface UserUsageStats {
+  totals: UsageStatsTotals;
+  by_model: ModelUsageStat[];
+  by_origin: OriginUsageStat[];
+}
+
 export interface AdminSummaryResponse {
   summary: UsageTotals;
   shared_usage?: UsageTotals;
@@ -344,12 +373,21 @@ export interface UpstreamModel {
   enabled: boolean;
 }
 
+export interface PlaygroundModelPricing {
+  input_nano_usd_per_mtok: number;
+  output_nano_usd_per_mtok: number;
+  cache_read_nano_usd_per_mtok: number;
+  cache_write_nano_usd_per_mtok: number;
+  reasoning_nano_usd_per_mtok: number;
+}
+
 export interface PlaygroundModel {
   name: string;
   description?: string;
   targets?: VirtualModelTarget[];
   supported_reasoning_efforts?: string[];
   default_reasoning_effort?: string;
+  pricing?: PlaygroundModelPricing;
 }
 
 export interface OpenRouterCatalogModel {
@@ -732,6 +770,8 @@ export const api = {
       byok_usage?: UsageTotals;
       display: DisplaySettings;
     }>('/me/usage'),
+  myUsageStats: (params: URLSearchParams) =>
+    request<UserUsageStats>(`/me/usage/stats?${params.toString()}`),
   myLogs: (params: URLSearchParams) =>
     request<{ logs: UserLogEntry[]; total: number }>(`/me/logs?${params.toString()}`),
   myLogBody: (id: string) => request<{ body: StoredConversationPayload }>(`/me/logs/${id}/body`),

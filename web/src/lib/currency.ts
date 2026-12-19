@@ -29,10 +29,7 @@ export function formatCost(nanoUSD: number, display?: DisplaySettings): string {
   const symbol = display?.currency_symbol || CURRENCY_SYMBOLS[currency] || '$';
 
   if (currency === 'USD') {
-    if (usd > 0 && usd < 0.0001) {
-      return `$${usd.toFixed(6)}`;
-    }
-    return `$${usd.toFixed(4)}`;
+    return formatUSDCompact(usd);
   }
 
   const converted = usd * rate;
@@ -41,7 +38,20 @@ export function formatCost(nanoUSD: number, display?: DisplaySettings): string {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   })}`;
-  return `${convertedStr} ($${usd.toFixed(4)})`;
+  return `${convertedStr} (${formatUSDCompact(usd)})`;
+}
+
+function formatUSDCompact(usd: number): string {
+  const abs = Math.abs(usd);
+  if (abs === 0) return '$0.00';
+  if (abs < 0.01) {
+    const fixed = abs.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+    return `${usd < 0 ? '-' : ''}$${fixed}`;
+  }
+  return `${usd < 0 ? '-' : ''}$${abs.toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 export function formatMTokToUSDInput(nanoUSDPerMTok: number): string {

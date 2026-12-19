@@ -12,12 +12,21 @@ import (
 
 const maxPlaygroundBodyBytes = 1 << 20 // 1 MiB
 
+type playgroundModelPricing struct {
+	InputNanoUSDPerMTok      int64 `json:"input_nano_usd_per_mtok"`
+	OutputNanoUSDPerMTok     int64 `json:"output_nano_usd_per_mtok"`
+	CacheReadNanoUSDPerMTok  int64 `json:"cache_read_nano_usd_per_mtok"`
+	CacheWriteNanoUSDPerMTok int64 `json:"cache_write_nano_usd_per_mtok"`
+	ReasoningNanoUSDPerMTok  int64 `json:"reasoning_nano_usd_per_mtok"`
+}
+
 type playgroundModelItem struct {
 	Name                      string                      `json:"name"`
 	Description               string                      `json:"description,omitempty"`
 	Targets                   []domain.VirtualModelTarget `json:"targets,omitempty"`
 	SupportedReasoningEfforts []string                    `json:"supported_reasoning_efforts,omitempty"`
 	DefaultReasoningEffort    string                      `json:"default_reasoning_effort,omitempty"`
+	Pricing                   *playgroundModelPricing     `json:"pricing,omitempty"`
 }
 
 // PlaygroundModels lists enabled virtual models allowed for the current user's
@@ -65,6 +74,15 @@ func (h *MeHandlers) PlaygroundModels(w http.ResponseWriter, r *http.Request) {
 			pi, ok := providerByID[up.ProviderInstanceID]
 			if !ok || !pi.Enabled {
 				continue
+			}
+			if item.Pricing == nil {
+				item.Pricing = &playgroundModelPricing{
+					InputNanoUSDPerMTok:      up.InputNanoUSDPerMTok,
+					OutputNanoUSDPerMTok:     up.OutputNanoUSDPerMTok,
+					CacheReadNanoUSDPerMTok:  up.CacheReadNanoUSDPerMTok,
+					CacheWriteNanoUSDPerMTok: up.CacheWriteNanoUSDPerMTok,
+					ReasoningNanoUSDPerMTok:  up.ReasoningNanoUSDPerMTok,
+				}
 			}
 			for _, e := range up.SupportedReasoningEfforts {
 				e = strings.ToLower(strings.TrimSpace(e))

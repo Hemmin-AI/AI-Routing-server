@@ -70,6 +70,7 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 		mr.With(d.MW.RequirePermission(domain.PermSelfBYOK)).Delete("/byok/{id}", d.Me.DeleteBYOK)
 
 		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/usage", d.Me.Usage)
+		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/usage/stats", d.Me.UsageStats)
 		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/logs", d.Me.Logs)
 		mr.Get("/logs/{id}/body", d.Me.LogBody)
 		mr.Delete("/logs/{id}", d.Me.SoftDeleteLog)

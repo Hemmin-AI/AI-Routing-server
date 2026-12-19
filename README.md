@@ -46,3 +46,17 @@ make build-web
 make test-race
 make build
 ```
+
+## CI/CD
+
+GitHub Actions 워크플로(`.github/workflows/ci-cd.yml`)가 PR 생성 및 `main` 푸시 시 다음을 자동으로 수행합니다.
+
+- **CI**: 프론트엔드(`web`) `npm ci`·프로덕션 빌드, `go vet ./...`, 격리된 PostgreSQL 서비스 컨테이너를 사용한 전체 `go test -p 1 ./...`, 단일 바이너리 빌드 및 아티팩트 업로드
+- **CD (`main` 푸시)**: CI 성공 후 Dockerfile 멀티스테이지 빌드로 컨테이너 이미지를 생성해 GHCR(`ghcr.io/<owner>/<repo>:latest`, `sha-<commit>`)에 푸시
+
+운영 서버에서 최신 이미지를 반영하려면 `main` 머지 후 다음을 실행합니다.
+
+```bash
+docker pull ghcr.io/<owner>/<repo>:latest
+# 이후 docker compose 또는 운영 환경의 이미지 태그를 갱신해 재기동
+```

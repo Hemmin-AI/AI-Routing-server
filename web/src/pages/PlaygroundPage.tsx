@@ -137,6 +137,7 @@ export function PlaygroundPage() {
   const [models, setModels] = useState<PlaygroundModel[]>([]);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState('');
+  const [unavailableModel, setUnavailableModel] = useState('');
   const [selectedModel, setSelectedModel] = useState(() => {
     try {
       return localStorage.getItem('air_playground_model') || '';
@@ -168,7 +169,13 @@ export function PlaygroundPage() {
       const res = await api.myPlaygroundModels();
       const enabled = (res.models || []).slice().sort((a, b) => a.name.localeCompare(b.name));
       setModels(enabled);
-      const requested = searchParams.get('model') || '';
+      const requested = (searchParams.get('model') || '').trim();
+      if (requested && !enabled.some((m) => m.name === requested)) {
+        setUnavailableModel(requested);
+        setSelectedModel('');
+        return;
+      }
+      setUnavailableModel('');
       setSelectedModel((prev) => {
         if (requested && enabled.some((m) => m.name === requested)) return requested;
         if (prev && enabled.some((m) => m.name === prev)) return prev;
@@ -328,8 +335,15 @@ export function PlaygroundPage() {
     flushFrames(true);
 
     const elapsedMs = Math.round(performance.now() - started);
-    if (streamError && !content) {
-      patchAssistant(assistantId, { status: 'error', error: streamError, elapsedMs, usage });
+    if (streamError) {
+      patchAssistant(assistantId, {
+        content,
+        reasoning: reasoning || undefined,
+        status: 'error',
+        error: streamError,
+        elapsedMs,
+        usage,
+      });
     } else {
       patchAssistant(assistantId, {
         content,
@@ -337,7 +351,6 @@ export function PlaygroundPage() {
         status: 'done',
         elapsedMs,
         usage,
-        error: streamError || undefined,
       });
     }
   };
@@ -476,6 +489,9 @@ export function PlaygroundPage() {
         <>
       {error && <Alert variant="destructive">{error}</Alert>}
       {modelsError && <Alert variant="destructive">{modelsError}</Alert>}
+      {unavailableModel && (
+        <Alert variant="warning">{t('playground.modelUnavailable', { model: unavailableModel })}</Alert>
+      )}
 
       {modelsLoading ? (
         <div className="text-sm text-muted-foreground">{t('common.loading')}</div>
@@ -503,7 +519,14 @@ export function PlaygroundPage() {
             <CardContent className="space-y-3">
               <div className="space-y-1.5">
                 <Label>{t('playground.model')}</Label>
-                <Select value={selectedModel} onChange={(e) => setSelectedModel(e.target.value)}>
+                <Select
+                  value={selectedModel}
+                  onChange={(e) => {
+                    setSelectedModel(e.target.value);
+                    if (e.target.value) setUnavailableModel('');
+                  }}
+                >
+                  <option value="">{t('playground.modelSelectPlaceholder')}</option>
                   {models.map((m) => (
                     <option key={m.name} value={m.name}>
                       {m.name}

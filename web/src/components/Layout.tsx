@@ -70,6 +70,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const [dark, setDark] = useState(() => localStorage.getItem('air_theme') === 'dark');
   const [legalViewerOpen, setLegalViewerOpen] = useState(false);
+  const [totpRecoveryPending, setTotpRecoveryPending] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(loadCollapsedSections);
   const [mobileCollapsed, setMobileCollapsed] = useState<Record<string, boolean>>({});
@@ -397,7 +398,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </main>
       <LegalConsentModal />
       <OnboardingModal />
-      <TotpModal open={Boolean(totpStatus?.enrollment_required)} onOpenChange={() => {}} mandatory />
+      <TotpModal
+        open={Boolean(totpStatus?.enrollment_required) || totpRecoveryPending}
+        onOpenChange={() => {}}
+        onRecoveryPendingChange={setTotpRecoveryPending}
+        mandatory
+      />
       <LegalViewerModal
         open={legalViewerOpen}
         onOpenChange={setLegalViewerOpen}

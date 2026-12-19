@@ -13,9 +13,15 @@ interface TotpModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   mandatory?: boolean;
+  onRecoveryPendingChange?: (pending: boolean) => void;
 }
 
-export function TotpModal({ open, onOpenChange, mandatory = false }: TotpModalProps) {
+export function TotpModal({
+  open,
+  onOpenChange,
+  mandatory = false,
+  onRecoveryPendingChange,
+}: TotpModalProps) {
   const { t } = useTranslation();
   const { totpStatus, refreshProfile } = useAuth();
   const [secret, setSecret] = useState('');
@@ -60,6 +66,7 @@ export function TotpModal({ open, onOpenChange, mandatory = false }: TotpModalPr
     try {
       const res = await api.verifyTOTP(code.trim());
       setRecoveryCodes(res.recovery_codes);
+      onRecoveryPendingChange?.(true);
       setCode('');
       await refreshProfile();
     } catch (err) {
@@ -88,6 +95,9 @@ export function TotpModal({ open, onOpenChange, mandatory = false }: TotpModalPr
 
   const handleClose = () => {
     if (mandatory && !isEnrolled && recoveryCodes.length === 0) return;
+    if (recoveryCodes.length > 0) {
+      onRecoveryPendingChange?.(false);
+    }
     setRecoveryCodes([]);
     onOpenChange(false);
   };

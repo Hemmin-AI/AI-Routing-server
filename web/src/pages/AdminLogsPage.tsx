@@ -13,7 +13,7 @@ import {
 } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost } from '@/lib/currency';
-import { formatDateTime, formatTokens } from '@/lib/utils';
+import { formatDateTime, formatTokens, localDayEndISO, localDayStartISO } from '@/lib/utils';
 import { formatAdapterLabel, formatBodyReasonLabel, formatLogStatusLabel } from '@/lib/labels';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
@@ -98,7 +98,12 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
   const [exportOnlySuccess, setExportOnlySuccess] = useState(true);
   const [exportExcludeSoftDeleted, setExportExcludeSoftDeleted] = useState(false);
   const [exportReapplyMasking, setExportReapplyMasking] = useState(true);
+  const [exportConfirmUnsupported, setExportConfirmUnsupported] = useState(false);
   const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     api
@@ -162,6 +167,24 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
   const hasAnyFilter =
     Boolean(selectedUserID || selectedKeyID || fromDate || toDate || modelFilter.trim()) || activeAdvancedCount > 0;
 
+  // The export API only supports group/account/api_key_id/model/date filters.
+  const exportUnsupportedFilters = useMemo(() => {
+    const list: string[] = [];
+    if (selectedProviderID) list.push(t('providers.providerCol'));
+    if (protocolFilter) list.push(t('logs.filterProtocol'));
+    if (statusFilter) list.push(t('common.status'));
+    if (byokFilter) list.push(`${t('byok.sharedLabel')} / BYOK`);
+    if (keyQuery.trim()) list.push(t('logs.filterKeyQuery'));
+    if (minCostUSD.trim()) list.push(t('logs.filterMinCost'));
+    if (maxCostUSD.trim()) list.push(t('logs.filterMaxCost'));
+    return list;
+  }, [t, selectedProviderID, protocolFilter, statusFilter, byokFilter, keyQuery, minCostUSD, maxCostUSD]);
+  const exportUnsupportedKey = exportUnsupportedFilters.join('|');
+
+  useEffect(() => {
+    setExportConfirmUnsupported(false);
+  }, [exportUnsupportedKey]);
+
   const load = useCallback(async () => {
     setError('');
     try {
@@ -178,8 +201,10 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
         if (keyQuery.trim()) params.set('key_query', keyQuery.trim());
         if (minCostUSD.trim()) params.set('min_cost_usd', minCostUSD.trim());
         if (maxCostUSD.trim()) params.set('max_cost_usd', maxCostUSD.trim());
-        if (fromDate) params.set('from', `${fromDate}T00:00:00Z`);
-        if (toDate) params.set('to', `${toDate}T23:59:59Z`);
+        const fromISO = localDayStartISO(fromDate);
+        const toISO = localDayEndISO(toDate);
+        if (fromISO) params.set('from', fromISO);
+        if (toISO) params.set('to', toISO);
         if (!includeSoftDeleted) params.set('include_soft_deleted', 'false');
         const res = await api.adminLogs(params);
         setLogs(res.logs || []);
@@ -271,14 +296,18 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
   };
 
   const handleExport = async () => {
+    if (exportUnsupportedFilters.length > 0 && !exportConfirmUnsupported) {
+      setError(t('logs.exportUnsupportedRequired'));
+      return;
+    }
     setExporting(true);
     setError('');
     setNotice('');
     try {
       const res = await api.exportLogs({
         format: exportFormat,
-        from: fromDate ? `${fromDate}T00:00:00Z` : undefined,
-        to: toDate ? `${toDate}T23:59:59Z` : undefined,
+        from: localDayStartISO(fromDate),
+        to: localDayEndISO(toDate),
         model: modelFilter.trim() || undefined,
         user_id: selectedUserID || undefined,
         policy_group_id: selectedGroupID || undefined,
@@ -534,7 +563,14 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
                   </Button>
                 )}
                 {canExport && (
-                  <Button variant="outline" size="sm" onClick={() => setExportOpen(true)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setExportConfirmUnsupported(false);
+                      setExportOpen(true);
+                    }}
+                  >
                     <Download className="h-3.5 w-3.5" />
                     {t('logs.exportButton')}
                   </Button>
@@ -736,7 +772,13 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
       </Dialog>
 
       {/* Dataset Export Dialog */}
-      <Dialog open={exportOpen} onOpenChange={setExportOpen}>
+      <Dialog
+        open={exportOpen}
+        onOpenChange={(o) => {
+          setExportOpen(o);
+          if (!o) setExportConfirmUnsupported(false);
+        }}
+      >
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>{t('logs.exportTitle')}</DialogTitle>
@@ -778,11 +820,35 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
 
             <div className="text-xs text-muted-foreground">{t('logs.exportFilterNote')}</div>
 
+            {exportUnsupportedFilters.length > 0 && (
+              <Alert variant="warning">
+                <div className="w-full space-y-2">
+                  <div className="text-sm font-medium">{t('logs.exportUnsupportedTitle')}</div>
+                  <div className="text-xs">
+                    {t('logs.exportUnsupportedDesc', { filters: exportUnsupportedFilters.join(', ') })}
+                  </div>
+                  <label className="flex cursor-pointer items-start gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={exportConfirmUnsupported}
+                      onChange={(e) => setExportConfirmUnsupported(e.target.checked)}
+                    />
+                    <span>{t('logs.exportUnsupportedConfirm')}</span>
+                  </label>
+                </div>
+              </Alert>
+            )}
+
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setExportOpen(false)}>
                 {t('common.cancel')}
               </Button>
-              <Button type="button" disabled={exporting} onClick={handleExport}>
+              <Button
+                type="button"
+                disabled={exporting || (exportUnsupportedFilters.length > 0 && !exportConfirmUnsupported)}
+                onClick={handleExport}
+              >
                 <Download className="h-4 w-4" />
                 {exporting ? t('common.loading') : t('logs.exportDownload')}
               </Button>

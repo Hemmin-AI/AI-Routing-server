@@ -55,12 +55,21 @@ export function AuthPage() {
       api
         .validateInvite(inv)
         .then((res) => {
+          if (!res || !res.valid) {
+            setInvitePreview(null);
+            setInviteCode('');
+            setError(t('auth.inviteInvalid'));
+            return;
+          }
           setInvitePreview(res);
+          setInviteCode(res.code || inv);
           if (res.invited_email) {
             setEmail(res.invited_email);
           }
         })
         .catch(() => {
+          setInvitePreview(null);
+          setInviteCode('');
           setError(t('auth.inviteInvalid'));
         });
     }
@@ -134,7 +143,10 @@ export function AuthPage() {
             ? requiredDocs.filter((d) => acceptedDocs[d.id]).map((d) => d.id)
             : undefined,
           locale: i18n.language,
-          invite_code: inviteCode.trim() || undefined,
+          invite_code:
+            hasValidInvite && invitePreview?.valid
+              ? (invitePreview.code || inviteCode).trim() || undefined
+              : undefined,
           verification_code: verificationCode.trim() || undefined,
         });
         window.history.replaceState({}, '', '/');
@@ -205,6 +217,7 @@ export function AuthPage() {
                     onClick={() => {
                       setMode('login');
                       setInvitePreview(null);
+                      setInviteCode('');
                       setError('');
                     }}
                   >

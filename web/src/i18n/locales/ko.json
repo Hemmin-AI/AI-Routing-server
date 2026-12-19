@@ -38,7 +38,8 @@
     "unsavedDialogTitle": "저장하지 않은 변경 사항이 있습니다",
     "unsavedDialogDesc": "현재 화면에서 수정한 내용을 저장하지 않고 이동하면 변경 사항이 사라집니다.",
     "stayAndEdit": "계속 편집",
-    "discardAndLeave": "변경 사항 버리고 이동"
+    "discardAndLeave": "변경 사항 버리고 이동",
+    "retry": "재시도"
   },
   "labels": {
     "perm_self_keys": "본인 API Key 발급·폐기",
@@ -276,7 +277,9 @@
     "reasoningEffort": "추론 강도 (reasoning_effort)",
     "reasoningEffortAuto": "자동 (요청에 지정하지 않음)",
     "reasoningEffortHelp": "프로바이더 모델 API에서 확인된 추론 강도 단계 중 하나를 선택합니다.",
-    "reasoningEffortHelpWithDefault": "프로바이더 모델 API에서 확인된 단계입니다. 프로바이더 기본값은 {{effort}}입니다."
+    "reasoningEffortHelpWithDefault": "프로바이더 모델 API에서 확인된 단계입니다. 프로바이더 기본값은 {{effort}}입니다.",
+    "modelUnavailable": "요청한 모델 \"{{model}}\"은(는) 현재 사용할 수 없습니다. 사용할 모델을 직접 선택해 주세요.",
+    "modelSelectPlaceholder": "모델을 선택하세요"
   },
   "keys": {
     "title": "API Key 관리",
@@ -420,7 +423,7 @@
     "exportExcludeSoftDeleted": "사용자 소프트 삭제 건 제외",
     "exportReapplyMasking": "현재 마스킹 규칙 재적용 (권장)",
     "exportReapplyMaskingDesc": "과거 저장 당시 마스킹되지 않았던 항목에도 최신 프리셋·커스텀 정규식을 다시 적용합니다.",
-    "exportFilterNote": "현재 화면에 적용된 그룹·계정·키·모델·기간 필터가 그대로 반영되며, 내보내기 이력은 감사 로그에 기록됩니다.",
+    "exportFilterNote": "내보내기에는 정책 그룹·계정·API Key ID·모델·기간 필터만 반영되며, 내보내기 이력은 감사 로그에 기록됩니다.",
     "exportDownload": "JSONL 다운로드",
     "exportDone": "총 {{count}}건을 {{filename}} 파일로 내보냈습니다.",
     "emptyTitle": "표시할 요청 기록이 없습니다",
@@ -428,7 +431,11 @@
     "auditEmptyTitle": "표시할 감사 로그가 없습니다",
     "auditEmptyDesc": "관리자 작업이 수행되면 이곳에 기록됩니다.",
     "auditSubtitle": "관리자 계정·설정 변경 등 감사 이벤트를 조회합니다.",
-    "emptyUserTitle": "아직 요청 기록이 없습니다"
+    "emptyUserTitle": "아직 요청 기록이 없습니다",
+    "exportUnsupportedTitle": "내보내기에 반영되지 않는 필터가 있습니다",
+    "exportUnsupportedDesc": "현재 조회 화면의 다음 필터는 내보내기 API에서 지원하지 않아 적용되지 않습니다: {{filters}}. 이 조건이 빠진 넓은 범위의 대화가 포함될 수 있으므로 계속하려면 확인해 주세요.",
+    "exportUnsupportedConfirm": "지원하지 않는 필터가 제외되고 조회 범위보다 넓게 내보내질 수 있음을 확인합니다.",
+    "exportUnsupportedRequired": "지원하지 않는 필터 제외를 확인해야 내보낼 수 있습니다."
   },
   "providers": {
     "title": "프로바이더 관리",
@@ -532,15 +539,18 @@
     "effortSection": "추론 강도 단계 (reasoning_effort)",
     "effortSectionHelp": "모델을 제공하는 프로바이더의 모델 API에서 감지된 지원 단계입니다. 모델 불러오기 시 자동 기록되며 직접 수정할 수도 있습니다.",
     "effortRefreshButton": "프로바이더에서 새로고침",
-    "effortRefreshFound": "프로바이더에서 추론 강도 단계 {{count}}개를 가져왔습니다. 저장을 눌러 반영하세요.",
-    "effortRefreshNone": "프로바이더 응답에서 추론 강도 정보를 찾지 못했습니다. 기존 값을 유지했으며 필요하면 직접 입력하세요.",
+    "effortRefreshFound": "프로바이더에서 추론 강도 단계 {{count}}개를 가져와 즉시 저장했습니다. 취소해도 이 변경은 유지됩니다.",
+    "effortRefreshNone": "프로바이더 응답에서 추론 강도 정보를 찾지 못했습니다. 변경 사항이 없어 기존 값이 유지됩니다.",
     "effortRefreshFailed": "프로바이더에서 추론 강도 정보를 가져오지 못했습니다.",
     "effortSupportedLabel": "지원 단계 (쉼표 구분)",
     "effortDefaultLabel": "기본 단계",
     "effortDefaultNone": "지정 안 함",
     "effortDefaultShort": "기본: {{effort}}",
     "effortDefaultNotSupported": "기본 추론 강도는 지원 단계 목록에 포함된 값이어야 합니다.",
-    "effortLevelsHint": "지원 단계가 비어 있으면 플레이그라운드에서 reasoning_effort 선택지를 표시하지 않습니다. 일반적으로 none, minimal, low, medium, high, xhigh, max 순서를 사용합니다."
+    "effortLevelsHint": "지원 단계가 비어 있으면 플레이그라운드에서 reasoning_effort 선택지를 표시하지 않습니다. 일반적으로 none, minimal, low, medium, high, xhigh, max 순서를 사용합니다.",
+    "effortRefreshConfirmTitle": "프로바이더에서 추론 강도 정보를 새로고침합니다",
+    "effortRefreshConfirmDesc": "새로고침 결과는 서버에 즉시 저장되며, 이 편집 창에서 취소해도 변경된 추론 강도 설정은 되돌려지지 않습니다. 계속하시겠습니까?",
+    "effortRefreshConfirmAction": "즉시 저장하고 새로고침"
   },
   "models": {
     "title": "가상 모델 · 별칭",
@@ -675,7 +685,11 @@
     "createdNotice": "초대 링크가 생성되었습니다.",
     "createdEmailSent": "초대 링크가 생성되었고 이메일을 발송했습니다.",
     "createdWithEmailWarn": "초대 링크는 생성되었으나 이메일 발송에 실패했습니다: {{error}}",
-    "emptyTitle": "발급된 초대 링크가 없습니다"
+    "emptyTitle": "발급된 초대 링크가 없습니다",
+    "createdLinkTitle": "초대가 생성되었습니다",
+    "createdLinkDesc": "아래 초대 링크를 복사해 대상자에게 전달하세요. 목록에는 보안상 코드가 표시되지 않으므로 지금 복사해 두어야 합니다.",
+    "codeHidden": "목록에는 표시되지 않음",
+    "billingPermissionNote": "초기 토큰·USD 잔액을 설정하려면 충전(billing) 권한이 필요합니다. 권한이 없으면 0으로 생성됩니다."
   },
   "authSecurity": {
     "title": "인증 및 보안",

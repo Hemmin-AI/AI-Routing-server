@@ -24,6 +24,9 @@ export function AdminOverviewPage() {
     hasPermission('admin.providers') && hasPermission('admin.models') && hasPermission('admin.groups');
   const canViewLogs = hasPermission('admin.logs.metadata') || hasPermission('admin.logs.scoped.metadata');
   const canAudit = hasPermission('admin.logs.metadata');
+  const canViewUsers = hasPermission('admin.users') || hasPermission('admin.billing');
+  const canViewProviders = hasPermission('admin.providers') || hasPermission('admin.models');
+  const canViewModels = hasPermission('admin.models');
 
   useEffect(() => {
     api
@@ -128,8 +131,20 @@ export function AdminOverviewPage() {
       )}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Link to="/admin/users" className="block group">
-          <Card className="h-full transition-colors group-hover:border-primary/50">
+        {canViewUsers ? (
+          <Link to="/admin/users" className="block group">
+            <Card className="h-full transition-colors group-hover:border-primary/50">
+              <CardHeader>
+                <CardDescription className="flex items-center gap-1.5">
+                  <Users className="h-3.5 w-3.5" />
+                  {t('nav.users')}
+                </CardDescription>
+                <CardTitle>{data.user_count}</CardTitle>
+              </CardHeader>
+            </Card>
+          </Link>
+        ) : (
+          <Card className="h-full">
             <CardHeader>
               <CardDescription className="flex items-center gap-1.5">
                 <Users className="h-3.5 w-3.5" />
@@ -138,9 +153,24 @@ export function AdminOverviewPage() {
               <CardTitle>{data.user_count}</CardTitle>
             </CardHeader>
           </Card>
-        </Link>
-        <Link to="/admin/providers" className="block group">
-          <Card className="h-full transition-colors group-hover:border-primary/50">
+        )}
+        {canViewProviders ? (
+          <Link to="/admin/providers" className="block group">
+            <Card className="h-full transition-colors group-hover:border-primary/50">
+              <CardHeader>
+                <CardDescription className="flex items-center gap-1.5">
+                  <Cpu className="h-3.5 w-3.5" />
+                  {t('nav.providers')}
+                </CardDescription>
+                <CardTitle>{data.provider_count}</CardTitle>
+              </CardHeader>
+              <CardContent className="text-xs text-muted-foreground">
+                {t('providers.upstreamCount', { count: data.upstream_model_count })}
+              </CardContent>
+            </Card>
+          </Link>
+        ) : (
+          <Card className="h-full">
             <CardHeader>
               <CardDescription className="flex items-center gap-1.5">
                 <Cpu className="h-3.5 w-3.5" />
@@ -152,9 +182,21 @@ export function AdminOverviewPage() {
               {t('providers.upstreamCount', { count: data.upstream_model_count })}
             </CardContent>
           </Card>
-        </Link>
-        <Link to="/admin/models" className="block group">
-          <Card className="h-full transition-colors group-hover:border-primary/50">
+        )}
+        {canViewModels ? (
+          <Link to="/admin/models" className="block group">
+            <Card className="h-full transition-colors group-hover:border-primary/50">
+              <CardHeader>
+                <CardDescription className="flex items-center gap-1.5">
+                  <Bot className="h-3.5 w-3.5" />
+                  {t('nav.virtualModels')}
+                </CardDescription>
+                <CardTitle>{data.virtual_model_count}</CardTitle>
+              </CardHeader>
+            </Card>
+          </Link>
+        ) : (
+          <Card className="h-full">
             <CardHeader>
               <CardDescription className="flex items-center gap-1.5">
                 <Bot className="h-3.5 w-3.5" />
@@ -163,8 +205,9 @@ export function AdminOverviewPage() {
               <CardTitle>{data.virtual_model_count}</CardTitle>
             </CardHeader>
           </Card>
-        </Link>
-        <Link to="/admin/logs" className="block group">
+        )}
+        {canViewLogs ? (
+          <Link to="/admin/logs" className="block group">
           <Card className="h-full transition-colors group-hover:border-primary/50">
             <CardHeader>
               <CardDescription className="flex items-center gap-1.5">
@@ -200,7 +243,44 @@ export function AdminOverviewPage() {
               )}
             </CardContent>
           </Card>
-        </Link>
+          </Link>
+        ) : (
+          <Card className="h-full">
+            <CardHeader>
+              <CardDescription className="flex items-center gap-1.5">
+                <Activity className="h-3.5 w-3.5" />
+                {t('common.cost')} / {t('common.tokens')}
+              </CardDescription>
+              <CardTitle>{formatCost(data.summary.total_nano_usd, data.display)}</CardTitle>
+            </CardHeader>
+            <CardContent className="text-xs text-muted-foreground space-y-1">
+              <div>
+                {t('dashboard.usageCountSummary', {
+                  reqs: data.summary.total_requests,
+                  tokens: formatTokens(data.summary.total_tokens),
+                })}
+              </div>
+              {(data.shared_usage || data.byok_usage) && (
+                <div className="text-[11px] flex flex-wrap gap-x-2 gap-y-0.5 pt-1 border-t">
+                  <span>
+                    {t('byok.sharedLabel')}:{' '}
+                    {t('dashboard.usageCountSummary', {
+                      reqs: data.shared_usage?.total_requests ?? 0,
+                      tokens: formatTokens(data.shared_usage?.total_tokens ?? 0),
+                    })}
+                  </span>
+                  <span>
+                    BYOK:{' '}
+                    {t('dashboard.usageCountSummary', {
+                      reqs: data.byok_usage?.total_requests ?? 0,
+                      tokens: formatTokens(data.byok_usage?.total_tokens ?? 0),
+                    })}
+                  </span>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
       </div>
 
       {canAudit && (

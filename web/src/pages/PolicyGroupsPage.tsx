@@ -352,7 +352,8 @@ export function PolicyGroupsPage() {
       return;
     }
     const num = Number(quotaInput) || 0;
-    const effectiveMode = quotaPreset === 'unlimited' ? 'unlimited' : quotaPreset === 'none' ? 'tokens' : quotaMode;
+    // Preserve the existing unit even when the limit is zero (e.g. USD group with quota_limit 0).
+    const effectiveMode = quotaPreset === 'unlimited' ? 'unlimited' : quotaMode;
     const quotaLimit =
       quotaPreset === 'unlimited' || quotaPreset === 'none'
         ? 0

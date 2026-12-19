@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Download, Pencil, Plug, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
@@ -87,6 +87,7 @@ interface TierDraft {
   cache_read: string;
   cache_write: string;
   reasoning: string;
+  embedding: string;
 }
 
 const EMPTY_TIER: TierDraft = {
@@ -96,6 +97,7 @@ const EMPTY_TIER: TierDraft = {
   cache_read: '0',
   cache_write: '0',
   reasoning: '0',
+  embedding: '0',
 };
 
 function normalizeModelName(value: string): string {
@@ -115,6 +117,7 @@ function tierToDraft(tier: PricingTier): TierDraft {
     cache_read: formatMTokToUSDInput(tier.cache_read_nano_usd_per_mtok),
     cache_write: formatMTokToUSDInput(tier.cache_write_nano_usd_per_mtok),
     reasoning: formatMTokToUSDInput(tier.reasoning_nano_usd_per_mtok),
+    embedding: formatMTokToUSDInput(tier.embedding_nano_usd_per_mtok),
   };
 }
 
@@ -170,6 +173,9 @@ export function ProvidersPage() {
   const [umDefaultEffort, setUmDefaultEffort] = useState('');
   const [umCapNotice, setUmCapNotice] = useState('');
   const [umCapRefreshing, setUmCapRefreshing] = useState(false);
+  const [umCapConfirmOpen, setUmCapConfirmOpen] = useState(false);
+  const umSessionRef = useRef(0);
+  const umEditingIDRef = useRef<string | null>(null);
   const [umError, setUmError] = useState('');
   const [umEnabled, setUmEnabled] = useState(true);
 
@@ -195,6 +201,7 @@ export function ProvidersPage() {
   const [dmSearch, setDmSearch] = useState('');
   const [dmSelected, setDmSelected] = useState<Set<string>>(new Set());
   const [dmCreateVirtual, setDmCreateVirtual] = useState(true);
+  const dmRequestRef = useRef(0);
 
   const load = useCallback(async () => {
     try {
@@ -238,17 +245,20 @@ export function ProvidersPage() {
 
   const loadDiscovered = useCallback(async (providerID: string) => {
     if (!providerID) return;
+    const reqId = ++dmRequestRef.current;
     setDmLoading(true);
     setDmError('');
     setDmModels([]);
     setDmSelected(new Set());
     try {
       const res = await api.discoverProviderModels(providerID);
+      if (dmRequestRef.current !== reqId) return;
       setDmModels(res.models || []);
     } catch (err) {
+      if (dmRequestRef.current !== reqId) return;
       setDmError(err instanceof APIError ? err.message : t('providers.discoverLoadFailed'));
     } finally {
-      setDmLoading(false);
+      if (dmRequestRef.current === reqId) setDmLoading(false);
     }
   }, [t]);
 
@@ -259,6 +269,7 @@ export function ProvidersPage() {
   }, [dmOpen, dmProviderID, loadDiscovered]);
 
   const openDiscovery = (providerID: string) => {
+    dmRequestRef.current += 1;
     setDmNotice('');
     setDmError('');
     setDmSearch('');
@@ -266,6 +277,12 @@ export function ProvidersPage() {
     setDmCreateVirtual(true);
     setDmProviderID(providerID || providers[0]?.id || '');
     setDmOpen(true);
+  };
+
+  const closeDiscovery = () => {
+    dmRequestRef.current += 1;
+    setDmLoading(false);
+    setDmOpen(false);
   };
 
   const dmRegisteredIDs = new Set(
@@ -304,28 +321,41 @@ export function ProvidersPage() {
   };
 
   const importDiscovered = async () => {
-    if (!dmProviderID || dmSelectedModels.length === 0) return;
+    const providerID = dmProviderID;
+    if (!providerID || dmSelectedModels.length === 0) return;
+    const createVirtual = dmCreateVirtual;
+    const modelsPayload = dmSelectedModels.map((m) => ({
+      upstream_model_id: m.id,
+      display_name: m.display_name || m.id,
+      supported_reasoning_efforts: sortEffortLevels(m.supported_reasoning_efforts || []),
+      default_reasoning_effort: m.default_reasoning_effort || '',
+    }));
     setDmImporting(true);
     setDmError('');
     try {
-      const res = await api.importProviderModels(dmProviderID, {
-        models: dmSelectedModels.map((m) => ({
-          upstream_model_id: m.id,
-          display_name: m.display_name || m.id,
-          supported_reasoning_efforts: sortEffortLevels(m.supported_reasoning_efforts || []),
-          default_reasoning_effort: m.default_reasoning_effort || '',
-        })),
-        create_virtual_models: dmCreateVirtual,
-      });
-      const skipped = res.skipped_upstream + res.skipped_virtual;
+      let createdUpstream = 0;
+      let createdVirtual = 0;
+      let skippedUpstream = 0;
+      let skippedVirtual = 0;
+      for (let offset = 0; offset < modelsPayload.length; offset += 500) {
+        const res = await api.importProviderModels(providerID, {
+          models: modelsPayload.slice(offset, offset + 500),
+          create_virtual_models: createVirtual,
+        });
+        createdUpstream += res.created_upstream || 0;
+        createdVirtual += res.created_virtual || 0;
+        skippedUpstream += res.skipped_upstream || 0;
+        skippedVirtual += res.skipped_virtual || 0;
+      }
+      const skipped = skippedUpstream + skippedVirtual;
       let msg = t('providers.discoverImported', {
-        upstream: res.created_upstream,
-        virtual: res.created_virtual,
+        upstream: createdUpstream,
+        virtual: createdVirtual,
       });
       if (skipped > 0) {
         msg += ` ${t('providers.discoverImportSkippedNote', { count: skipped })}`;
       }
-      setDmOpen(false);
+      closeDiscovery();
       setDmNotice(msg);
       await load();
     } catch (err) {
@@ -443,10 +473,20 @@ export function ProvidersPage() {
   const resetUmDialogAux = () => {
     setUmError('');
     setUmCapNotice('');
+    setUmCapRefreshing(false);
+    setUmCapConfirmOpen(false);
     setOrPickerOpen(false);
     setOrError('');
     setOrNotice('');
     setOrSearch('');
+  };
+
+  const closeUmDialog = () => {
+    umSessionRef.current += 1;
+    umEditingIDRef.current = null;
+    setUmCapRefreshing(false);
+    setUmCapConfirmOpen(false);
+    setUmOpen(false);
   };
 
   const openOpenRouterPicker = () => {
@@ -494,8 +534,14 @@ export function ProvidersPage() {
   };
 
   const umEffortList = parseEffortInput(umEfforts);
+  const umEffortOptions =
+    umDefaultEffort && !umEffortList.includes(umDefaultEffort)
+      ? sortEffortLevels([...umEffortList, umDefaultEffort])
+      : umEffortList;
 
   const openNewUM = (providerID: string) => {
+    umSessionRef.current += 1;
+    umEditingIDRef.current = null;
     setEditingUM(null);
     setUmProvID(providerID || providers[0]?.id || '');
     setUmCode('');
@@ -515,6 +561,8 @@ export function ProvidersPage() {
   };
 
   const openEditUM = (u: UpstreamModel) => {
+    umSessionRef.current += 1;
+    umEditingIDRef.current = u.id;
     setEditingUM(u);
     setUmProvID(u.provider_instance_id);
     setUmCode(u.upstream_model_id);
@@ -537,6 +585,7 @@ export function ProvidersPage() {
                 cache_read: '0',
                 cache_write: '0',
                 reasoning: '0',
+                embedding: '0',
               },
             ]
           : [];
@@ -550,12 +599,20 @@ export function ProvidersPage() {
 
   const refreshUMCapabilities = async () => {
     if (!editingUM) return;
+    const session = umSessionRef.current;
+    const targetID = editingUM.id;
+    const isCurrent = () =>
+      umSessionRef.current === session && umEditingIDRef.current === targetID;
+    setUmCapConfirmOpen(false);
     setUmCapRefreshing(true);
     setUmError('');
     setUmCapNotice('');
     try {
-      const res = await api.refreshUpstreamModelCapabilities(editingUM.id);
+      const res = await api.refreshUpstreamModelCapabilities(targetID);
+      if (!isCurrent()) return;
       setEditingUM(res.model);
+      umEditingIDRef.current = res.model.id;
+      setUpstreams((prev) => prev.map((item) => (item.id === res.model.id ? res.model : item)));
       const efforts = sortEffortLevels(res.model.supported_reasoning_efforts || []);
       setUmEfforts(efforts.join(', '));
       setUmDefaultEffort(res.model.default_reasoning_effort || '');
@@ -566,9 +623,12 @@ export function ProvidersPage() {
       );
       await load();
     } catch (err) {
+      if (!isCurrent()) return;
       setUmError(err instanceof APIError ? err.message : t('providers.effortRefreshFailed'));
     } finally {
-      setUmCapRefreshing(false);
+      if (umSessionRef.current === session && umEditingIDRef.current === targetID) {
+        setUmCapRefreshing(false);
+      }
     }
   };
 
@@ -595,12 +655,12 @@ export function ProvidersPage() {
         cache_read_nano_usd_per_mtok: parseUSDInputToMTokNano(tier.cache_read),
         cache_write_nano_usd_per_mtok: parseUSDInputToMTokNano(tier.cache_write),
         reasoning_nano_usd_per_mtok: parseUSDInputToMTokNano(tier.reasoning),
-        embedding_nano_usd_per_mtok: 0,
+        embedding_nano_usd_per_mtok: parseUSDInputToMTokNano(tier.embedding),
       });
     }
     tiers.sort((a, b) => a.min_prompt_tokens - b.min_prompt_tokens);
     const effortList = parseEffortInput(umEfforts);
-    if (umDefaultEffort && !effortList.includes(umDefaultEffort)) {
+    if (effortList.length > 0 && umDefaultEffort && !effortList.includes(umDefaultEffort)) {
       setUmError(t('providers.effortDefaultNotSupported'));
       return;
     }
@@ -629,7 +689,7 @@ export function ProvidersPage() {
       } else {
         await api.createUpstreamModel(payload);
       }
-      setUmOpen(false);
+      closeUmDialog();
       await load();
     } catch (err) {
       setUmError(err instanceof APIError ? err.message : t('providers.saveUpstreamFailed'));
@@ -1211,7 +1271,13 @@ export function ProvidersPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={dmOpen} onOpenChange={setDmOpen}>
+      <Dialog
+        open={dmOpen}
+        onOpenChange={(o) => {
+          if (o) setDmOpen(true);
+          else closeDiscovery();
+        }}
+      >
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t('providers.discoverTitle')}</DialogTitle>
@@ -1220,7 +1286,19 @@ export function ProvidersPage() {
             <p className="text-xs text-muted-foreground">{t('providers.discoverDesc')}</p>
             <div>
               <Label>{t('providers.providerCol')}</Label>
-              <Select value={dmProviderID} onChange={(e) => setDmProviderID(e.target.value)}>
+              <Select
+                value={dmProviderID}
+                disabled={dmImporting}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (next === dmProviderID) return;
+                  dmRequestRef.current += 1;
+                  setDmModels([]);
+                  setDmSelected(new Set());
+                  setDmError('');
+                  setDmProviderID(next);
+                }}
+              >
                 {providers.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} ({formatAdapterLabel(t, p.adapter_type)})
@@ -1368,7 +1446,13 @@ export function ProvidersPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={umOpen} onOpenChange={setUmOpen}>
+      <Dialog
+        open={umOpen}
+        onOpenChange={(o) => {
+          if (o) setUmOpen(true);
+          else closeUmDialog();
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t('providers.addUpstream')}</DialogTitle>
@@ -1575,6 +1659,15 @@ export function ProvidersPage() {
                           onChange={(e) => updateTier(idx, { reasoning: e.target.value })}
                         />
                       </div>
+                      <div>
+                        <Label className="text-xs">{t('providers.embeddingPrice')}</Label>
+                        <Input
+                          type="number"
+                          step="0.0001"
+                          value={tier.embedding}
+                          onChange={(e) => updateTier(idx, { embedding: e.target.value })}
+                        />
+                      </div>
                     </div>
                   </div>
                 ))
@@ -1592,7 +1685,7 @@ export function ProvidersPage() {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => void refreshUMCapabilities()}
+                    onClick={() => setUmCapConfirmOpen(true)}
                     disabled={umCapRefreshing}
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${umCapRefreshing ? 'animate-spin' : ''}`} />
@@ -1600,19 +1693,40 @@ export function ProvidersPage() {
                   </Button>
                 )}
               </div>
+              {umCapConfirmOpen && (
+                <Alert variant="warning">
+                  <div className="w-full space-y-2">
+                    <div className="text-sm font-medium">{t('providers.effortRefreshConfirmTitle')}</div>
+                    <div className="text-xs">{t('providers.effortRefreshConfirmDesc')}</div>
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setUmCapConfirmOpen(false)}
+                        disabled={umCapRefreshing}
+                      >
+                        {t('common.cancel')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => void refreshUMCapabilities()}
+                        disabled={umCapRefreshing}
+                      >
+                        {t('providers.effortRefreshConfirmAction')}
+                      </Button>
+                    </div>
+                  </div>
+                </Alert>
+              )}
               {umCapNotice && <Alert variant="success">{umCapNotice}</Alert>}
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div>
                   <Label className="text-xs">{t('providers.effortSupportedLabel')}</Label>
                   <Input
                     value={umEfforts}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setUmEfforts(next);
-                      if (umDefaultEffort && !parseEffortInput(next).includes(umDefaultEffort)) {
-                        setUmDefaultEffort('');
-                      }
-                    }}
+                    onChange={(e) => setUmEfforts(e.target.value)}
                     placeholder="none, low, medium, high"
                   />
                 </div>
@@ -1620,7 +1734,7 @@ export function ProvidersPage() {
                   <Label className="text-xs">{t('providers.effortDefaultLabel')}</Label>
                   <Select value={umDefaultEffort} onChange={(e) => setUmDefaultEffort(e.target.value)}>
                     <option value="">{t('providers.effortDefaultNone')}</option>
-                    {umEffortList.map((effort) => (
+                    {umEffortOptions.map((effort) => (
                       <option key={effort} value={effort}>
                         {effort}
                       </option>
@@ -1636,7 +1750,7 @@ export function ProvidersPage() {
               <Label>{t('common.enabled')}</Label>
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="outline" onClick={() => setUmOpen(false)}>
+              <Button type="button" variant="outline" onClick={closeUmDialog}>
                 {t('common.cancel')}
               </Button>
               <Button type="submit">{t('common.save')}</Button>

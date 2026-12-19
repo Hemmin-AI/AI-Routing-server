@@ -57,6 +57,7 @@ export function UsersPage() {
   const [invExpireHours, setInvExpireHours] = useState('168');
   const [invSendEmail, setInvSendEmail] = useState(false);
   const [copiedCode, setCopiedCode] = useState('');
+  const [createdInvite, setCreatedInvite] = useState<InviteLink | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -154,8 +155,8 @@ export function UsersPage() {
     try {
       const res = await api.createInvite({
         policy_group_id: invGroupID,
-        initial_topup_tokens: Math.max(0, Math.round(Number(invTokens) || 0)),
-        initial_topup_nano_usd: Math.max(0, usdToNanoUSD(Number(invUSD) || 0)),
+        initial_topup_tokens: canManageBilling ? Math.max(0, Math.round(Number(invTokens) || 0)) : 0,
+        initial_topup_nano_usd: canManageBilling ? Math.max(0, usdToNanoUSD(Number(invUSD) || 0)) : 0,
         invited_email: invEmail.trim(),
         memo: invMemo.trim(),
         max_uses: Math.max(0, Math.round(Number(invMaxUses) || 0)),
@@ -168,6 +169,9 @@ export function UsersPage() {
       setInvTokens('0');
       setInvUSD('0');
       setInvSendEmail(false);
+      if (res.invite?.code) {
+        setCreatedInvite(res.invite);
+      }
       if (res.email_error) {
         setNotice(t('invites.createdWithEmailWarn', { error: res.email_error }));
       } else if (res.email_sent) {
@@ -181,8 +185,11 @@ export function UsersPage() {
     }
   };
 
+  const inviteURL = (code: string) => `${window.location.origin}/?invite=${encodeURIComponent(code)}`;
+
   const copyInviteURL = async (code: string) => {
-    const url = `${window.location.origin}/?invite=${encodeURIComponent(code)}`;
+    if (!code) return;
+    const url = inviteURL(code);
     await navigator.clipboard.writeText(url);
     setCopiedCode(code);
     setTimeout(() => setCopiedCode(''), 2000);
@@ -327,6 +334,29 @@ export function UsersPage() {
             )}
           </CardHeader>
           <CardContent>
+            {createdInvite?.code && (
+              <Alert variant="success" className="mb-4">
+                <div className="w-full space-y-2">
+                  <div className="font-medium">{t('invites.createdLinkTitle')}</div>
+                  <div className="text-xs text-muted-foreground">{t('invites.createdLinkDesc')}</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      readOnly
+                      value={inviteURL(createdInvite.code)}
+                      className="min-w-0 flex-1 font-mono text-xs"
+                      onFocus={(e) => e.currentTarget.select()}
+                    />
+                    <Button type="button" variant="outline" size="sm" onClick={() => copyInviteURL(createdInvite.code)}>
+                      {copiedCode === createdInvite.code ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedCode === createdInvite.code ? t('common.copied') : t('invites.copyLink')}
+                    </Button>
+                  </div>
+                  <div className="break-all font-mono text-[11px] text-muted-foreground">
+                    {inviteURL(createdInvite.code)}
+                  </div>
+                </div>
+              </Alert>
+            )}
             {invites.length === 0 ? (
               <EmptyState
                 icon={<Ticket className="h-9 w-9" />}
@@ -358,7 +388,9 @@ export function UsersPage() {
                     return (
                       <TableRow key={inv.id}>
                         <TableCell className="text-xs">
-                          <div className="font-mono font-medium">{inv.code}</div>
+                          <div className="font-mono font-medium">
+                            {inv.code || <span className="text-muted-foreground">{t('invites.codeHidden')}</span>}
+                          </div>
                           {inv.invited_email && <div className="text-muted-foreground">{inv.invited_email}</div>}
                           {inv.memo && <div className="text-muted-foreground">{inv.memo}</div>}
                         </TableCell>
@@ -375,7 +407,7 @@ export function UsersPage() {
                           {inv.expires_at ? formatDateTime(inv.expires_at) : t('common.unlimited')}
                         </TableCell>
                         <TableCell className="flex gap-1.5">
-                          {!revoked && !exhausted && (
+                          {!revoked && !exhausted && inv.code && (
                             <Button variant="outline" size="sm" onClick={() => copyInviteURL(inv.code)}>
                               {copiedCode === inv.code ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                               {copiedCode === inv.code ? t('common.copied') : t('invites.copyLink')}
@@ -511,13 +543,29 @@ export function UsersPage() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>{t('invites.initialTokens')}</Label>
-                <Input type="number" min="0" value={invTokens} onChange={(e) => setInvTokens(e.target.value)} />
+                <Input
+                  type="number"
+                  min="0"
+                  value={canManageBilling ? invTokens : '0'}
+                  onChange={(e) => setInvTokens(e.target.value)}
+                  disabled={!canManageBilling}
+                />
               </div>
               <div>
                 <Label>{t('invites.initialUSD')}</Label>
-                <Input type="number" min="0" step="0.01" value={invUSD} onChange={(e) => setInvUSD(e.target.value)} />
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={canManageBilling ? invUSD : '0'}
+                  onChange={(e) => setInvUSD(e.target.value)}
+                  disabled={!canManageBilling}
+                />
               </div>
             </div>
+            {!canManageBilling && (
+              <p className="text-xs text-muted-foreground">{t('invites.billingPermissionNote')}</p>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>{t('invites.maxUses')}</Label>

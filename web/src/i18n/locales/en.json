@@ -38,7 +38,8 @@
     "unsavedDialogTitle": "Unsaved Changes",
     "unsavedDialogDesc": "Leaving this page without saving will discard your edits.",
     "stayAndEdit": "Keep Editing",
-    "discardAndLeave": "Discard & Leave"
+    "discardAndLeave": "Discard & Leave",
+    "retry": "Retry"
   },
   "labels": {
     "perm_self_keys": "Manage own Router API Keys",
@@ -276,7 +277,9 @@
     "reasoningEffort": "Reasoning Effort (reasoning_effort)",
     "reasoningEffortAuto": "Auto (omit from request)",
     "reasoningEffortHelp": "Select one of the reasoning effort levels discovered from the provider's model API.",
-    "reasoningEffortHelpWithDefault": "Levels discovered from the provider's model API. Provider default is {{effort}}."
+    "reasoningEffortHelpWithDefault": "Levels discovered from the provider's model API. Provider default is {{effort}}.",
+    "modelUnavailable": "The requested model \"{{model}}\" is not available to you. Select a model manually.",
+    "modelSelectPlaceholder": "Select a model"
   },
   "keys": {
     "title": "API Key Management",
@@ -420,7 +423,7 @@
     "exportExcludeSoftDeleted": "Exclude user soft-deleted rows",
     "exportReapplyMasking": "Re-apply current masking rules (Recommended)",
     "exportReapplyMaskingDesc": "Runs the latest masking presets and custom regex rules over historical stored payloads before export.",
-    "exportFilterNote": "Current policy group, account, key, model, and date filters are applied automatically and audited.",
+    "exportFilterNote": "Only policy group, account, API key ID, model, and date filters are applied to exports. Export history is recorded in the audit log.",
     "exportDownload": "Download JSONL",
     "exportDone": "Exported {{count}} conversation(s) to {{filename}}.",
     "emptyTitle": "No request logs to display",
@@ -428,7 +431,11 @@
     "auditEmptyTitle": "No audit logs to display",
     "auditEmptyDesc": "Administrator actions will appear here once performed.",
     "auditSubtitle": "Review audit events such as admin account and settings changes.",
-    "emptyUserTitle": "No request logs yet"
+    "emptyUserTitle": "No request logs yet",
+    "exportUnsupportedTitle": "Some active filters are not supported by export",
+    "exportUnsupportedDesc": "The following filters from the current view are not supported by the export API and will be ignored: {{filters}}. The export may include a broader range of conversations without these conditions. Confirm to continue.",
+    "exportUnsupportedConfirm": "I understand unsupported filters are excluded and the export may be broader than the current view.",
+    "exportUnsupportedRequired": "Confirm the exclusion of unsupported filters before exporting."
   },
   "providers": {
     "title": "Provider Management",
@@ -532,15 +539,18 @@
     "effortSection": "Reasoning Effort Levels (reasoning_effort)",
     "effortSectionHelp": "Supported levels detected from the model-serving provider's model API. They are recorded automatically during model import and can also be edited manually.",
     "effortRefreshButton": "Refresh from Provider",
-    "effortRefreshFound": "Fetched {{count}} reasoning effort level(s) from the provider. Click Save to apply.",
-    "effortRefreshNone": "No reasoning effort metadata was found in the provider response. Existing values were kept; enter them manually if needed.",
+    "effortRefreshFound": "Fetched {{count}} reasoning effort level(s) from the provider and saved them immediately. This change persists even if you cancel.",
+    "effortRefreshNone": "No reasoning effort metadata was found in the provider response. Nothing changed, so existing values were kept.",
     "effortRefreshFailed": "Failed to refresh reasoning effort metadata from the provider.",
     "effortSupportedLabel": "Supported Levels (comma-separated)",
     "effortDefaultLabel": "Default Level",
     "effortDefaultNone": "Unspecified",
     "effortDefaultShort": "Default: {{effort}}",
     "effortDefaultNotSupported": "The default reasoning effort must be one of the supported levels.",
-    "effortLevelsHint": "When no supported levels are recorded, the Playground hides the reasoning_effort selector. Typical order is none, minimal, low, medium, high, xhigh, max."
+    "effortLevelsHint": "When no supported levels are recorded, the Playground hides the reasoning_effort selector. Typical order is none, minimal, low, medium, high, xhigh, max.",
+    "effortRefreshConfirmTitle": "Refresh reasoning effort metadata from provider",
+    "effortRefreshConfirmDesc": "The refresh result is saved to the server immediately. Canceling this edit dialog will not revert the updated reasoning effort settings. Continue?",
+    "effortRefreshConfirmAction": "Save immediately and refresh"
   },
   "models": {
     "title": "Virtual Models & Aliases",
@@ -675,7 +685,11 @@
     "createdNotice": "Invite link created.",
     "createdEmailSent": "Invite link created and invitation email sent.",
     "createdWithEmailWarn": "Invite link created, but email delivery failed: {{error}}",
-    "emptyTitle": "No invite links issued yet"
+    "emptyTitle": "No invite links issued yet",
+    "createdLinkTitle": "Invite created",
+    "createdLinkDesc": "Copy the invite link below and share it with the recipient. The code is hidden from the list for security, so copy it now.",
+    "codeHidden": "Hidden in list",
+    "billingPermissionNote": "Setting an initial token or USD balance requires billing permission. Without it, the invite is created with zero balances."
   },
   "authSecurity": {
     "title": "Authentication & Security",

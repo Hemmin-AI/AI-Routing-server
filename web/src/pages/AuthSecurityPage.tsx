@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, FileCheck, Globe, KeyRound, Network, ShieldCheck } from 'lucide-react';
@@ -58,6 +58,8 @@ export function AuthSecurityPage() {
   const [oidcClientSecret, setOidcClientSecret] = useState('');
 
   const [saving, setSaving] = useState(false);
+  const [loadingSettings, setLoadingSettings] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
@@ -68,17 +70,25 @@ export function AuthSecurityPage() {
   const [samlTestResult, setSamlTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [samlTesting, setSamlTesting] = useState(false);
 
-  useEffect(() => {
-    api
-      .adminSettings()
-      .then((cfg) => {
-        setSavedSettings(cfg);
-        setDraft(cfg);
-        setDomainsText((cfg.allowed_email_domains || []).join('\n'));
-        setCidrsText((cfg.admin_allowed_cidrs || []).join('\n'));
-      })
-      .catch((err) => setError(err instanceof APIError ? err.message : 'Failed to load settings'));
+  const loadSettings = useCallback(async () => {
+    setLoadingSettings(true);
+    setLoadError('');
+    try {
+      const cfg = await api.adminSettings();
+      setSavedSettings(cfg);
+      setDraft(cfg);
+      setDomainsText((cfg.allowed_email_domains || []).join('\n'));
+      setCidrsText((cfg.admin_allowed_cidrs || []).join('\n'));
+    } catch (err) {
+      setLoadError(err instanceof APIError ? err.message : 'Failed to load settings');
+    } finally {
+      setLoadingSettings(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
 
   const dirtyByTab = useMemo<Record<AuthSectionTab, boolean>>(() => {
     if (!savedSettings || !draft) {
@@ -134,6 +144,19 @@ export function AuthSecurityPage() {
   }, [queryTabParam]);
 
   if (!draft || !savedSettings) {
+    if (loadError) {
+      return (
+        <div className="space-y-4">
+          <div>
+            <h1 className="text-2xl font-bold">{t('nav.authSecurity')}</h1>
+          </div>
+          <Alert variant="destructive">{loadError}</Alert>
+          <Button variant="outline" onClick={() => void loadSettings()} disabled={loadingSettings}>
+            {loadingSettings ? t('common.loading') : t('common.retry')}
+          </Button>
+        </div>
+      );
+    }
     return <div className="text-sm text-muted-foreground">{t('common.loading')}</div>;
   }
 

@@ -48,8 +48,8 @@ function AppRoutes() {
             <Route path="/admin/routing" element={<RoutingPolicyPage />} />
             <Route path="/admin/groups" element={<PolicyGroupsPage />} />
             <Route path="/admin/users" element={<UsersPage />} />
-            <Route path="/admin/logs" element={<AdminLogsPage />} />
-            <Route path="/admin/audit" element={<AdminLogsPage initialTab="audit" />} />
+            <Route path="/admin/logs" element={<AdminLogsPage key="request-logs" />} />
+            <Route path="/admin/audit" element={<AdminLogsPage key="audit-logs" initialTab="audit" />} />
             <Route path="/admin/logging" element={<LoggingPolicyPage />} />
             <Route path="/admin/legal" element={<LegalDocumentsPage />} />
             <Route path="/admin/auth" element={<AuthSecurityPage />} />

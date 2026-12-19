@@ -4,6 +4,44 @@
 
 - [설계 문서 전체 보기](./docs/README.md)
 
+## 원격 설치 (GitHub Releases)
+
+저장소를 클론하지 않고도 GitHub Release에 첨부된 사전 빌드 바이너리(linux/darwin, amd64/arm64)를 내려받아 설치할 수 있습니다. 설치 스크립트는 `checksums.txt`의 SHA-256 체크섬을 검증한 뒤 바이너리를 설치합니다.
+
+```bash
+# 최신 릴리스 설치 (일반 사용자는 ~/.local/bin, root는 /usr/local/bin)
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh
+
+# 특정 버전 설치
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --version v0.1.0
+
+# 설치 경로 지정
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --dir /opt/ai-routing-server/bin
+```
+
+### systemd 서비스로 설치 (Linux, root)
+
+PostgreSQL이 준비된 서버에서 다음처럼 실행하면 바이너리 설치와 함께 `airouter` 시스템 사용자, `/etc/ai-routing-server/ai-routing-server.env`, `/etc/systemd/system/ai-routing-server.service`를 생성하고 서비스를 활성화합니다. `MASTER_KEY`를 지정하지 않으면 안전한 랜덤 키를 자동 생성해 환경 파일에 기록합니다.
+
+```bash
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh \
+  | sudo env DATABASE_URL='postgres://airouter:airouter@127.0.0.1:5432/airouter?sslmode=disable' \
+      LISTEN_ADDR=':8080' sh -s -- --systemd
+```
+
+- 기존 환경 파일이 있으면 보존됩니다. 덮어쓰려면 `--force`를 추가하세요.
+- `ADMIN_LISTEN_ADDR`, `SECURE_COOKIES` 등 추가 환경 변수는 `sudo env VAR=value ...`로 전달하거나 설치 후 `/etc/ai-routing-server/ai-routing-server.env`를 직접 편집한 뒤 `systemctl restart ai-routing-server`로 반영할 수 있습니다.
+- 업데이트는 같은 설치 스크립트를 다시 실행하면 됩니다.
+
+### Release 배포
+
+`.github/workflows/release.yml`은 `v*` 형식의 태그가 푸시되면 프론트엔드 빌드 → 4개 플랫폼 바이너리 빌드 → `install.sh`·아카이브·`checksums.txt` 첨부 GitHub Release 생성까지 자동으로 수행합니다.
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
 ## 빠른 시작 (Docker Compose)
 
 ```bash
@@ -53,6 +91,7 @@ GitHub Actions 워크플로(`.github/workflows/ci-cd.yml`)가 PR 생성 및 `mai
 
 - **CI**: 프론트엔드(`web`) `npm ci`·프로덕션 빌드, `go vet ./...`, 격리된 PostgreSQL 서비스 컨테이너를 사용한 전체 `go test -p 1 ./...`, 단일 바이너리 빌드 및 아티팩트 업로드
 - **CD (`main` 푸시)**: CI 성공 후 Dockerfile 멀티스테이지 빌드로 컨테이너 이미지를 생성해 GHCR(`ghcr.io/<owner>/<repo>:latest`, `sha-<commit>`)에 푸시
+- **Release (`v*` 태그 푸시)**: `.github/workflows/release.yml`이 linux/darwin·amd64/arm64 바이너리 아카이브, `install.sh`, `checksums.txt`를 GitHub Release에 첨부
 
 운영 서버에서 최신 이미지를 반영하려면 `main` 머지 후 다음을 실행합니다.
 

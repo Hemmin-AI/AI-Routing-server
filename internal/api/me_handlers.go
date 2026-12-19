@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/gateway"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/netguard"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
@@ -35,6 +37,7 @@ type MeHandlers struct {
 	cipher      storage.KeyCipher
 	resolver    *routing.Resolver
 	gateway     *gateway.Handler
+	byokPolicy  *netguard.Policy
 }
 
 func (h *MeHandlers) WithPhase2(users *repository.UserRepo, legalRepo *repository.LegalRepo, recorder *logging.Recorder) *MeHandlers {
@@ -54,6 +57,14 @@ func (h *MeHandlers) WithPhase3(byok *repository.BYOKRepo, cipher storage.KeyCip
 // WithGateway attaches the gateway handler used by the session-based model playground.
 func (h *MeHandlers) WithGateway(gw *gateway.Handler) *MeHandlers {
 	h.gateway = gw
+	return h
+}
+
+// WithBYOKAllowedPrivateCIDRs sets CIDRs that user-supplied BYOK providers are
+// additionally allowed to dial. Intended for tests; production uses the strict
+// public-address policy.
+func (h *MeHandlers) WithBYOKAllowedPrivateCIDRs(cidrs []string) *MeHandlers {
+	h.byokPolicy = netguard.NewPolicy(cidrs)
 	return h
 }
 
@@ -256,7 +267,7 @@ func (h *MeHandlers) CreateBYOK(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
 		return
 	}
-	if err := validateBYOKRequest(req, true); err != nil {
+	if err := validateBYOKRequest(req, true, h.byokPolicy); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
@@ -315,7 +326,7 @@ func (h *MeHandlers) UpdateBYOK(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
 		return
 	}
-	if err := validateBYOKRequest(req, false); err != nil {
+	if err := validateBYOKRequest(req, false, h.byokPolicy); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
 		return
 	}
@@ -385,16 +396,21 @@ func (h *MeHandlers) DeleteBYOK(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func validateBYOKRequest(req byokKeyRequest, requireSecret bool) error {
+func validateBYOKRequest(req byokKeyRequest, requireSecret bool, policy *netguard.Policy) error {
 	if strings.TrimSpace(req.Name) == "" {
 		return domain.ErrValidation
 	}
 	if !domain.ValidAdapterType(req.AdapterType) {
 		return domain.ErrValidation
 	}
-	u, err := url.Parse(strings.TrimSpace(req.BaseURL))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return domain.ErrValidation
+	if policy != nil && len(policy.AllowCIDRs) > 0 {
+		// Test/development override: still require a valid http(s) URL.
+		u, err := url.Parse(strings.TrimSpace(req.BaseURL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return domain.ErrValidation
+		}
+	} else if err := netguard.ValidatePublicURL(req.BaseURL); err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrValidation, err)
 	}
 	authType := req.AuthType
 	if authType == "" {

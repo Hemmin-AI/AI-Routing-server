@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -34,6 +35,20 @@ func (r *UserRepo) CountUsers(ctx context.Context) (int64, error) {
 // (bypassing self_signup_enabled) and subsequent users to the default 'user' group
 // (respecting self_signup_enabled).
 func (r *UserRepo) CreateUserBootstrap(ctx context.Context, email, displayName, passwordHash string) (domain.User, error) {
+	return r.createUserBootstrap(ctx, email, displayName, passwordHash, "", "")
+}
+
+// CreateUserBootstrapWithEmailVerification atomically consumes a signup email
+// verification challenge and creates the user in one transaction, so failed
+// attempts (validation, duplicate email, etc.) do not burn the code.
+func (r *UserRepo) CreateUserBootstrapWithEmailVerification(
+	ctx context.Context,
+	email, displayName, passwordHash, verifyEmail, verifyHash string,
+) (domain.User, error) {
+	return r.createUserBootstrap(ctx, email, displayName, passwordHash, verifyEmail, verifyHash)
+}
+
+func (r *UserRepo) createUserBootstrap(ctx context.Context, email, displayName, passwordHash, verifyEmail, verifyHash string) (domain.User, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -68,6 +83,21 @@ func (r *UserRepo) CreateUserBootstrap(ctx context.Context, email, displayName, 
 		}
 		if err := tx.QueryRow(ctx, "SELECT id FROM policy_groups WHERE is_default_group = true LIMIT 1").Scan(&groupID); err != nil {
 			return domain.User{}, fmt.Errorf("find default policy group: %w", err)
+		}
+	}
+
+	if verifyHash != "" {
+		tag, verr := tx.Exec(ctx, `
+			UPDATE auth_challenges
+			SET consumed_at = now()
+			WHERE id = $1 AND challenge_type = 'email_verify' AND target_email = $2
+			  AND consumed_at IS NULL AND expires_at > now()
+		`, verifyHash, strings.ToLower(strings.TrimSpace(verifyEmail)))
+		if verr != nil {
+			return domain.User{}, mapPGError(verr)
+		}
+		if tag.RowsAffected() == 0 {
+			return domain.User{}, domain.ErrEmailVerificationRequired
 		}
 	}
 
@@ -150,7 +180,7 @@ func (r *UserRepo) CreateUserWithInvite(
 	if inv.InitialTopupTokens > 0 || inv.InitialTopupNanoUSD > 0 {
 		memo := inv.Memo
 		if memo == "" {
-			memo = "Invite initial credit (" + inv.Code + ")"
+			memo = "Invite initial credit (" + inv.ID.String() + ")"
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO balance_ledger (id, user_id, actor_user_id, delta_tokens, delta_nano_usd, memo)
@@ -177,27 +207,51 @@ func (r *UserRepo) CreateUserWithInvite(
 func (r *UserRepo) FindOrCreateExternalUser(
 	ctx context.Context,
 	idp, subject, email, displayName string,
-	autoCreate bool,
+	emailVerified, autoCreate bool,
 ) (domain.User, bool, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	subject = strings.TrimSpace(subject)
 	idp = strings.TrimSpace(idp)
 
 	if idp != "" && subject != "" {
-		if u, err := r.getOneWithGroup(ctx, "u.external_idp = $1 AND u.external_subject = $2", idp, subject); err == nil {
+		u, err := r.getOneWithGroup(ctx, "u.external_idp = $1 AND u.external_subject = $2", idp, subject)
+		if err == nil {
 			return u, false, nil
+		}
+		if !errors.Is(err, domain.ErrNotFound) {
+			return domain.User{}, false, err
 		}
 	}
 	if email != "" {
-		if u, err := r.GetByEmail(ctx, email); err == nil {
-			if idp != "" && subject != "" && (u.ExternalIdP == "" || u.ExternalSubject == "") {
-				_, _ = r.pool.Exec(ctx, `
-					UPDATE users SET external_idp = $2, external_subject = $3, updated_at = now() WHERE id = $1
-				`, u.ID, idp, subject)
-				u.ExternalIdP = idp
-				u.ExternalSubject = subject
+		u, err := r.GetByEmail(ctx, email)
+		if err == nil {
+			if !emailVerified {
+				return domain.User{}, false, fmt.Errorf("%w: external identity email is not verified", domain.ErrUnauthorized)
 			}
-			return u, false, nil
+			if u.ExternalIdP == "" && u.ExternalSubject == "" {
+				if idp != "" && subject != "" {
+					tag, uerr := r.pool.Exec(ctx, `
+						UPDATE users SET external_idp = $2, external_subject = $3, updated_at = now()
+						WHERE id = $1 AND external_idp = '' AND external_subject = ''
+					`, u.ID, idp, subject)
+					if uerr != nil {
+						return domain.User{}, false, mapPGError(uerr)
+					}
+					if tag.RowsAffected() == 0 {
+						return domain.User{}, false, fmt.Errorf("%w: account was linked concurrently", domain.ErrUnauthorized)
+					}
+					u.ExternalIdP = idp
+					u.ExternalSubject = subject
+				}
+				return u, false, nil
+			}
+			if u.ExternalIdP == idp && u.ExternalSubject == subject {
+				return u, false, nil
+			}
+			return domain.User{}, false, fmt.Errorf("%w: email is already linked to a different external identity", domain.ErrUnauthorized)
+		}
+		if !errors.Is(err, domain.ErrNotFound) {
+			return domain.User{}, false, err
 		}
 	}
 	if !autoCreate {
@@ -508,10 +562,16 @@ func (r *UserRepo) UpdateConsentedLoggingSignature(ctx context.Context, userID u
 // TOTP 2FA persistence & CLI recovery methods
 
 func (r *UserRepo) SetPendingTOTPSecret(ctx context.Context, userID uuid.UUID, encSecret string) error {
-	_, err := r.pool.Exec(ctx, `
-		UPDATE users SET totp_pending_secret_enc = $2, updated_at = now() WHERE id = $1
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE users SET totp_pending_secret_enc = $2, updated_at = now() WHERE id = $1 AND totp_enabled = false
 	`, userID, encSecret)
-	return mapPGError(err)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: two-factor authentication is already enabled", domain.ErrValidation)
+	}
+	return nil
 }
 
 func (r *UserRepo) EnableTOTP(ctx context.Context, userID uuid.UUID, encSecret string, recoveryHashes []string) error {
@@ -519,7 +579,7 @@ func (r *UserRepo) EnableTOTP(ctx context.Context, userID uuid.UUID, encSecret s
 	if err != nil {
 		return err
 	}
-	_, err = r.pool.Exec(ctx, `
+	tag, err := r.pool.Exec(ctx, `
 		UPDATE users
 		SET totp_enabled = true,
 		    totp_secret_enc = $2,
@@ -527,9 +587,15 @@ func (r *UserRepo) EnableTOTP(ctx context.Context, userID uuid.UUID, encSecret s
 		    totp_recovery_hashes = $3,
 		    totp_verified_at = now(),
 		    updated_at = now()
-		WHERE id = $1
+		WHERE id = $1 AND totp_enabled = false
 	`, userID, encSecret, raw)
-	return mapPGError(err)
+	if err != nil {
+		return mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: two-factor authentication is already enabled", domain.ErrValidation)
+	}
+	return nil
 }
 
 func (r *UserRepo) ConsumeRecoveryHash(ctx context.Context, userID uuid.UUID, hash string) (bool, error) {

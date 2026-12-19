@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -40,15 +42,108 @@ func SessionFromContext(ctx context.Context) (domain.Session, bool) {
 }
 
 type Middleware struct {
-	authSvc       *auth.Service
-	secureCookies bool
-	settings      *repository.SettingsRepo
-	rateLimiter   storage.RateLimiter
-	adminNetMgr   *AdminNetworkManager
+	authSvc        *auth.Service
+	secureCookies  bool
+	settings       *repository.SettingsRepo
+	rateLimiter    storage.RateLimiter
+	adminNetMgr    *AdminNetworkManager
+	trustedProxies []*net.IPNet
 }
 
 func NewMiddleware(authSvc *auth.Service, secureCookies bool) *Middleware {
-	return &Middleware{authSvc: authSvc, secureCookies: secureCookies}
+	m := &Middleware{authSvc: authSvc, secureCookies: secureCookies}
+	if raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXY_CIDRS")); raw != "" {
+		m.WithTrustedProxies(strings.Split(raw, ","))
+	}
+	return m
+}
+
+// WithTrustedProxies configures the reverse proxy IPs/CIDRs whose
+// X-Forwarded-For / X-Real-IP headers are trusted for client IP resolution.
+func (m *Middleware) WithTrustedProxies(entries []string) *Middleware {
+	m.trustedProxies = nil
+	for _, raw := range entries {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if !strings.Contains(s, "/") {
+			ip := net.ParseIP(s)
+			if ip == nil {
+				continue
+			}
+			if ip.To4() != nil {
+				s += "/32"
+			} else {
+				s += "/128"
+			}
+		}
+		if _, ipnet, err := net.ParseCIDR(s); err == nil {
+			m.trustedProxies = append(m.trustedProxies, ipnet)
+		}
+	}
+	return m
+}
+
+func (m *Middleware) isTrustedProxy(ip net.IP) bool {
+	if ip == nil || len(m.trustedProxies) == 0 {
+		return false
+	}
+	for _, n := range m.trustedProxies {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseRemoteIP(remoteAddr string) net.IP {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	return net.ParseIP(host)
+}
+
+// TrustedRealIP replaces RemoteAddr with the forwarded client IP only when the
+// direct connection originates from a configured trusted proxy. Untrusted
+// clients cannot spoof their address via headers.
+func (m *Middleware) TrustedRealIP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		remote := parseRemoteIP(r.RemoteAddr)
+		if !m.isTrustedProxy(remote) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		var chain []string
+		for _, hdr := range r.Header.Values("X-Forwarded-For") {
+			chain = append(chain, strings.Split(hdr, ",")...)
+		}
+		client := net.IP(nil)
+		for i := len(chain) - 1; i >= 0; i-- {
+			ip := net.ParseIP(strings.Trim(strings.TrimSpace(chain[i]), "[]"))
+			if ip == nil {
+				continue
+			}
+			if m.isTrustedProxy(ip) {
+				continue
+			}
+			client = ip
+			break
+		}
+		if client == nil {
+			if raw := strings.TrimSpace(r.Header.Get("X-Real-IP")); raw != "" {
+				if ip := net.ParseIP(strings.Trim(raw, "[]")); ip != nil && !m.isTrustedProxy(ip) {
+					client = ip
+				}
+			}
+		}
+		if client != nil {
+			r.RemoteAddr = client.String()
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (m *Middleware) WithPhase3(settings *repository.SettingsRepo, rateLimiter storage.RateLimiter, adminNetMgr *AdminNetworkManager) *Middleware {
@@ -146,7 +241,7 @@ func (m *Middleware) EnforceAdminNetwork(isMainListener bool) func(http.Handler)
 			}
 			cfg, err := m.settings.GetTyped(r.Context())
 			if err != nil {
-				next.ServeHTTP(w, r)
+				writeJSONError(w, http.StatusServiceUnavailable, "settings_unavailable", "Admin network policy could not be verified")
 				return
 			}
 			if isMainListener && cfg.AdminNetworkMode == domain.AdminNetworkSeparatePort && m.adminNetMgr != nil && m.adminNetMgr.IsSeparateActive() {

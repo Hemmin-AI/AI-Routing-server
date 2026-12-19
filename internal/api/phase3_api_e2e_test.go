@@ -245,7 +245,8 @@ func TestPhase3EndToEndAllPillars(t *testing.T) {
 
 	gw := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, rateLimiter, 15*time.Second).
 		WithPhase2(recorder, stateRepo, cipher).
-		WithPhase3(byokRepo, keyRepo)
+		WithPhase3(byokRepo, keyRepo).
+		WithBYOKAllowedPrivateCIDRs([]string{"127.0.0.1/32", "::1/128"})
 
 	mw := api.NewMiddleware(authSvc, false)
 	adminHandlers := api.NewAdminHandlers(
@@ -256,7 +257,7 @@ func TestPhase3EndToEndAllPillars(t *testing.T) {
 	deps := api.RouterDeps{
 		MW:      mw,
 		Auth:    api.NewAuthHandlers(authSvc, false).WithPhase2(legalRepo, settingsRepo).WithPhase3(phase3AuthRepo),
-		Me:      api.NewMeHandlers(authSvc, keyRepo, billingRepo, settingsRepo, logRepo, providerRepo).WithPhase2(userRepo, legalRepo, recorder).WithPhase3(byokRepo, cipher, resolver),
+		Me:      api.NewMeHandlers(authSvc, keyRepo, billingRepo, settingsRepo, logRepo, providerRepo).WithPhase2(userRepo, legalRepo, recorder).WithPhase3(byokRepo, cipher, resolver).WithBYOKAllowedPrivateCIDRs([]string{"127.0.0.1/32", "::1/128"}),
 		Admin:   adminHandlers,
 		Gateway: gw,
 	}
@@ -1009,14 +1010,15 @@ func TestPhase3EndToEndAllPillars(t *testing.T) {
 			nonce := capturedNonce
 			oidcMu.Unlock()
 			idTok := signTestRS256JWT(t, oidcPriv, oidcKID, map[string]any{
-				"iss":   oidcSrv.URL,
-				"sub":   "oidc-sub-999",
-				"aud":   "ai-router-client",
-				"email": "sso.oidc@corp.local",
-				"name":  "OIDC Corp User",
-				"nonce": nonce,
-				"exp":   time.Now().UTC().Add(10 * time.Minute).Unix(),
-				"iat":   time.Now().UTC().Unix(),
+				"iss":            oidcSrv.URL,
+				"sub":            "oidc-sub-999",
+				"aud":            "ai-router-client",
+				"email":          "sso.oidc@corp.local",
+				"email_verified": true,
+				"name":           "OIDC Corp User",
+				"nonce":          nonce,
+				"exp":            time.Now().UTC().Add(10 * time.Minute).Unix(),
+				"iat":            time.Now().UTC().Unix(),
 			})
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"access_token": "mock-access",

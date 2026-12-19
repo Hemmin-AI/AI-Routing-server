@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/mail"
 	"strings"
@@ -193,6 +194,7 @@ func (s *Service) SignupPhase3(ctx context.Context, in SignupInput) (SessionBund
 
 	inviteCode := strings.TrimSpace(in.InviteCode)
 	var validInvite *domain.InviteLink
+	var verificationEmail, verificationCodeHash string
 
 	if existingCount > 0 {
 		if inviteCode != "" {
@@ -222,11 +224,8 @@ func (s *Service) SignupPhase3(ctx context.Context, in SignupInput) (SessionBund
 				if s.phase3 == nil || strings.TrimSpace(in.VerificationCode) == "" {
 					return SessionBundle{}, domain.ErrEmailVerificationRequired
 				}
-				codeHash := crypto.HashTokenHex("email_verify:" + email + ":" + strings.TrimSpace(in.VerificationCode))
-				ok, verr := s.phase3.ConsumeEmailVerificationCode(ctx, email, codeHash)
-				if verr != nil || !ok {
-					return SessionBundle{}, domain.ErrEmailVerificationRequired
-				}
+				verificationEmail = email
+				verificationCodeHash = crypto.HashTokenHex("email_verify:" + email + ":" + strings.TrimSpace(in.VerificationCode))
 			}
 		}
 	}
@@ -260,9 +259,14 @@ func (s *Service) SignupPhase3(ctx context.Context, in SignupInput) (SessionBund
 		}
 		if s.logs != nil {
 			_ = s.logs.InsertAuditLog(ctx, &user.ID, "invite.redeemed", "invite_link", redeemed.ID.String(), map[string]any{
-				"code":            redeemed.Code,
+				"invite_id":       redeemed.ID.String(),
 				"policy_group_id": redeemed.PolicyGroupID.String(),
 			})
+		}
+	} else if verificationCodeHash != "" {
+		user, err = s.users.CreateUserBootstrapWithEmailVerification(ctx, email, displayName, pwHash, verificationEmail, verificationCodeHash)
+		if err != nil {
+			return SessionBundle{}, err
 		}
 	} else {
 		user, err = s.users.CreateUserBootstrap(ctx, email, displayName, pwHash)
@@ -359,7 +363,10 @@ func (s *Service) LoginWith2FA(ctx context.Context, email, password string) (Log
 }
 
 func (s *Service) finalizeLoginForUser(ctx context.Context, user domain.User) (LoginResult, error) {
-	cfg, _ := s.settings.GetTyped(ctx)
+	cfg, err := s.settings.GetTyped(ctx)
+	if err != nil {
+		return LoginResult{}, err
+	}
 	if cfg.TOTPEnabled && user.TOTPEnabled && s.phase3 != nil {
 		rawMFA, mfaHash, _, err := crypto.GenerateRandomToken("mfa_", 24)
 		if err != nil {
@@ -451,6 +458,13 @@ func (s *Service) BeginTOTPSetup(ctx context.Context, user domain.User) (secret,
 	if s.cipher == nil {
 		return "", "", fmt.Errorf("%w: cipher not configured", domain.ErrValidation)
 	}
+	fresh, ferr := s.users.GetWithGroupByID(ctx, user.ID)
+	if ferr != nil {
+		return "", "", ferr
+	}
+	if fresh.TOTPEnabled {
+		return "", "", fmt.Errorf("%w: two-factor authentication is already enabled; disable it with your current authenticator first", domain.ErrValidation)
+	}
 	cfg, err := s.settings.GetTyped(ctx)
 	if err != nil {
 		return "", "", err
@@ -479,6 +493,9 @@ func (s *Service) ConfirmTOTPSetup(ctx context.Context, user domain.User, code s
 	fresh, err := s.users.GetWithGroupByID(ctx, user.ID)
 	if err != nil {
 		return nil, err
+	}
+	if fresh.TOTPEnabled {
+		return nil, fmt.Errorf("%w: two-factor authentication is already enabled; disable it before re-enrolling", domain.ErrValidation)
 	}
 	if fresh.TOTPPendingSecretEnc == "" {
 		return nil, fmt.Errorf("%w: no pending 2FA setup found; start setup first", domain.ErrValidation)
@@ -647,7 +664,21 @@ func (s *Service) CompleteOIDCCallback(ctx context.Context, state, code string) 
 	if !IsEmailDomainAllowed(ident.Email, cfg) {
 		return LoginResult{}, domain.ErrDomainNotAllowed
 	}
-	user, created, err := s.users.FindOrCreateExternalUser(ctx, "oidc", ident.Subject, ident.Email, ident.DisplayName, cfg.OIDCConfig.AutoCreateUsers)
+	if strings.TrimSpace(ident.Subject) == "" {
+		return LoginResult{}, fmt.Errorf("%w: OIDC provider did not supply a subject", domain.ErrUnauthorized)
+	}
+	oidcIssuer := strings.TrimRight(strings.TrimSpace(ident.Issuer), "/")
+	if oidcIssuer == "" {
+		oidcIssuer = strings.TrimRight(strings.TrimSpace(disc.Issuer), "/")
+	}
+	if oidcIssuer == "" {
+		oidcIssuer = strings.TrimRight(strings.TrimSpace(cfg.OIDCConfig.IssuerURL), "/")
+	}
+	if oidcIssuer == "" {
+		oidcIssuer = strings.TrimRight(strings.TrimSpace(disc.AuthorizationEndpoint), "/")
+	}
+	idpKey := "oidc:" + oidcIssuer
+	user, created, err := s.users.FindOrCreateExternalUser(ctx, idpKey, ident.Subject, ident.Email, ident.DisplayName, ident.EmailVerified, cfg.OIDCConfig.AutoCreateUsers)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -727,10 +758,46 @@ func (s *Service) CompleteSAMLACS(ctx context.Context, samlResponseB64, origin s
 			return LoginResult{}, fmt.Errorf("%w: invalid or replayed SAML InResponseTo", domain.ErrUnauthorized)
 		}
 	}
+	if s.phase3 != nil {
+		replayID := strings.TrimSpace(ident.AssertionID)
+		if replayID == "" {
+			replayID = strings.TrimSpace(ident.ResponseID)
+		}
+		if replayID == "" {
+			return LoginResult{}, fmt.Errorf("%w: SAML response is missing an assertion/response ID", domain.ErrUnauthorized)
+		}
+		expiry := ident.ExpiresAt
+		if expiry.IsZero() || expiry.Before(time.Now().UTC()) {
+			expiry = time.Now().UTC().Add(10 * time.Minute)
+		}
+		if cerr := s.phase3.CreateChallenge(ctx, domain.AuthChallenge{
+			ID:            crypto.HashTokenHex("saml_replay:" + replayID),
+			ChallengeType: "saml_replay",
+			ExpiresAt:     expiry,
+		}); cerr != nil {
+			if errors.Is(cerr, domain.ErrConflict) {
+				return LoginResult{}, fmt.Errorf("%w: replayed SAML assertion", domain.ErrUnauthorized)
+			}
+			return LoginResult{}, cerr
+		}
+	}
 	if !IsEmailDomainAllowed(ident.Email, cfg) {
 		return LoginResult{}, domain.ErrDomainNotAllowed
 	}
-	user, created, err := s.users.FindOrCreateExternalUser(ctx, "saml", ident.Subject, ident.Email, ident.DisplayName, cfg.SAMLConfig.AutoCreateUsers)
+	samlIssuer := strings.TrimSpace(ident.Issuer)
+	if samlIssuer == "" {
+		samlIssuer = strings.TrimSpace(cfg.SAMLConfig.IdPEntityID)
+	}
+	if samlIssuer == "" && strings.TrimSpace(cfg.SAMLConfig.IdPMetadataXML) != "" {
+		if eid, _, _, merr := ParseSAMLIdPMetadata(cfg.SAMLConfig.IdPMetadataXML); merr == nil {
+			samlIssuer = strings.TrimSpace(eid)
+		}
+	}
+	if samlIssuer == "" {
+		samlIssuer = strings.TrimRight(strings.TrimSpace(cfg.SAMLConfig.IdPSSOURL), "/")
+	}
+	samlIdPKey := "saml:" + samlIssuer
+	user, created, err := s.users.FindOrCreateExternalUser(ctx, samlIdPKey, ident.Subject, ident.Email, ident.DisplayName, true, cfg.SAMLConfig.AutoCreateUsers)
 	if err != nil {
 		return LoginResult{}, err
 	}

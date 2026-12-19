@@ -159,27 +159,26 @@ func extractNormalizedMessages(protocol, reqBody, respBody, canonJSON string) []
 	if strings.TrimSpace(canonJSON) != "" {
 		var trace struct {
 			Request struct {
-				SystemPrompts []string `json:"SystemPrompts"`
+				SystemPrompts []string `json:"system_prompts"`
 				Messages      []struct {
-					Role  string `json:"Role"`
+					Role  string `json:"role"`
 					Parts []struct {
-						Type      string `json:"Type"`
-						Text      string `json:"Text"`
-						ToolID    string `json:"ToolID"`
-						ToolName  string `json:"ToolName"`
-						ToolInput string `json:"ToolInput"`
-						ToolOut   string `json:"ToolOut"`
-					} `json:"Parts"`
-				} `json:"Messages"`
+						Type      string `json:"type"`
+						Text      string `json:"text"`
+						ToolID    string `json:"tool_call_id"`
+						ToolName  string `json:"tool_name"`
+						ToolInput string `json:"arguments_json"`
+					} `json:"parts"`
+				} `json:"messages"`
 			} `json:"request"`
 			Response struct {
 				Parts []struct {
-					Type      string `json:"Type"`
-					Text      string `json:"Text"`
-					ToolID    string `json:"ToolID"`
-					ToolName  string `json:"ToolName"`
-					ToolInput string `json:"ToolInput"`
-				} `json:"Parts"`
+					Type      string `json:"type"`
+					Text      string `json:"text"`
+					ToolID    string `json:"tool_call_id"`
+					ToolName  string `json:"tool_name"`
+					ToolInput string `json:"arguments_json"`
+				} `json:"parts"`
 			} `json:"response"`
 		}
 		if err := json.Unmarshal([]byte(canonJSON), &trace); err == nil && (len(trace.Request.Messages) > 0 || len(trace.Response.Parts) > 0) {
@@ -195,7 +194,9 @@ func extractNormalizedMessages(protocol, reqBody, respBody, canonJSON string) []
 				for _, p := range m.Parts {
 					switch p.Type {
 					case "text":
-						texts = append(texts, p.Text)
+						if p.Text != "" {
+							texts = append(texts, p.Text)
+						}
 					case "tool_call":
 						toolCalls = append(toolCalls, map[string]any{
 							"id":   p.ToolID,
@@ -210,7 +211,7 @@ func extractNormalizedMessages(protocol, reqBody, respBody, canonJSON string) []
 							Role:       "tool",
 							ToolCallID: p.ToolID,
 							Name:       p.ToolName,
-							Content:    p.ToolOut,
+							Content:    p.Text,
 						})
 					}
 				}
@@ -230,7 +231,9 @@ func extractNormalizedMessages(protocol, reqBody, respBody, canonJSON string) []
 			for _, p := range trace.Response.Parts {
 				switch p.Type {
 				case "text":
-					rTexts = append(rTexts, p.Text)
+					if p.Text != "" {
+						rTexts = append(rTexts, p.Text)
+					}
 				case "tool_call":
 					rTools = append(rTools, map[string]any{
 						"id":   p.ToolID,
@@ -262,9 +265,10 @@ func extractNormalizedMessages(protocol, reqBody, respBody, canonJSON string) []
 	var reqMap map[string]any
 	_ = json.Unmarshal([]byte(reqBody), &reqMap)
 	var respMap map[string]any
-	_ = json.Unmarshal([]byte(respBody), &respMap)
+	respJSONOK := json.Unmarshal([]byte(respBody), &respMap) == nil && respMap != nil
 
 	var out []exportedMessage
+	assistantFound := false
 	switch protocol {
 	case domain.ProtocolOpenAIChat:
 		if rawMsgs, ok := reqMap["messages"].([]any); ok {
@@ -285,14 +289,17 @@ func extractNormalizedMessages(protocol, reqBody, respBody, canonJSON string) []
 				})
 			}
 		}
-		if choices, ok := respMap["choices"].([]any); ok && len(choices) > 0 {
-			if c0, ok := choices[0].(map[string]any); ok {
-				if msg, ok := c0["message"].(map[string]any); ok {
-					out = append(out, exportedMessage{
-						Role:      "assistant",
-						Content:   msg["content"],
-						ToolCalls: msg["tool_calls"],
-					})
+		if respJSONOK {
+			if choices, ok := respMap["choices"].([]any); ok && len(choices) > 0 {
+				if c0, ok := choices[0].(map[string]any); ok {
+					if msg, ok := c0["message"].(map[string]any); ok {
+						out = append(out, exportedMessage{
+							Role:      "assistant",
+							Content:   msg["content"],
+							ToolCalls: msg["tool_calls"],
+						})
+						assistantFound = true
+					}
 				}
 			}
 		}
@@ -309,8 +316,11 @@ func extractNormalizedMessages(protocol, reqBody, respBody, canonJSON string) []
 				}
 			}
 		}
-		if content, ok := respMap["content"]; ok {
-			out = append(out, exportedMessage{Role: "assistant", Content: content})
+		if respJSONOK {
+			if content, ok := respMap["content"]; ok {
+				out = append(out, exportedMessage{Role: "assistant", Content: content})
+				assistantFound = true
+			}
 		}
 
 	case domain.ProtocolOpenAIResponses:
@@ -330,10 +340,16 @@ func extractNormalizedMessages(protocol, reqBody, respBody, canonJSON string) []
 				}
 			}
 		}
-		if outText, ok := respMap["output_text"].(string); ok && outText != "" {
-			out = append(out, exportedMessage{Role: "assistant", Content: outText})
-		} else if output, ok := respMap["output"]; ok {
-			out = append(out, exportedMessage{Role: "assistant", Content: output})
+		if respJSONOK {
+			if outText, ok := respMap["output_text"].(string); ok && outText != "" {
+				out = append(out, exportedMessage{Role: "assistant", Content: outText})
+				assistantFound = true
+			} else if output, ok := respMap["output"]; ok {
+				if output != nil {
+					out = append(out, exportedMessage{Role: "assistant", Content: output})
+					assistantFound = true
+				}
+			}
 		}
 
 	case domain.ProtocolGeminiNative:
@@ -351,11 +367,34 @@ func extractNormalizedMessages(protocol, reqBody, respBody, canonJSON string) []
 				}
 			}
 		}
-		if cands, ok := respMap["candidates"].([]any); ok && len(cands) > 0 {
-			if c0, ok := cands[0].(map[string]any); ok {
-				if content, ok := c0["content"].(map[string]any); ok {
-					out = append(out, exportedMessage{Role: "assistant", Content: content["parts"]})
+		if respJSONOK {
+			if cands, ok := respMap["candidates"].([]any); ok && len(cands) > 0 {
+				if c0, ok := cands[0].(map[string]any); ok {
+					if content, ok := c0["content"].(map[string]any); ok {
+						out = append(out, exportedMessage{Role: "assistant", Content: content["parts"]})
+						assistantFound = true
+					}
 				}
+			}
+		}
+	}
+
+	streamLike := looksLikeStream(respBody)
+	if !assistantFound {
+		if streamLike {
+			if msg, ok := extractAssistantFromStream(protocol, respBody); ok {
+				out = append(out, msg)
+				assistantFound = true
+			} else {
+				// An unrecoverable streaming response produces no exportable row.
+				return nil
+			}
+		} else if !respJSONOK && strings.TrimSpace(respBody) != "" && strings.Contains(respBody, "data:") {
+			if msg, ok := extractAssistantFromStream(protocol, respBody); ok {
+				out = append(out, msg)
+				assistantFound = true
+			} else {
+				return nil
 			}
 		}
 	}
@@ -364,9 +403,296 @@ func extractNormalizedMessages(protocol, reqBody, respBody, canonJSON string) []
 		if strings.TrimSpace(reqBody) != "" {
 			out = append(out, exportedMessage{Role: "user", Content: reqBody})
 		}
-		if strings.TrimSpace(respBody) != "" {
+		if strings.TrimSpace(respBody) != "" && !streamLike {
 			out = append(out, exportedMessage{Role: "assistant", Content: respBody})
 		}
 	}
 	return out
+}
+
+func looksLikeStream(body string) bool {
+	t := strings.TrimSpace(body)
+	if t == "" {
+		return false
+	}
+	if strings.HasPrefix(t, "[") {
+		return true
+	}
+	for _, line := range strings.Split(t, "\n") {
+		l := strings.TrimSpace(line)
+		if strings.HasPrefix(l, "data:") || strings.HasPrefix(l, "event:") {
+			return true
+		}
+	}
+	return false
+}
+
+func streamDataLines(body string) []string {
+	var payloads []string
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if strings.HasPrefix(trimmed, "data:") {
+			p := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+			if p != "" && p != "[DONE]" {
+				payloads = append(payloads, p)
+			}
+		}
+	}
+	if len(payloads) > 0 {
+		return payloads
+	}
+	// Gemini/NDJSON fallback: non-SSE JSON objects or array chunks.
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(strings.Trim(line, " \t\r[],"))
+		if strings.HasPrefix(trimmed, "{") {
+			payloads = append(payloads, trimmed)
+		}
+	}
+	return payloads
+}
+
+func extractAssistantFromStream(protocol, body string) (exportedMessage, bool) {
+	payloads := streamDataLines(body)
+	if len(payloads) == 0 {
+		return exportedMessage{}, false
+	}
+	// Some providers store an array of chunk objects as one JSON body.
+	if len(payloads) == 1 && strings.HasPrefix(strings.TrimSpace(payloads[0]), "[") {
+		var arr []any
+		if err := json.Unmarshal([]byte(payloads[0]), &arr); err == nil {
+			payloads = payloads[:0]
+			for _, item := range arr {
+				if b, err := json.Marshal(item); err == nil {
+					payloads = append(payloads, string(b))
+				}
+			}
+		}
+	}
+	var content strings.Builder
+	var toolCalls []map[string]any
+	switch protocol {
+	case domain.ProtocolAnthropicMessages:
+		type toolAcc struct {
+			id, name string
+			args     strings.Builder
+			order    int
+		}
+		tools := map[int]*toolAcc{}
+		for _, raw := range payloads {
+			var obj map[string]any
+			if json.Unmarshal([]byte(raw), &obj) != nil {
+				continue
+			}
+			switch fmt.Sprint(obj["type"]) {
+			case "content_block_start":
+				idx := int(numField(obj["index"]))
+				cb, _ := obj["content_block"].(map[string]any)
+				if fmt.Sprint(cb["type"]) == "tool_use" {
+					tools[idx] = &toolAcc{id: fmt.Sprint(cb["id"]), name: fmt.Sprint(cb["name"]), order: idx}
+				} else if t, ok := cb["text"].(string); ok && t != "" {
+					content.WriteString(t)
+				}
+			case "content_block_delta":
+				idx := int(numField(obj["index"]))
+				delta, _ := obj["delta"].(map[string]any)
+				if t, ok := delta["text"].(string); ok && t != "" {
+					content.WriteString(t)
+				}
+				if p, ok := delta["partial_json"].(string); ok && p != "" {
+					if ta, exists := tools[idx]; exists {
+						ta.args.WriteString(p)
+					}
+				}
+			}
+		}
+		for _, ta := range tools {
+			toolCalls = append(toolCalls, map[string]any{
+				"id": ta.id, "type": "function",
+				"function": map[string]any{"name": ta.name, "arguments": ta.args.String()},
+			})
+		}
+	case domain.ProtocolOpenAIResponses:
+		for _, raw := range payloads {
+			var obj map[string]any
+			if json.Unmarshal([]byte(raw), &obj) != nil {
+				continue
+			}
+			typ := fmt.Sprint(obj["type"])
+			switch typ {
+			case "response.output_text.delta":
+				if d, ok := obj["delta"].(string); ok {
+					content.WriteString(d)
+				}
+			case "response.output_text.done":
+				if content.Len() == 0 {
+					if t, ok := obj["text"].(string); ok {
+						content.WriteString(t)
+					}
+				}
+			case "response.completed", "response.done":
+				if content.Len() == 0 {
+					if resp, ok := obj["response"].(map[string]any); ok {
+						collectResponsesOutput(resp["output"], &content, &toolCalls)
+					}
+				}
+			}
+		}
+	case domain.ProtocolGeminiNative:
+		for _, raw := range payloads {
+			var obj map[string]any
+			if json.Unmarshal([]byte(raw), &obj) != nil {
+				continue
+			}
+			if cands, ok := obj["candidates"].([]any); ok && len(cands) > 0 {
+				if c0, ok := cands[0].(map[string]any); ok {
+					if cont, ok := c0["content"].(map[string]any); ok {
+						if parts, ok := cont["parts"].([]any); ok {
+							for _, pi := range parts {
+								pm, _ := pi.(map[string]any)
+								if isThought, _ := pm["thought"].(bool); isThought {
+									continue
+								}
+								if t, ok := pm["text"].(string); ok {
+									content.WriteString(t)
+								}
+								if fc, ok := pm["functionCall"].(map[string]any); ok {
+									args, _ := json.Marshal(fc["args"])
+									toolCalls = append(toolCalls, map[string]any{
+										"id": fmt.Sprint(fc["id"]), "type": "function",
+										"function": map[string]any{"name": fmt.Sprint(fc["name"]), "arguments": string(args)},
+									})
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	default: // OpenAI Chat SSE
+		type toolAcc struct {
+			id, name string
+			args     strings.Builder
+			seen     bool
+		}
+		tools := map[int]*toolAcc{}
+		var order []int
+		for _, raw := range payloads {
+			var obj map[string]any
+			if json.Unmarshal([]byte(raw), &obj) != nil {
+				continue
+			}
+			choices, _ := obj["choices"].([]any)
+			for _, ci := range choices {
+				choice, _ := ci.(map[string]any)
+				if msg, ok := choice["message"].(map[string]any); ok {
+					if t, ok := msg["content"].(string); ok {
+						content.WriteString(t)
+					}
+					if tcs, ok := msg["tool_calls"].([]any); ok {
+						toolCalls = append(toolCalls, parseOpenAIToolCalls(tcs)...)
+					}
+				}
+				delta, _ := choice["delta"].(map[string]any)
+				if t, ok := delta["content"].(string); ok {
+					content.WriteString(t)
+				}
+				if tcs, ok := delta["tool_calls"].([]any); ok {
+					for _, tci := range tcs {
+						tcm, _ := tci.(map[string]any)
+						idx := int(numField(tcm["index"]))
+						ta, exists := tools[idx]
+						if !exists {
+							ta = &toolAcc{}
+							tools[idx] = ta
+							order = append(order, idx)
+						}
+						if id, ok := tcm["id"].(string); ok && id != "" {
+							ta.id = id
+						}
+						if fn, ok := tcm["function"].(map[string]any); ok {
+							if name, ok := fn["name"].(string); ok && name != "" {
+								ta.name = name
+							}
+							if args, ok := fn["arguments"].(string); ok {
+								ta.args.WriteString(args)
+							}
+						}
+					}
+				}
+			}
+		}
+		for _, idx := range order {
+			ta := tools[idx]
+			toolCalls = append(toolCalls, map[string]any{
+				"id": ta.id, "type": "function",
+				"function": map[string]any{"name": ta.name, "arguments": ta.args.String()},
+			})
+		}
+	}
+	msg := exportedMessage{Role: "assistant"}
+	if content.Len() > 0 {
+		msg.Content = content.String()
+	}
+	if len(toolCalls) > 0 {
+		msg.ToolCalls = toolCalls
+	}
+	if content.Len() == 0 && len(toolCalls) == 0 {
+		return exportedMessage{}, false
+	}
+	return msg, true
+}
+
+func collectResponsesOutput(output any, content *strings.Builder, toolCalls *[]map[string]any) {
+	items, ok := output.([]any)
+	if !ok {
+		return
+	}
+	for _, it := range items {
+		item, _ := it.(map[string]any)
+		switch fmt.Sprint(item["type"]) {
+		case "message":
+			parts, _ := item["content"].([]any)
+			for _, pi := range parts {
+				pm, _ := pi.(map[string]any)
+				if t, ok := pm["text"].(string); ok {
+					content.WriteString(t)
+				}
+			}
+		case "function_call":
+			args := ""
+			if a, ok := item["arguments"].(string); ok {
+				args = a
+			}
+			*toolCalls = append(*toolCalls, map[string]any{
+				"id": fmt.Sprint(item["call_id"]), "type": "function",
+				"function": map[string]any{"name": fmt.Sprint(item["name"]), "arguments": args},
+			})
+		}
+	}
+}
+
+func parseOpenAIToolCalls(raw []any) []map[string]any {
+	var out []map[string]any
+	for _, item := range raw {
+		m, _ := item.(map[string]any)
+		fn, _ := m["function"].(map[string]any)
+		out = append(out, map[string]any{
+			"id": m["id"], "type": "function",
+			"function": map[string]any{"name": fn["name"], "arguments": fn["arguments"]},
+		})
+	}
+	return out
+}
+
+func numField(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	}
+	return 0
 }

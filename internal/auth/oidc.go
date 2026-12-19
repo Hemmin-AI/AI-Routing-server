@@ -31,9 +31,11 @@ type OIDCDiscovery struct {
 }
 
 type OIDCIdentity struct {
-	Subject     string
-	Email       string
-	DisplayName string
+	Subject       string
+	Email         string
+	DisplayName   string
+	EmailVerified bool
+	Issuer        string
 }
 
 var oidcHTTPClient = &http.Client{Timeout: 15 * time.Second}
@@ -182,10 +184,14 @@ func ExchangeOIDCCode(
 			return OIDCIdentity{}, fmt.Errorf("verify id_token: %w", err)
 		}
 		id := extractIdentityFromClaims(claims)
+		if id.Issuer == "" {
+			id.Issuer = disc.Issuer
+		}
 		if id.Email == "" && tok.AccessToken != "" && disc.UserInfoEndpoint != "" {
 			if ui, uerr := fetchOIDCUserInfo(ctx, disc.UserInfoEndpoint, tok.AccessToken); uerr == nil {
 				if ui.Email != "" {
 					id.Email = ui.Email
+					id.EmailVerified = ui.EmailVerified
 				}
 				if id.DisplayName == "" {
 					id.DisplayName = ui.DisplayName
@@ -209,6 +215,9 @@ func ExchangeOIDCCode(
 		}
 		if id.Email == "" {
 			return OIDCIdentity{}, errors.New("oauth2 userinfo did not return an email")
+		}
+		if id.Issuer == "" {
+			id.Issuer = disc.Issuer
 		}
 		return id, nil
 	}
@@ -245,6 +254,12 @@ func extractIdentityFromClaims(claims map[string]any) OIDCIdentity {
 		}
 		return ""
 	}
+	emailVerified := false
+	if v, ok := claims["email_verified"].(bool); ok {
+		emailVerified = v
+	} else if v, ok := claims["email_verified"].(string); ok {
+		emailVerified = strings.EqualFold(strings.TrimSpace(v), "true")
+	}
 	email := strings.ToLower(str("email"))
 	name := str("name")
 	if name == "" {
@@ -254,9 +269,11 @@ func extractIdentityFromClaims(claims map[string]any) OIDCIdentity {
 		name = str("given_name")
 	}
 	return OIDCIdentity{
-		Subject:     str("sub"),
-		Email:       email,
-		DisplayName: name,
+		Subject:       str("sub"),
+		Email:         email,
+		DisplayName:   name,
+		EmailVerified: emailVerified,
+		Issuer:        str("iss"),
 	}
 }
 

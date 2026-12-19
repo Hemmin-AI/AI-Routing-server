@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/netguard"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
@@ -46,7 +48,9 @@ type Handler struct {
 	byokRepo        *repository.BYOKRepo
 	keyRepo         *repository.APIKeyRepo
 	httpClient      *http.Client
+	byokHTTPClient  *http.Client
 	upstreamTimeout time.Duration
+	byokPolicy      *netguard.Policy
 }
 
 // WithPhase2 attaches the Phase 2 conversation body recorder and Responses API state store.
@@ -76,22 +80,54 @@ func NewHandler(
 	if upstreamTimeout <= 0 {
 		upstreamTimeout = 10 * time.Minute
 	}
-	transport := &http.Transport{
-		MaxIdleConns:          200,
-		MaxIdleConnsPerHost:   50,
-		IdleConnTimeout:       90 * time.Second,
-		ResponseHeaderTimeout: 60 * time.Second,
-	}
-	return &Handler{
+	h := &Handler{
 		authSvc:         authSvc,
 		billingSvc:      billingSvc,
 		resolver:        resolver,
 		settings:        settings,
 		logs:            logs,
 		rateLimiter:     rateLimiter,
-		httpClient:      &http.Client{Transport: transport},
 		upstreamTimeout: upstreamTimeout,
+		byokPolicy:      netguard.DefaultPolicy(),
 	}
+	transport := &http.Transport{
+		MaxIdleConns:          200,
+		MaxIdleConnsPerHost:   50,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second,
+		DialContext:           h.dialUpstream,
+	}
+	h.httpClient = &http.Client{Transport: transport}
+	byokTransport := &http.Transport{
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       60 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second,
+		DialContext:           h.dialUpstream,
+	}
+	h.byokHTTPClient = &http.Client{Transport: byokTransport}
+	return h
+}
+
+type ctxKeyBYOKNetwork struct{}
+
+// WithBYOKAllowedPrivateCIDRs allows BYOK targets to dial additional private
+// CIDRs. Intended for tests; production keeps the strict public-only policy.
+func (h *Handler) WithBYOKAllowedPrivateCIDRs(cidrs []string) *Handler {
+	h.byokPolicy = netguard.NewPolicy(cidrs)
+	return h
+}
+
+func (h *Handler) dialUpstream(ctx context.Context, network, addr string) (net.Conn, error) {
+	if byok, _ := ctx.Value(ctxKeyBYOKNetwork{}).(bool); byok {
+		policy := h.byokPolicy
+		if policy == nil {
+			policy = netguard.DefaultPolicy()
+		}
+		return policy.DialContext(ctx, network, addr)
+	}
+	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	return d.DialContext(ctx, network, addr)
 }
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
@@ -138,7 +174,14 @@ func (h *Handler) HandleOpenAIListModels(w http.ResponseWriter, r *http.Request)
 		SupportedReasoningEfforts []string `json:"supported_reasoning_efforts,omitempty"`
 		DefaultReasoningEffort    string   `json:"default_reasoning_effort,omitempty"`
 	}
-	caps := h.resolver.ReasoningCapabilitiesByModel(r.Context(), names)
+	caps := map[string]routing.ModelReasoningCapabilities{}
+	byokMode := key.BYOKMode
+	if byokMode == "" {
+		byokMode = domain.BYOKModeAuto
+	}
+	if byokMode != domain.BYOKModeOnly && user.PolicyGroup != nil {
+		caps = h.resolver.ReasoningCapabilitiesForGroup(r.Context(), *user.PolicyGroup)
+	}
 	nowUnix := time.Now().UTC().Unix()
 	data := make([]modelEntry, 0, len(names))
 	for _, name := range names {
@@ -229,6 +272,10 @@ func (h *Handler) HandlePassthrough(protocol, v1ResourcePath string, skipBilling
 	}
 }
 
+func isCountTokensAction(actionOrPath string) bool {
+	return actionOrPath == "/messages/count_tokens" || actionOrPath == ":countTokens"
+}
+
 func decodeJSONBodyMap(raw []byte) (map[string]any, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return map[string]any{}, nil
@@ -282,7 +329,11 @@ func (h *Handler) doWithKeyPool(
 		prepareUpstreamHeaders(upReq, r.Header, target, cfg)
 		_ = NewProviderAuthWithKey(target.ProviderInstance, target.Credentials, apiKey).Apply(ctx, upReq)
 
-		resp, err := h.httpClient.Do(upReq)
+		client := h.httpClient
+		if target.IsBYOK && h.byokHTTPClient != nil {
+			client = h.byokHTTPClient
+		}
+		resp, err := client.Do(upReq)
 		if err != nil {
 			lastErr = err
 			// Network failure affects the host, not just one API key; stop key rotation and let provider fallback handle it.
@@ -334,6 +385,15 @@ func (h *Handler) prepareAttempt(
 			httpErrType:   "invalid_request_error",
 			httpErrCode:   "unsupported_protocol_family",
 			httpErrMsg:    fmt.Sprintf("Cannot route %s request to %s adapter", ingressProtocol, egressProtocol),
+		}, false
+	}
+	if isCountTokensAction(actionOrPath) && egressProtocol != ingressProtocol {
+		return &preparedAttempt{
+			target:        target,
+			httpErrStatus: http.StatusBadRequest,
+			httpErrType:   "invalid_request_error",
+			httpErrCode:   "count_tokens_unsupported",
+			httpErrMsg:    "count_tokens requires a same-protocol upstream adapter; refusing to send a generation request",
 		}, false
 	}
 
@@ -400,12 +460,22 @@ func (h *Handler) prepareAttempt(
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "invalid_request", httpErrMsg: err.Error()}, false
 		}
 		canonReq.UpstreamModel = target.UpstreamModel.UpstreamModelID
-		if canonReq.Reasoning != nil && strings.TrimSpace(canonReq.Reasoning.Effort) != "" {
-			eff, rerr := validateReasoningEffortForTarget(canonReq.Reasoning.Effort, target.UpstreamModel)
-			if rerr != nil {
-				return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "reasoning_effort_unsupported", httpErrMsg: rerr.Error()}, false
+		if canonReq.Reasoning != nil {
+			effort := strings.TrimSpace(canonReq.Reasoning.Effort)
+			if effort == "" && canonReq.Reasoning.BudgetTokens > 0 &&
+				(egressProtocol == domain.ProtocolOpenAIChat || egressProtocol == domain.ProtocolOpenAIResponses) {
+				effort = reasoningBudgetToEffort(canonReq.Reasoning)
 			}
-			canonReq.Reasoning.Effort = eff
+			if effort != "" {
+				eff, rerr := validateReasoningEffortForTarget(effort, target.UpstreamModel)
+				if rerr != nil {
+					return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "reasoning_effort_unsupported", httpErrMsg: rerr.Error()}, false
+				}
+				if canonReq.Reasoning.Effort != "" ||
+					egressProtocol == domain.ProtocolOpenAIChat || egressProtocol == domain.ProtocolOpenAIResponses {
+					canonReq.Reasoning.Effort = eff
+				}
+			}
 		}
 
 		if canonReq.PreviousResponseID != "" {
@@ -658,8 +728,9 @@ func (h *Handler) executeResolved(
 	cfg, _ := h.settings.GetTyped(r.Context())
 	effectiveLog := logging.Evaluate(cfg, *user.PolicyGroup, user)
 
+	isCountTokens := isCountTokensAction(actionOrPath)
 	// Cross-protocol count_tokens fast path
-	if skipBilling && candidates[0].ProviderInstance.AdapterType != ingressProtocol {
+	if isCountTokens && candidates[0].ProviderInstance.AdapterType != ingressProtocol {
 		if IsGenerationProtocol(ingressProtocol) != IsGenerationProtocol(candidates[0].ProviderInstance.AdapterType) {
 			WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "unsupported_protocol_family",
 				fmt.Sprintf("Cannot route %s request to %s adapter", ingressProtocol, candidates[0].ProviderInstance.AdapterType))
@@ -693,11 +764,25 @@ func (h *Handler) executeResolved(
 	for idx, cand := range candidates {
 		lastCandidate = cand
 
+		// Never transform a count_tokens request into a generation request when
+		// falling back to a provider with a different adapter protocol.
+		if isCountTokens && cand.ProviderInstance.AdapterType != ingressProtocol {
+			if IsGenerationProtocol(ingressProtocol) != IsGenerationProtocol(cand.ProviderInstance.AdapterType) {
+				releaseSharedReservation()
+				WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "unsupported_protocol_family",
+					fmt.Sprintf("Cannot route %s request to %s adapter", ingressProtocol, cand.ProviderInstance.AdapterType))
+				return
+			}
+			releaseSharedReservation()
+			h.executeCrossProtocolCountTokens(w, ingressProtocol, jsonBody, requestedModel)
+			return
+		}
+
 		prep, ok := h.prepareAttempt(r, cand, user, ingressProtocol, requestedModel, actionOrPath, skipBilling, forceStream, bodyBytes)
 		if !ok {
 			lastPrepErr = prep
 			// If this is a client payload error (like invalid JSON or unknown previous_response_id) or single candidate, stop immediately.
-			if idx == len(candidates)-1 || (prep.httpErrCode != "unsupported_feature" && prep.httpErrCode != "invalid_upstream_url" && prep.httpErrCode != "reasoning_effort_unsupported") {
+			if idx == len(candidates)-1 || (prep.httpErrCode != "unsupported_feature" && prep.httpErrCode != "invalid_upstream_url" && prep.httpErrCode != "reasoning_effort_unsupported" && prep.httpErrCode != "count_tokens_unsupported") {
 				releaseSharedReservation()
 				WriteProtocolError(w, ingressProtocol, prep.httpErrStatus, prep.httpErrType, prep.httpErrCode, prep.httpErrMsg)
 				return
@@ -721,7 +806,15 @@ func (h *Handler) executeResolved(
 					WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "API key token sub-limit exceeded")
 					return
 				}
-			} else if sharedReservation == nil {
+				if key.SubLimitMode == domain.SubLimitUSD && (key.UsedNanoUSD >= key.SubLimitValue || key.UsedNanoUSD+1 > key.SubLimitValue) {
+					releaseSharedReservation()
+					WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "API key USD sub-limit exceeded")
+					return
+				}
+			} else {
+				// Re-estimate and refresh the shared reservation for every fallback
+				// candidate so a pricier target cannot exceed remaining quota.
+				releaseSharedReservation()
 				estUsage := domain.UsageTokens{InputTokens: estTokens}
 				if IsEmbeddingProtocol(ingressProtocol) {
 					estUsage = domain.UsageTokens{EmbeddingTokens: estTokens}
@@ -734,7 +827,15 @@ func (h *Handler) executeResolved(
 					EstimatedNanoUSD: estUSD,
 				})
 				if rerr != nil {
+					if errors.Is(rerr, billing.ErrAPIKeyLimitExceeded) {
+						WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "API key usage limit exceeded")
+						return
+					}
 					if errors.Is(rerr, domain.ErrQuotaExceeded) {
+						if idx < len(candidates)-1 {
+							fallbackAttempts++
+							continue
+						}
 						WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "Quota or balance exceeded")
 						return
 					}
@@ -746,6 +847,9 @@ func (h *Handler) executeResolved(
 		}
 
 		ctxUpstream := r.Context()
+		if cand.IsBYOK {
+			ctxUpstream = context.WithValue(ctxUpstream, ctxKeyBYOKNetwork{}, true)
+		}
 		var cancelUpstream context.CancelFunc
 		if !prep.isStreaming {
 			ctxUpstream, cancelUpstream = context.WithTimeout(ctxUpstream, h.upstreamTimeout)
@@ -1115,6 +1219,9 @@ func prepareUpstreamHeaders(upReq *http.Request, clientHeaders http.Header, targ
 		}
 		if lk == "anthropic-beta" {
 			continue // handled cleanly below
+		}
+		if lk == "accept-encoding" {
+			continue // gateway manages upstream compression so bodies can be read/analyzed
 		}
 		for _, v := range vals {
 			upReq.Header.Add(k, v)

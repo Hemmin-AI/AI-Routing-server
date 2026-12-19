@@ -56,7 +56,11 @@ func decodeGeminiRequest(raw map[string]any, requestedModel string, isStreaming 
 			}
 		}
 		if tc, ok := gc["thinkingConfig"].(map[string]any); ok {
-			if tb := int64Field(tc, "thinkingBudget"); tb > 0 {
+			if rawTB, hasTB := tc["thinkingBudget"]; hasTB && rawTB != nil {
+				tb := int64Field(tc, "thinkingBudget")
+				if tb < 0 {
+					tb = 0
+				}
 				req.Reasoning = &CanonicalReasoning{BudgetTokens: tb}
 			}
 		}
@@ -229,8 +233,14 @@ func encodeGeminiRequest(req *CanonicalRequest) ([]byte, error) {
 	if len(req.StopSequences) > 0 {
 		genCfg["stopSequences"] = req.StopSequences
 	}
-	if budget := reasoningEffortToBudget(req.Reasoning); budget > 0 {
-		genCfg["thinkingConfig"] = map[string]any{"thinkingBudget": budget}
+	if req.Reasoning != nil {
+		budget := reasoningEffortToBudget(req.Reasoning)
+		if budget > 0 {
+			genCfg["thinkingConfig"] = map[string]any{"thinkingBudget": budget}
+		} else if strings.EqualFold(strings.TrimSpace(req.Reasoning.Effort), "none") ||
+			(strings.TrimSpace(req.Reasoning.Effort) == "" && req.Reasoning.BudgetTokens == 0) {
+			genCfg["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
+		}
 	}
 	if req.ResponseFormat != nil {
 		switch req.ResponseFormat.Type {

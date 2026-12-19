@@ -394,22 +394,17 @@ type ExpiredBodyRef struct {
 	ObjectKey string
 }
 
-// HardDeleteBodies permanently clears conversation body pointers on request_logs while preserving
-// non-body token & cost settlement metadata, returning the object keys to purge from BodyStore.
-func (r *LogRepo) HardDeleteBodies(ctx context.Context, logIDs []uuid.UUID, scope domain.AdminLogScope) ([]ExpiredBodyRef, error) {
+// HardDeleteCandidates returns conversation body references authorized for
+// permanent deletion without clearing request_logs pointers yet. Callers must
+// delete each object from BodyStore and then call MarkBodiesHardDeleted only
+// for the objects that were actually deleted, so failures remain retryable.
+func (r *LogRepo) HardDeleteCandidates(ctx context.Context, logIDs []uuid.UUID, scope domain.AdminLogScope) ([]ExpiredBodyRef, error) {
 	if len(logIDs) == 0 {
 		return nil, nil
 	}
 	if !scope.AllowAll && len(scope.AllowedGroupIDs) == 0 {
 		return nil, nil
 	}
-
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
 	var (
 		rows interface {
 			Next() bool
@@ -417,55 +412,56 @@ func (r *LogRepo) HardDeleteBodies(ctx context.Context, logIDs []uuid.UUID, scop
 			Err() error
 			Close()
 		}
+		err error
 	)
 	if scope.AllowAll {
-		rows, err = tx.Query(ctx, `
+		rows, err = r.pool.Query(ctx, `
 			SELECT id, body_object_key
 			FROM request_logs
 			WHERE id = ANY($1) AND body_logged = true AND body_object_key <> ''
-			FOR UPDATE
 		`, logIDs)
 	} else {
-		rows, err = tx.Query(ctx, `
+		rows, err = r.pool.Query(ctx, `
 			SELECT l.id, l.body_object_key
 			FROM request_logs l
 			JOIN users u ON u.id = l.user_id
 			WHERE l.id = ANY($1) AND u.policy_group_id = ANY($2)
 			  AND l.body_logged = true AND l.body_object_key <> ''
-			FOR UPDATE OF l
 		`, logIDs, scope.AllowedGroupIDs)
 	}
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var refs []ExpiredBodyRef
-	var matchedIDs []uuid.UUID
 	for rows.Next() {
 		var ref ExpiredBodyRef
 		if err := rows.Scan(&ref.LogID, &ref.ObjectKey); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		refs = append(refs, ref)
-		matchedIDs = append(matchedIDs, ref.LogID)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
+	return refs, rows.Err()
+}
+
+// MarkBodiesHardDeleted clears body pointers only for logs whose BodyStore
+// objects have been confirmed deleted.
+func (r *LogRepo) MarkBodiesHardDeleted(ctx context.Context, logIDs []uuid.UUID) error {
+	if len(logIDs) == 0 {
+		return nil
 	}
-	if len(matchedIDs) > 0 {
-		if _, err := tx.Exec(ctx, `
-			UPDATE request_logs
-			SET body_logged = false, body_object_key = '', body_hard_deleted_at = now()
-			WHERE id = ANY($1)
-		`, matchedIDs); err != nil {
-			return nil, mapPGError(err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	return refs, nil
+	_, err := r.pool.Exec(ctx, `
+		UPDATE request_logs
+		SET body_logged = false, body_object_key = '', body_hard_deleted_at = now()
+		WHERE id = ANY($1) AND body_logged = true
+	`, logIDs)
+	return mapPGError(err)
+}
+
+// HardDeleteBodies is retained as a compatibility helper returning the
+// authorized body references without mutating database pointers.
+func (r *LogRepo) HardDeleteBodies(ctx context.Context, logIDs []uuid.UUID, scope domain.AdminLogScope) ([]ExpiredBodyRef, error) {
+	return r.HardDeleteCandidates(ctx, logIDs, scope)
 }
 
 func (r *LogRepo) ListExpiredBodyLogs(ctx context.Context, retentionDays int, limit int) ([]ExpiredBodyRef, error) {

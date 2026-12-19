@@ -301,6 +301,15 @@ func (r *ProviderRepo) UpdateUpstreamModel(ctx context.Context, m domain.Upstrea
 	return r.GetUpstreamModel(ctx, m.ID)
 }
 
+func effortListContains(efforts []string, target string) bool {
+	for _, e := range efforts {
+		if strings.EqualFold(strings.TrimSpace(e), strings.TrimSpace(target)) {
+			return true
+		}
+	}
+	return false
+}
+
 func normalizeEffortsArg(efforts []string) []string {
 	if efforts == nil {
 		return []string{}
@@ -441,13 +450,32 @@ func (r *ProviderRepo) ImportUpstreamModels(ctx context.Context, providerID uuid
 				return res, mapPGError(err)
 			}
 			if len(efforts) > 0 || defaultEffort != "" {
+				var existingEfforts []string
+				var existingDefault string
+				if err := tx.QueryRow(ctx, `
+					SELECT supported_reasoning_efforts, default_reasoning_effort
+					FROM upstream_models WHERE id = $1 FOR UPDATE
+				`, upstreamID).Scan(&existingEfforts, &existingDefault); err != nil {
+					return res, mapPGError(err)
+				}
+				finalEfforts := existingEfforts
+				if len(efforts) > 0 {
+					finalEfforts = efforts
+				}
+				finalDefault := strings.ToLower(strings.TrimSpace(existingDefault))
+				if defaultEffort != "" {
+					finalDefault = defaultEffort
+				}
+				if finalDefault != "" && len(finalEfforts) > 0 && !effortListContains(finalEfforts, finalDefault) {
+					finalDefault = ""
+				}
 				if _, err := tx.Exec(ctx, `
 					UPDATE upstream_models
-					SET supported_reasoning_efforts = CASE WHEN cardinality($2::text[]) > 0 THEN $2::text[] ELSE supported_reasoning_efforts END,
-					    default_reasoning_effort = CASE WHEN $3 <> '' THEN $3 ELSE default_reasoning_effort END,
+					SET supported_reasoning_efforts = $2::text[],
+					    default_reasoning_effort = $3,
 					    updated_at = now()
 					WHERE id = $1
-				`, upstreamID, efforts, defaultEffort); err != nil {
+				`, upstreamID, normalizeEffortsArg(finalEfforts), finalDefault); err != nil {
 					return res, mapPGError(err)
 				}
 			}

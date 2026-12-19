@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"time"
@@ -11,6 +12,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
+
+// ErrAPIKeyLimitExceeded distinguishes per-API-key sub-limit failures from
+// shared group quota or personal balance exhaustion.
+var ErrAPIKeyLimitExceeded = errors.New("API key usage limit exceeded")
 
 type Service struct {
 	repo     *repository.BillingRepo
@@ -133,11 +138,11 @@ func (s *Service) Reserve(ctx context.Context, in ReserveInput) (*Reservation, e
 		switch subMode {
 		case domain.SubLimitTokens:
 			if keyUsedTokens >= subVal || keyUsedTokens+estTokens > subVal {
-				return nil, domain.ErrQuotaExceeded
+				return nil, fmt.Errorf("%w: %w", ErrAPIKeyLimitExceeded, domain.ErrQuotaExceeded)
 			}
 		case domain.SubLimitUSD:
 			if keyUsedUSD >= subVal || keyUsedUSD+estUSD > subVal {
-				return nil, domain.ErrQuotaExceeded
+				return nil, fmt.Errorf("%w: %w", ErrAPIKeyLimitExceeded, domain.ErrQuotaExceeded)
 			}
 		}
 	}

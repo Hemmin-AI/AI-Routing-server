@@ -1,11 +1,13 @@
 package api
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -1066,6 +1068,24 @@ func (h *AdminHandlers) DeletePolicyGroup(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// validateGroupAssignment verifies that the caller may grant or manage all
+// permissions and log-view scopes held by the target group.
+func validateGroupAssignment(callerGroup, targetGroup domain.PolicyGroup) error {
+	for _, p := range targetGroup.Permissions {
+		if !domain.HasPermission(callerGroup.Permissions, p) {
+			return fmt.Errorf("%w: %s", domain.ErrPrivilegeEscalation, p)
+		}
+	}
+	if len(targetGroup.LogViewGroupIDs) > 0 && !domain.HasPermission(callerGroup.Permissions, domain.PermAdminLogsMetadata) {
+		for _, targetGID := range targetGroup.LogViewGroupIDs {
+			if !slices.Contains(callerGroup.LogViewGroupIDs, targetGID) {
+				return fmt.Errorf("%w: cannot grant log viewing scope for group %s", domain.ErrPrivilegeEscalation, targetGID)
+			}
+		}
+	}
+	return nil
+}
+
 func validatePolicyGroup(g domain.PolicyGroup, callerGroup domain.PolicyGroup) error {
 	if strings.TrimSpace(g.Name) == "" {
 		return fmt.Errorf("%w: group name is required", domain.ErrValidation)
@@ -1073,19 +1093,7 @@ func validatePolicyGroup(g domain.PolicyGroup, callerGroup domain.PolicyGroup) e
 	if g.QuotaLimit < 0 || g.RPMLimit < 0 || g.TPMLimit < 0 {
 		return fmt.Errorf("%w: limits cannot be negative", domain.ErrValidation)
 	}
-	for _, p := range g.Permissions {
-		if !domain.HasPermission(callerGroup.Permissions, p) {
-			return fmt.Errorf("%w: %s", domain.ErrPrivilegeEscalation, p)
-		}
-	}
-	if len(g.LogViewGroupIDs) > 0 && !domain.HasPermission(callerGroup.Permissions, domain.PermAdminLogsMetadata) {
-		for _, targetGID := range g.LogViewGroupIDs {
-			if !slices.Contains(callerGroup.LogViewGroupIDs, targetGID) {
-				return fmt.Errorf("%w: cannot grant log viewing scope for group %s", domain.ErrPrivilegeEscalation, targetGID)
-			}
-		}
-	}
-	return nil
+	return validateGroupAssignment(callerGroup, g)
 }
 
 // Users, 2FA Reset, Invites & Balances
@@ -1128,14 +1136,15 @@ func (h *AdminHandlers) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
 		return
 	}
-	// Prevent non-wildcard admin from assigning users into wildcard admin group
-	if targetGroup, gerr := h.groups.GetByID(r.Context(), req.PolicyGroupID); gerr == nil {
-		for _, p := range targetGroup.Permissions {
-			if !domain.HasPermission(actor.PolicyGroup.Permissions, p) {
-				mapDomainError(w, fmt.Errorf("%w: cannot assign group holding %s", domain.ErrPrivilegeEscalation, p))
-				return
-			}
-		}
+	// Prevent assigning users to a group the actor cannot manage (permissions + log scope).
+	targetGroup, gerr := h.groups.GetByID(r.Context(), req.PolicyGroupID)
+	if gerr != nil {
+		mapDomainError(w, gerr)
+		return
+	}
+	if verr := validateGroupAssignment(*actor.PolicyGroup, targetGroup); verr != nil {
+		mapDomainError(w, verr)
+		return
 	}
 	updated, err := h.users.UpdatePolicyGroupAndActive(r.Context(), id, req.PolicyGroupID, req.IsActive)
 	if err != nil {
@@ -1169,12 +1178,38 @@ func (h *AdminHandlers) ListInvites(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"invites": []domain.InviteLink{}})
 		return
 	}
+	actor, _ := UserFromContext(r.Context())
+	groups, gerr := h.groups.List(r.Context())
+	if gerr != nil {
+		mapDomainError(w, gerr)
+		return
+	}
+	groupByID := make(map[uuid.UUID]domain.PolicyGroup, len(groups))
+	for _, g := range groups {
+		groupByID[g.ID] = g
+	}
+	includeCodes := r.URL.Query().Get("include_code") == "true" &&
+		actor.PolicyGroup != nil && domain.HasPermission(actor.PolicyGroup.Permissions, domain.PermAll)
 	items, err := h.phase3Auth.ListInvites(r.Context())
 	if err != nil {
 		mapDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"invites": items})
+	filtered := make([]domain.InviteLink, 0, len(items))
+	for _, inv := range items {
+		if actor.PolicyGroup == nil {
+			break
+		}
+		targetGroup, ok := groupByID[inv.PolicyGroupID]
+		if !ok || validateGroupAssignment(*actor.PolicyGroup, targetGroup) != nil {
+			continue
+		}
+		if !includeCodes {
+			inv.Code = ""
+		}
+		filtered = append(filtered, inv)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"invites": filtered})
 }
 
 func (h *AdminHandlers) CreateInvite(w http.ResponseWriter, r *http.Request) {
@@ -1214,11 +1249,14 @@ func (h *AdminHandlers) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		mapDomainError(w, err)
 		return
 	}
-	for _, p := range targetGroup.Permissions {
-		if !domain.HasPermission(actor.PolicyGroup.Permissions, p) {
-			mapDomainError(w, fmt.Errorf("%w: cannot create invite for group holding %s", domain.ErrPrivilegeEscalation, p))
-			return
-		}
+	if verr := validateGroupAssignment(*actor.PolicyGroup, targetGroup); verr != nil {
+		mapDomainError(w, verr)
+		return
+	}
+	if (req.InitialTopupTokens > 0 || req.InitialTopupNanoUSD > 0) &&
+		!domain.HasPermission(actor.PolicyGroup.Permissions, domain.PermAdminBilling) {
+		mapDomainError(w, fmt.Errorf("%w: admin.billing permission is required to set initial balances on invites", domain.ErrPrivilegeEscalation))
+		return
 	}
 	if req.MaxUses == 0 && strings.TrimSpace(req.InvitedEmail) != "" {
 		req.MaxUses = 1
@@ -1669,25 +1707,53 @@ func (h *AdminHandlers) HardDeleteLogs(w http.ResponseWriter, r *http.Request) {
 		scope.AllowAll = true
 	}
 
-	refs, err := h.logs.HardDeleteBodies(r.Context(), req.LogIDs, scope)
+	refs, err := h.logs.HardDeleteCandidates(r.Context(), req.LogIDs, scope)
 	if err != nil {
 		mapDomainError(w, err)
 		return
 	}
-	deleted := 0
+	deletedIDs := make([]uuid.UUID, 0, len(refs))
+	var deleteErr error
 	for _, ref := range refs {
-		if h.bodyStore != nil && ref.ObjectKey != "" {
-			_ = h.bodyStore.Delete(r.Context(), ref.ObjectKey)
+		if cerr := r.Context().Err(); cerr != nil {
+			deleteErr = cerr
+			break
 		}
-		deleted++
+		if h.bodyStore == nil {
+			deleteErr = fmt.Errorf("body store is not configured")
+			continue
+		}
+		if ref.ObjectKey == "" {
+			continue
+		}
+		if derr := h.bodyStore.Delete(r.Context(), ref.ObjectKey); derr != nil {
+			deleteErr = derr
+			continue
+		}
+		deletedIDs = append(deletedIDs, ref.LogID)
 	}
-	// Audit log intentionally records ONLY count and reason memo (docs/conversation-logging.md).
-	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "log.admin_body_hard_delete", "conversation_bodies", "batch", map[string]any{
-		"deleted_count": deleted,
-		"reason":        strings.TrimSpace(req.Reason),
-	})
+	if len(deletedIDs) > 0 {
+		markCtx := r.Context()
+		var cancel context.CancelFunc
+		if markCtx.Err() != nil {
+			markCtx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+		}
+		if merr := h.logs.MarkBodiesHardDeleted(markCtx, deletedIDs); merr != nil {
+			mapDomainError(w, merr)
+			return
+		}
+		_ = h.logs.InsertAuditLog(context.Background(), &actor.ID, "log.admin_body_hard_delete", "conversation_bodies", "batch", map[string]any{
+			"deleted_count": len(deletedIDs),
+			"reason":        strings.TrimSpace(req.Reason),
+		})
+	}
+	if deleteErr != nil {
+		writeJSONError(w, http.StatusInternalServerError, "hard_delete_failed", "Failed to delete one or more conversation bodies; retry the request")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"deleted_count": deleted,
+		"deleted_count": len(deletedIDs),
 	})
 }
 
@@ -1759,12 +1825,29 @@ func (h *AdminHandlers) ExportLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var buf bytes.Buffer
-	count, err := logging.ExportJSONL(r.Context(), &buf, cfg, logs, h.recorder, logging.ExportOptions{
+	if h.recorder == nil {
+		mapDomainError(w, fmt.Errorf("%w: conversation recorder not configured", domain.ErrValidation))
+		return
+	}
+	tmp, err := os.CreateTemp("", "ai-routing-export-*.jsonl")
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}()
+	count, err := logging.ExportJSONL(r.Context(), tmp, cfg, logs, h.recorder, logging.ExportOptions{
 		Format:         req.Format,
 		ReapplyMasking: req.ReapplyMasking,
 	})
 	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		mapDomainError(w, err)
 		return
 	}
@@ -1783,7 +1866,7 @@ func (h *AdminHandlers) ExportLogs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	w.Header().Set("X-Export-Count", strconv.Itoa(count))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = io.Copy(w, tmp)
 }
 
 // Legal Documents

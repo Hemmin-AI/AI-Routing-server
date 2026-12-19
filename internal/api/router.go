@@ -25,8 +25,10 @@ type RouterDeps struct {
 // /admin/* routes are not exposed on the main listener.
 func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 	r := chi.NewRouter()
-	r.Use(chimw.RealIP)
 	r.Use(chimw.Recoverer)
+	if d.MW != nil {
+		r.Use(d.MW.TrustedRealIP)
+	}
 	r.Use(spaNavigationMiddleware(d.WebUI, mountAdmin, d.MW))
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -98,8 +100,10 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 // BuildAdminRouter builds a dedicated router when ADMIN_LISTEN_ADDR or dynamic separate admin port is configured.
 func BuildAdminRouter(d RouterDeps) http.Handler {
 	r := chi.NewRouter()
-	r.Use(chimw.RealIP)
 	r.Use(chimw.Recoverer)
+	if d.MW != nil {
+		r.Use(d.MW.TrustedRealIP)
+	}
 	r.Use(spaNavigationMiddleware(d.WebUI, true, nil))
 
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -222,7 +223,35 @@ func (r *Resolver) ReasoningCapabilitiesByModel(ctx context.Context, names []str
 	if err != nil {
 		return out
 	}
+	filtered := make([]domain.VirtualModel, 0, len(vms))
+	for _, vm := range vms {
+		if _, ok := allowed[vm.Name]; ok {
+			filtered = append(filtered, vm)
+		}
+	}
+	return r.capabilitiesForVirtualModels(ctx, filtered)
+}
+
+// ReasoningCapabilitiesForGroup returns reasoning capabilities only for virtual
+// models the supplied policy group is allowed to use.
+func (r *Resolver) ReasoningCapabilitiesForGroup(ctx context.Context, group domain.PolicyGroup) map[string]ModelReasoningCapabilities {
+	vms, err := r.providers.ListAllowedVirtualModelsForGroup(ctx, group)
+	if err != nil {
+		return map[string]ModelReasoningCapabilities{}
+	}
+	return r.capabilitiesForVirtualModels(ctx, vms)
+}
+
+func (r *Resolver) capabilitiesForVirtualModels(ctx context.Context, vms []domain.VirtualModel) map[string]ModelReasoningCapabilities {
+	out := map[string]ModelReasoningCapabilities{}
+	if len(vms) == 0 {
+		return out
+	}
 	upstreams, err := r.providers.ListUpstreamModels(ctx)
+	if err != nil {
+		return out
+	}
+	providers, err := r.providers.ListProviders(ctx)
 	if err != nil {
 		return out
 	}
@@ -230,8 +259,12 @@ func (r *Resolver) ReasoningCapabilitiesByModel(ctx context.Context, names []str
 	for _, u := range upstreams {
 		upstreamByID[u.ID] = u
 	}
+	providerByID := make(map[uuid.UUID]domain.ProviderInstance, len(providers))
+	for _, pi := range providers {
+		providerByID[pi.ID] = pi
+	}
 	for _, vm := range vms {
-		if _, ok := allowed[vm.Name]; !ok {
+		if !vm.Enabled {
 			continue
 		}
 		seen := map[string]struct{}{}
@@ -243,6 +276,10 @@ func (r *Resolver) ReasoningCapabilitiesByModel(ctx context.Context, names []str
 			}
 			up, ok := upstreamByID[target.UpstreamModelID]
 			if !ok || !up.Enabled {
+				continue
+			}
+			pi, ok := providerByID[up.ProviderInstanceID]
+			if !ok || !pi.Enabled {
 				continue
 			}
 			for _, raw := range up.SupportedReasoningEfforts {
@@ -394,25 +431,33 @@ func (r *Resolver) ResolveSharedCandidates(ctx context.Context, group domain.Pol
 		return nil, domain.ErrNoHealthyTarget
 	}
 
-	orderedTargets := r.orderTargetsByPriorityAndWeight(vm.ID.String(), vm.Targets)
-	candidates := make([]ResolvedTarget, 0, len(orderedTargets))
-	for _, t := range orderedTargets {
+	// Resolve only usable targets BEFORE weighted ordering so disabled or
+	// misconfigured targets never distort the weights of remaining candidates.
+	availableTargets := make([]domain.VirtualModelTarget, 0, len(vm.Targets))
+	resolvedByTarget := make(map[string]ResolvedTarget, len(vm.Targets))
+	targetKey := func(t domain.VirtualModelTarget) string {
+		return t.ID.String() + "|" + t.UpstreamModelID.String() + "|" + fmt.Sprintf("%d|%d", t.Priority, t.Weight)
+	}
+	for _, t := range vm.Targets {
 		if !t.Enabled {
 			continue
 		}
-		um, err := r.providers.GetUpstreamModel(ctx, t.UpstreamModelID)
-		if err != nil || !um.Enabled {
+		um, uerr := r.providers.GetUpstreamModel(ctx, t.UpstreamModelID)
+		if uerr != nil || !um.Enabled {
 			continue
 		}
-		pi, err := r.providers.GetProvider(ctx, um.ProviderInstanceID)
-		if err != nil || !pi.Enabled {
+		pi, perr := r.providers.GetProvider(ctx, um.ProviderInstanceID)
+		if perr != nil || !pi.Enabled {
 			continue
 		}
-		creds, err := r.decryptCredentials(pi.EncryptedCredentials)
-		if err != nil {
-			return nil, fmt.Errorf("decrypt credentials for provider %s: %w", pi.Name, err)
+		creds, derr := r.decryptCredentials(pi.EncryptedCredentials)
+		if derr != nil {
+			// Isolate a broken secondary candidate instead of failing the whole request.
+			log.Printf("routing: skipping provider %s (%s): decrypt credentials: %v", pi.Name, pi.ID, derr)
+			continue
 		}
-		candidates = append(candidates, ResolvedTarget{
+		availableTargets = append(availableTargets, t)
+		resolvedByTarget[targetKey(t)] = ResolvedTarget{
 			VirtualModel:     vm,
 			UpstreamModel:    um,
 			ProviderInstance: pi,
@@ -420,9 +465,18 @@ func (r *Resolver) ResolveSharedCandidates(ctx context.Context, group domain.Pol
 			KeyPool:          r.rotateKeyPool(pi.ID.String(), creds.EffectiveAPIKeys()),
 			Context1M:        context1M,
 			IsBYOK:           false,
-		})
+		}
 	}
-
+	if len(availableTargets) == 0 {
+		return nil, domain.ErrNoHealthyTarget
+	}
+	orderedTargets := r.orderTargetsByPriorityAndWeight(vm.ID.String(), availableTargets)
+	candidates := make([]ResolvedTarget, 0, len(orderedTargets))
+	for _, t := range orderedTargets {
+		if cand, ok := resolvedByTarget[targetKey(t)]; ok {
+			candidates = append(candidates, cand)
+		}
+	}
 	if len(candidates) == 0 {
 		return nil, domain.ErrNoHealthyTarget
 	}

@@ -8,7 +8,7 @@ ALTER TABLE upstream_models
 UPDATE upstream_models
 SET pricing_tiers = jsonb_build_array(
     jsonb_build_object(
-        'min_prompt_tokens', long_context_threshold_tokens,
+        'min_prompt_tokens', long_context_threshold_tokens + 1,
         'input_nano_usd_per_mtok', long_context_input_nano_usd_per_mtok,
         'output_nano_usd_per_mtok', long_context_output_nano_usd_per_mtok
     )

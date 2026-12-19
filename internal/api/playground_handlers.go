@@ -40,6 +40,11 @@ func (h *MeHandlers) PlaygroundModels(w http.ResponseWriter, r *http.Request) {
 	for _, u := range upstreams {
 		upstreamByID[u.ID] = u
 	}
+	providers, _ := h.providers.ListProviders(r.Context())
+	providerByID := make(map[uuid.UUID]domain.ProviderInstance, len(providers))
+	for _, pi := range providers {
+		providerByID[pi.ID] = pi
+	}
 	items := make([]playgroundModelItem, 0, len(vms))
 	for _, vm := range vms {
 		item := playgroundModelItem{Name: vm.Name, Description: vm.Description}
@@ -55,6 +60,10 @@ func (h *MeHandlers) PlaygroundModels(w http.ResponseWriter, r *http.Request) {
 			}
 			up, ok := upstreamByID[target.UpstreamModelID]
 			if !ok || !up.Enabled {
+				continue
+			}
+			pi, ok := providerByID[up.ProviderInstanceID]
+			if !ok || !pi.Enabled {
 				continue
 			}
 			for _, e := range up.SupportedReasoningEfforts {

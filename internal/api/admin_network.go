@@ -23,6 +23,7 @@ type AdminNetworkManager struct {
 	staticSeparate    bool // true when ADMIN_LISTEN_ADDR env var already runs a static separate listener
 	srv               *http.Server
 	activeAddr        string
+	activeConfigAddr  string
 }
 
 func NewAdminNetworkManager(deps RouterDeps, readHeaderTimeout time.Duration, staticSeparate bool) *AdminNetworkManager {
@@ -56,6 +57,8 @@ func (m *AdminNetworkManager) ActiveSeparateAddr() string {
 
 // Apply transitions the dynamic separate admin listener cleanly. If binding a new port fails,
 // the previous state remains untouched so the administrator cannot be locked out.
+// Previous listeners are shut down asynchronously so a settings request served by the
+// old admin listener can return without waiting for Shutdown timeout.
 func (m *AdminNetworkManager) Apply(ctx context.Context, mode, addr string) error {
 	if m == nil || m.staticSeparate {
 		return nil
@@ -67,12 +70,12 @@ func (m *AdminNetworkManager) Apply(ctx context.Context, mode, addr string) erro
 	defer m.mu.Unlock()
 
 	if mode != domain.AdminNetworkSeparatePort {
-		if m.srv != nil {
-			shutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			_ = m.srv.Shutdown(shutCtx)
-			cancel()
-			m.srv = nil
-			m.activeAddr = ""
+		old := m.srv
+		m.srv = nil
+		m.activeAddr = ""
+		m.activeConfigAddr = ""
+		if old != nil {
+			shutdownAdminServerAsync(old)
 		}
 		return nil
 	}
@@ -80,7 +83,9 @@ func (m *AdminNetworkManager) Apply(ctx context.Context, mode, addr string) erro
 	if addr == "" {
 		return fmt.Errorf("%w: admin_separate_addr is required when admin_network_mode is separate_port", domain.ErrValidation)
 	}
-	if m.srv != nil && m.activeAddr == addr {
+	// Compare configured addresses (not net.Listener's normalized bind address) so
+	// re-saving ":9090" or "localhost:9090" reuses the running listener.
+	if m.srv != nil && m.activeConfigAddr == addr {
 		return nil
 	}
 
@@ -89,22 +94,15 @@ func (m *AdminNetworkManager) Apply(ctx context.Context, mode, addr string) erro
 		return fmt.Errorf("%w: cannot bind separate admin port %q: %v", domain.ErrValidation, addr, err)
 	}
 
-	// Shut down previous dynamic listener if rebinding to a different address
-	if m.srv != nil {
-		shutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_ = m.srv.Shutdown(shutCtx)
-		cancel()
-		m.srv = nil
-		m.activeAddr = ""
-	}
-
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           BuildAdminRouter(m.deps),
 		ReadHeaderTimeout: m.readHeaderTimeout,
 	}
+	old := m.srv
 	m.srv = srv
 	m.activeAddr = ln.Addr().String()
+	m.activeConfigAddr = addr
 
 	go func() {
 		log.Printf("AI-Routing-server dynamic Admin listener active on %s", ln.Addr().String())
@@ -112,7 +110,21 @@ func (m *AdminNetworkManager) Apply(ctx context.Context, mode, addr string) erro
 			log.Printf("dynamic Admin listener error on %s: %v", ln.Addr().String(), err)
 		}
 	}()
+	if old != nil {
+		shutdownAdminServerAsync(old)
+	}
 	return nil
+}
+
+func shutdownAdminServerAsync(srv *http.Server) {
+	if srv == nil {
+		return
+	}
+	go func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
 }
 
 func (m *AdminNetworkManager) Shutdown(ctx context.Context) {
@@ -120,11 +132,13 @@ func (m *AdminNetworkManager) Shutdown(ctx context.Context) {
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.srv != nil {
-		_ = m.srv.Shutdown(ctx)
-		m.srv = nil
-		m.activeAddr = ""
+	old := m.srv
+	m.srv = nil
+	m.activeAddr = ""
+	m.activeConfigAddr = ""
+	m.mu.Unlock()
+	if old != nil {
+		_ = old.Shutdown(ctx)
 	}
 }
 

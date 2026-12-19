@@ -27,6 +27,10 @@ type SAMLIdentity struct {
 	Email        string
 	DisplayName  string
 	InResponseTo string
+	Issuer       string
+	ResponseID   string
+	AssertionID  string
+	ExpiresAt    time.Time
 }
 
 type SAMLTestResult struct {
@@ -187,6 +191,12 @@ func ValidateSAMLResponse(rawB64 string, cfg domain.SAMLConfig, expectedSPEntity
 	}
 
 	// Verify Conditions timestamps (+60s skew) and AudienceRestriction
+	var replayExpiry time.Time
+	recordExpiry := func(t time.Time) {
+		if replayExpiry.IsZero() || t.Before(replayExpiry) {
+			replayExpiry = t
+		}
+	}
 	if cond := assertion.findChild(samlAssertionNS, "Conditions"); cond != nil {
 		if nb := strings.TrimSpace(cond.attrValue("NotBefore")); nb != "" {
 			t, perr := time.Parse(time.RFC3339, nb)
@@ -196,8 +206,11 @@ func ValidateSAMLResponse(rawB64 string, cfg domain.SAMLConfig, expectedSPEntity
 		}
 		if noa := strings.TrimSpace(cond.attrValue("NotOnOrAfter")); noa != "" {
 			t, perr := time.Parse(time.RFC3339, noa)
-			if perr == nil && !now.Add(-60*time.Second).Before(t) {
-				return SAMLIdentity{}, errors.New("SAML assertion has expired (NotOnOrAfter)")
+			if perr == nil {
+				recordExpiry(t)
+				if !now.Add(-60 * time.Second).Before(t) {
+					return SAMLIdentity{}, errors.New("SAML assertion has expired (NotOnOrAfter)")
+				}
 			}
 		}
 		if expectedSPEntityID != "" {
@@ -225,8 +238,11 @@ func ValidateSAMLResponse(rawB64 string, cfg domain.SAMLConfig, expectedSPEntity
 			}
 			if noa := strings.TrimSpace(scd.attrValue("NotOnOrAfter")); noa != "" {
 				t, perr := time.Parse(time.RFC3339, noa)
-				if perr == nil && !now.Add(-60*time.Second).Before(t) {
-					return SAMLIdentity{}, errors.New("SAML SubjectConfirmationData has expired")
+				if perr == nil {
+					recordExpiry(t)
+					if !now.Add(-60 * time.Second).Before(t) {
+						return SAMLIdentity{}, errors.New("SAML SubjectConfirmationData has expired")
+					}
 				}
 			}
 		}
@@ -297,11 +313,32 @@ func ValidateSAMLResponse(rawB64 string, cfg domain.SAMLConfig, expectedSPEntity
 		subject = email
 	}
 
+	issuer := ""
+	if issNode := assertion.findChild(samlAssertionNS, "Issuer"); issNode != nil {
+		issuer = strings.TrimSpace(issNode.innerText())
+	}
+	if issuer == "" {
+		if issNode := signedElem.findChild(samlAssertionNS, "Issuer"); issNode != nil {
+			issuer = strings.TrimSpace(issNode.innerText())
+		}
+	}
+	responseID := strings.TrimSpace(root.attrValue("ID"))
+	assertionID := strings.TrimSpace(assertion.attrValue("ID"))
+	if responseID == "" && signedElem.Name.Local == "Response" {
+		responseID = strings.TrimSpace(signedElem.attrValue("ID"))
+	}
+	if replayExpiry.IsZero() {
+		replayExpiry = now.Add(10 * time.Minute)
+	}
 	return SAMLIdentity{
 		Subject:      subject,
 		Email:        email,
 		DisplayName:  displayName,
 		InResponseTo: inResponseTo,
+		Issuer:       issuer,
+		ResponseID:   responseID,
+		AssertionID:  assertionID,
+		ExpiresAt:    replayExpiry,
 	}, nil
 }
 

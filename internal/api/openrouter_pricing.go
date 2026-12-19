@@ -15,7 +15,7 @@ import (
 func validateUpstreamPricing(m *domain.UpstreamModel) error {
 	if len(m.PricingTiers) == 0 && m.LongContextThresholdTokens > 0 {
 		m.PricingTiers = []domain.PricingTier{{
-			MinPromptTokens:      m.LongContextThresholdTokens,
+			MinPromptTokens:      m.LongContextThresholdTokens + 1,
 			InputNanoUSDPerMTok:  m.LongContextInputNanoUSDPerMTok,
 			OutputNanoUSDPerMTok: m.LongContextOutputNanoUSDPerMTok,
 		}}

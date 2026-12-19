@@ -358,6 +358,68 @@ func resolveToolNameMap(messages []CanonicalMessage) map[string]string {
 	return m
 }
 
+// validateReasoningEffortForTarget normalizes a requested reasoning effort and
+// checks it against the upstream model's recorded supported levels. When the
+// model has no recorded capability list the request is passed through as-is
+// (lowercased for protocol consistency).
+func validateReasoningEffortForTarget(requested string, upstream domain.UpstreamModel) (string, error) {
+	eff := strings.ToLower(strings.TrimSpace(requested))
+	if eff == "" {
+		return "", nil
+	}
+	if len(upstream.SupportedReasoningEfforts) == 0 {
+		return eff, nil
+	}
+	allowed := make([]string, 0, len(upstream.SupportedReasoningEfforts))
+	for _, raw := range upstream.SupportedReasoningEfforts {
+		val := strings.ToLower(strings.TrimSpace(raw))
+		if val == "" {
+			continue
+		}
+		if val == eff {
+			return eff, nil
+		}
+		allowed = append(allowed, val)
+	}
+	if len(allowed) == 0 {
+		return eff, nil
+	}
+	allowed = domain.SortReasoningEfforts(allowed)
+	return "", fmt.Errorf("reasoning_effort %q is not supported by model %q (supported: %s)", eff, upstream.UpstreamModelID, strings.Join(allowed, ", "))
+}
+
+// normalizePassthroughReasoningEffort validates and normalizes reasoning effort
+// fields in same-protocol passthrough bodies.
+func normalizePassthroughReasoningEffort(protocol string, raw map[string]any, upstream domain.UpstreamModel) error {
+	switch protocol {
+	case domain.ProtocolOpenAIChat:
+		requested, ok := raw["reasoning_effort"].(string)
+		if !ok || strings.TrimSpace(requested) == "" {
+			return nil
+		}
+		eff, err := validateReasoningEffortForTarget(requested, upstream)
+		if err != nil {
+			return err
+		}
+		raw["reasoning_effort"] = eff
+	case domain.ProtocolOpenAIResponses:
+		reasoning, ok := raw["reasoning"].(map[string]any)
+		if !ok {
+			return nil
+		}
+		requested, ok := reasoning["effort"].(string)
+		if !ok || strings.TrimSpace(requested) == "" {
+			return nil
+		}
+		eff, err := validateReasoningEffortForTarget(requested, upstream)
+		if err != nil {
+			return err
+		}
+		reasoning["effort"] = eff
+	}
+	return nil
+}
+
 func reasoningEffortToBudget(r *CanonicalReasoning) int64 {
 	if r == nil {
 		return 0

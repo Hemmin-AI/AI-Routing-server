@@ -197,6 +197,86 @@ func (r *Resolver) ListAllowedModelsForUser(ctx context.Context, user domain.Use
 	return out, nil
 }
 
+// ModelReasoningCapabilities describes the reasoning effort options exposed by
+// a virtual model across its enabled routing targets.
+type ModelReasoningCapabilities struct {
+	SupportedReasoningEfforts []string
+	DefaultReasoningEffort    string
+}
+
+// ReasoningCapabilitiesByModel computes the union of supported reasoning effort
+// levels for each requested virtual model name. Unknown names or models without
+// declared reasoning capabilities are omitted from the result.
+func (r *Resolver) ReasoningCapabilitiesByModel(ctx context.Context, names []string) map[string]ModelReasoningCapabilities {
+	out := map[string]ModelReasoningCapabilities{}
+	if len(names) == 0 {
+		return out
+	}
+	allowed := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			allowed[name] = struct{}{}
+		}
+	}
+	vms, err := r.providers.ListVirtualModels(ctx)
+	if err != nil {
+		return out
+	}
+	upstreams, err := r.providers.ListUpstreamModels(ctx)
+	if err != nil {
+		return out
+	}
+	upstreamByID := make(map[uuid.UUID]domain.UpstreamModel, len(upstreams))
+	for _, u := range upstreams {
+		upstreamByID[u.ID] = u
+	}
+	for _, vm := range vms {
+		if _, ok := allowed[vm.Name]; !ok {
+			continue
+		}
+		seen := map[string]struct{}{}
+		efforts := []string{}
+		defaultEffort := ""
+		for _, target := range vm.Targets {
+			if !target.Enabled {
+				continue
+			}
+			up, ok := upstreamByID[target.UpstreamModelID]
+			if !ok || !up.Enabled {
+				continue
+			}
+			for _, raw := range up.SupportedReasoningEfforts {
+				e := strings.ToLower(strings.TrimSpace(raw))
+				if e == "" {
+					continue
+				}
+				if _, dup := seen[e]; dup {
+					continue
+				}
+				seen[e] = struct{}{}
+				efforts = append(efforts, e)
+			}
+			if defaultEffort == "" {
+				if def := strings.ToLower(strings.TrimSpace(up.DefaultReasoningEffort)); def != "" {
+					defaultEffort = def
+				}
+			}
+		}
+		if len(efforts) == 0 {
+			continue
+		}
+		efforts = domain.SortReasoningEfforts(efforts)
+		if defaultEffort != "" && !slices.Contains(efforts, defaultEffort) {
+			defaultEffort = ""
+		}
+		out[vm.Name] = ModelReasoningCapabilities{
+			SupportedReasoningEfforts: efforts,
+			DefaultReasoningEffort:    defaultEffort,
+		}
+	}
+	return out
+}
+
 func (r *Resolver) canUseBYOK(ctx context.Context, user domain.User) bool {
 	if r.byok == nil || user.PolicyGroup == nil {
 		return false

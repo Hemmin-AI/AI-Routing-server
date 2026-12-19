@@ -4,7 +4,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
@@ -19,26 +18,6 @@ type playgroundModelItem struct {
 	Targets                   []domain.VirtualModelTarget `json:"targets,omitempty"`
 	SupportedReasoningEfforts []string                    `json:"supported_reasoning_efforts,omitempty"`
 	DefaultReasoningEffort    string                      `json:"default_reasoning_effort,omitempty"`
-}
-
-var reasoningEffortRank = map[string]int{
-	"none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6,
-}
-
-func sortReasoningEfforts(efforts []string) []string {
-	out := append([]string(nil), efforts...)
-	sort.SliceStable(out, func(i, j int) bool {
-		ri, iok := reasoningEffortRank[out[i]]
-		rj, jok := reasoningEffortRank[out[j]]
-		if iok && jok {
-			return ri < rj
-		}
-		if iok != jok {
-			return iok
-		}
-		return out[i] < out[j]
-	})
-	return out
 }
 
 // PlaygroundModels lists enabled virtual models allowed for the current user's
@@ -75,7 +54,7 @@ func (h *MeHandlers) PlaygroundModels(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			up, ok := upstreamByID[target.UpstreamModelID]
-			if !ok {
+			if !ok || !up.Enabled {
 				continue
 			}
 			for _, e := range up.SupportedReasoningEfforts {
@@ -93,7 +72,7 @@ func (h *MeHandlers) PlaygroundModels(w http.ResponseWriter, r *http.Request) {
 				defaultEffort = up.DefaultReasoningEffort
 			}
 		}
-		efforts = sortReasoningEfforts(efforts)
+		efforts = domain.SortReasoningEfforts(efforts)
 		if defaultEffort != "" && len(efforts) > 0 && !slices.Contains(efforts, defaultEffort) {
 			defaultEffort = ""
 		}

@@ -104,6 +104,7 @@ func TestProviderReasoningEffortDiscoveryImportRefreshAndPlayground(t *testing.T
 	var (
 		mu          sync.Mutex
 		lastChatReq map[string]any
+		chatCount   int
 	)
 	providerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -111,7 +112,7 @@ func TestProviderReasoningEffortDiscoveryImportRefreshAndPlayground(t *testing.T
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
 			_, _ = w.Write([]byte(`{"data":[{"id":"meta-model","owned_by":"mock"},{"id":"detail-model","owned_by":"mock"}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/models/detail-model":
-			_, _ = w.Write([]byte(`{"id":"detail-model","reasoning":{"supported_efforts":["high","low"],"default_effort":"high"}}`))
+			_, _ = w.Write([]byte(`{"id":"detail-model","reasoning":{"supported_efforts":["medium","high"],"default_effort":"medium"}}`))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/models/"):
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":{"message":"not found"}}`))
@@ -121,6 +122,7 @@ func TestProviderReasoningEffortDiscoveryImportRefreshAndPlayground(t *testing.T
 			_ = json.Unmarshal(raw, &parsed)
 			mu.Lock()
 			lastChatReq = parsed
+			chatCount++
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"id":"chatcmpl-1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`))
 		default:
@@ -239,7 +241,7 @@ func TestProviderReasoningEffortDiscoveryImportRefreshAndPlayground(t *testing.T
 		MetadataFound bool                 `json:"metadata_found"`
 	}
 	_ = json.Unmarshal(body, &refreshResp)
-	if !refreshResp.MetadataFound || len(refreshResp.Model.SupportedReasoningEfforts) != 2 || refreshResp.Model.DefaultReasoningEffort != "high" {
+	if !refreshResp.MetadataFound || len(refreshResp.Model.SupportedReasoningEfforts) != 2 || refreshResp.Model.DefaultReasoningEffort != "medium" {
 		t.Fatalf("refresh response wrong: %s", body)
 	}
 
@@ -319,5 +321,113 @@ func TestProviderReasoningEffortDiscoveryImportRefreshAndPlayground(t *testing.T
 	mu.Unlock()
 	if captured == nil || captured["reasoning_effort"] != "low" {
 		t.Fatalf("reasoning_effort not forwarded to upstream: %+v", captured)
+	}
+
+	// 5. Gateway API: create API key, list model capabilities, accept/validate reasoning_effort.
+	code, body = userCli.do(t, "POST", "/me/keys", map[string]any{"name": "effort-key", "sub_limit_mode": "none", "sub_limit_value": 0}, true)
+	if code != http.StatusCreated {
+		t.Fatalf("issue api key: %d %s", code, body)
+	}
+	var keyResp struct {
+		RawKey string `json:"raw_key"`
+	}
+	if err := json.Unmarshal(body, &keyResp); err != nil || keyResp.RawKey == "" {
+		t.Fatalf("api key response wrong: %s", body)
+	}
+	doGateway := func(method, path, rawBody string) (int, []byte) {
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(rawBody))
+		req.Header.Set("Authorization", "Bearer "+keyResp.RawKey)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s error: %v", method, path, err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode, b
+	}
+
+	code, body = doGateway("GET", "/v1/models", "")
+	if code != http.StatusOK {
+		t.Fatalf("gateway models: %d %s", code, body)
+	}
+	var modelListResp struct {
+		Data []struct {
+			ID                        string   `json:"id"`
+			SupportedReasoningEfforts []string `json:"supported_reasoning_efforts"`
+			DefaultReasoningEffort    string   `json:"default_reasoning_effort"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(body, &modelListResp)
+	foundMetaList := false
+	for _, m := range modelListResp.Data {
+		if m.ID == "meta-model" {
+			foundMetaList = true
+			if strings.Join(m.SupportedReasoningEfforts, ",") != "low,high" || m.DefaultReasoningEffort != "high" {
+				t.Fatalf("/v1/models meta-model capabilities wrong: %+v", m)
+			}
+		}
+	}
+	if !foundMetaList {
+		t.Fatalf("/v1/models missing meta-model: %s", body)
+	}
+
+	// Valid effort is normalized case-insensitively and forwarded.
+	code, body = doGateway("POST", "/v1/chat/completions", `{"model":"meta-model","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"HIGH"}`)
+	if code != http.StatusOK {
+		t.Fatalf("gateway chat valid effort: %d %s", code, body)
+	}
+	mu.Lock()
+	captured = lastChatReq
+	countBeforeReject := chatCount
+	mu.Unlock()
+	if captured["reasoning_effort"] != "high" {
+		t.Fatalf("gateway did not normalize/forward reasoning_effort: %+v", captured)
+	}
+
+	// Unsupported effort is rejected with allowed values and never reaches upstream.
+	code, body = doGateway("POST", "/v1/chat/completions", `{"model":"meta-model","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"medium"}`)
+	if code != http.StatusBadRequest || !strings.Contains(string(body), "reasoning_effort_unsupported") || !strings.Contains(string(body), "low, high") {
+		t.Fatalf("expected reasoning_effort_unsupported error, got %d %s", code, body)
+	}
+	mu.Lock()
+	if chatCount != countBeforeReject {
+		mu.Unlock()
+		t.Fatalf("unsupported reasoning_effort still called upstream")
+	}
+	mu.Unlock()
+
+	// Cross-protocol Responses ingress accepts reasoning.effort and maps it to OpenAI Chat upstream.
+	code, body = doGateway("POST", "/v1/responses", `{"model":"meta-model","input":"hi","reasoning":{"effort":"LOW"}}`)
+	if code != http.StatusOK {
+		t.Fatalf("responses ingress reasoning effort: %d %s", code, body)
+	}
+	mu.Lock()
+	captured = lastChatReq
+	mu.Unlock()
+	if captured["reasoning_effort"] != "low" {
+		t.Fatalf("responses reasoning.effort not forwarded: %+v", captured)
+	}
+
+	// 6. Multi-target fallback selects the next target that supports the requested effort.
+	code, body = adminCli.do(t, "POST", "/admin/virtual-models", map[string]any{
+		"name": "effort-fallback", "description": "", "aliases": []string{}, "unsupported_feature_policy": "error", "enabled": true,
+		"targets": []map[string]any{
+			{"upstream_model_id": metaModel.ID, "priority": 10, "weight": 100, "enabled": true},
+			{"upstream_model_id": detailModel.ID, "priority": 20, "weight": 100, "enabled": true},
+		},
+	}, true)
+	if code != http.StatusCreated {
+		t.Fatalf("create fallback virtual model: %d %s", code, body)
+	}
+	code, body = doGateway("POST", "/v1/chat/completions", `{"model":"effort-fallback","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"medium"}`)
+	if code != http.StatusOK {
+		t.Fatalf("fallback effort call failed: %d %s", code, body)
+	}
+	mu.Lock()
+	captured = lastChatReq
+	mu.Unlock()
+	if captured["model"] != "detail-model" || captured["reasoning_effort"] != "medium" {
+		t.Fatalf("fallback did not route to capable target: %+v", captured)
 	}
 }

@@ -131,20 +131,28 @@ func (h *Handler) HandleOpenAIListModels(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	type modelEntry struct {
-		ID      string `json:"id"`
-		Object  string `json:"object"`
-		Created int64  `json:"created"`
-		OwnedBy string `json:"owned_by"`
+		ID                        string   `json:"id"`
+		Object                    string   `json:"object"`
+		Created                   int64    `json:"created"`
+		OwnedBy                   string   `json:"owned_by"`
+		SupportedReasoningEfforts []string `json:"supported_reasoning_efforts,omitempty"`
+		DefaultReasoningEffort    string   `json:"default_reasoning_effort,omitempty"`
 	}
+	caps := h.resolver.ReasoningCapabilitiesByModel(r.Context(), names)
 	nowUnix := time.Now().UTC().Unix()
 	data := make([]modelEntry, 0, len(names))
 	for _, name := range names {
-		data = append(data, modelEntry{
+		entry := modelEntry{
 			ID:      name,
 			Object:  "model",
 			Created: nowUnix,
 			OwnedBy: "ai-routing-server",
-		})
+		}
+		if c, ok := caps[name]; ok {
+			entry.SupportedReasoningEfforts = c.SupportedReasoningEfforts
+			entry.DefaultReasoningEffort = c.DefaultReasoningEffort
+		}
+		data = append(data, entry)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -392,6 +400,13 @@ func (h *Handler) prepareAttempt(
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "invalid_request", httpErrMsg: err.Error()}, false
 		}
 		canonReq.UpstreamModel = target.UpstreamModel.UpstreamModelID
+		if canonReq.Reasoning != nil && strings.TrimSpace(canonReq.Reasoning.Effort) != "" {
+			eff, rerr := validateReasoningEffortForTarget(canonReq.Reasoning.Effort, target.UpstreamModel)
+			if rerr != nil {
+				return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "reasoning_effort_unsupported", httpErrMsg: rerr.Error()}, false
+			}
+			canonReq.Reasoning.Effort = eff
+		}
 
 		if canonReq.PreviousResponseID != "" {
 			hist, herr := h.loadResponseState(r.Context(), canonReq.PreviousResponseID, user.ID)
@@ -448,6 +463,10 @@ func (h *Handler) prepareAttempt(
 				return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "previous_response_not_found", httpErrMsg: "Unknown or expired previous_response_id"}, false
 			}
 		}
+	}
+
+	if err := normalizePassthroughReasoningEffort(ingressProtocol, jsonBody, target.UpstreamModel); err != nil {
+		return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "reasoning_effort_unsupported", httpErrMsg: err.Error()}, false
 	}
 
 	isStreaming := forceStream
@@ -678,7 +697,7 @@ func (h *Handler) executeResolved(
 		if !ok {
 			lastPrepErr = prep
 			// If this is a client payload error (like invalid JSON or unknown previous_response_id) or single candidate, stop immediately.
-			if idx == len(candidates)-1 || (prep.httpErrCode != "unsupported_feature" && prep.httpErrCode != "invalid_upstream_url") {
+			if idx == len(candidates)-1 || (prep.httpErrCode != "unsupported_feature" && prep.httpErrCode != "invalid_upstream_url" && prep.httpErrCode != "reasoning_effort_unsupported") {
 				releaseSharedReservation()
 				WriteProtocolError(w, ingressProtocol, prep.httpErrStatus, prep.httpErrType, prep.httpErrCode, prep.httpErrMsg)
 				return

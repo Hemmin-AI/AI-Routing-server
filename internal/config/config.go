@@ -1,0 +1,110 @@
+package config
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config holds minimal bootstrap settings read from environment variables.
+// All operational settings live in PostgreSQL and are managed via the Admin UI.
+type Config struct {
+	DatabaseURL       string
+	MasterKeyBytes    []byte
+	MasterKeyWarning  string
+	ListenAddr        string
+	AdminListenAddr   string
+	SecureCookies     bool
+	ReadHeaderTimeout time.Duration
+	UpstreamTimeout   time.Duration
+}
+
+// Load parses bootstrap environment variables and validates required inputs.
+func Load() (*Config, error) {
+	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dbURL == "" {
+		return nil, errors.New("DATABASE_URL is required")
+	}
+
+	rawKey := strings.TrimSpace(os.Getenv("MASTER_KEY"))
+	if rawKey == "" {
+		return nil, errors.New("MASTER_KEY is required")
+	}
+
+	keyBytes, warning, err := parseMasterKey(rawKey)
+	if err != nil {
+		return nil, err
+	}
+
+	listenAddr := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
+	if listenAddr == "" {
+		listenAddr = ":8080"
+	}
+
+	adminListenAddr := strings.TrimSpace(os.Getenv("ADMIN_LISTEN_ADDR"))
+
+	secureCookies := false
+	if raw := strings.TrimSpace(os.Getenv("SECURE_COOKIES")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid SECURE_COOKIES %q: %w", raw, err)
+		}
+		secureCookies = parsed
+	}
+
+	readHeaderTimeout := 10 * time.Second
+	if raw := strings.TrimSpace(os.Getenv("READ_HEADER_TIMEOUT")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid READ_HEADER_TIMEOUT %q: %w", raw, err)
+		}
+		readHeaderTimeout = d
+	}
+
+	upstreamTimeout := 10 * time.Minute
+	if raw := strings.TrimSpace(os.Getenv("UPSTREAM_TIMEOUT")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid UPSTREAM_TIMEOUT %q: %w", raw, err)
+		}
+		upstreamTimeout = d
+	}
+
+	return &Config{
+		DatabaseURL:       dbURL,
+		MasterKeyBytes:    keyBytes,
+		MasterKeyWarning:  warning,
+		ListenAddr:        listenAddr,
+		AdminListenAddr:   adminListenAddr,
+		SecureCookies:     secureCookies,
+		ReadHeaderTimeout: readHeaderTimeout,
+		UpstreamTimeout:   upstreamTimeout,
+	}, nil
+}
+
+func parseMasterKey(raw string) ([]byte, string, error) {
+	if decoded, err := base64.StdEncoding.DecodeString(raw); err == nil && len(decoded) == 32 {
+		return decoded, "", nil
+	}
+	if decoded, err := base64.RawStdEncoding.DecodeString(raw); err == nil && len(decoded) == 32 {
+		return decoded, "", nil
+	}
+	if len(raw) == 64 {
+		if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == 32 {
+			return decoded, "", nil
+		}
+	}
+
+	sum := sha256.Sum256([]byte(raw))
+	warning := ""
+	if len(raw) < 32 {
+		warning = "MASTER_KEY is shorter than 32 bytes; using SHA-256 derived key — configure a 32-byte base64/hex key in production"
+	}
+	return sum[:], warning, nil
+}

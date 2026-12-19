@@ -233,6 +233,7 @@ func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/virtual-models", d.Admin.CreateVirtualModel)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Put("/virtual-models/{id}", d.Admin.UpdateVirtualModel)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Delete("/virtual-models/{id}", d.Admin.DeleteVirtualModel)
+		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/playground/chat", d.Admin.PlaygroundChat)
 
 		ar.With(d.MW.RequirePermission(domain.PermAdminGroups)).Get("/policy-group-templates", d.Admin.PolicyGroupTemplates)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminGroups, domain.PermAdminUsers, domain.PermAdminBilling)).Get("/policy-groups", d.Admin.ListPolicyGroups)

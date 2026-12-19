@@ -779,6 +779,21 @@ export const api = {
   applyOpenRouterPricing: () =>
     request<OpenRouterPricingApplyResult>('/admin/upstream-models/openrouter-pricing', { method: 'POST' }),
 
+  adminPlaygroundChat: (body: unknown, signal?: AbortSignal) => {
+    const headers = new Headers({
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json',
+    });
+    if (csrfTokenMemory) headers.set('X-CSRF-Token', csrfTokenMemory);
+    return fetch('/admin/playground/chat', {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: JSON.stringify(body),
+      signal,
+    });
+  },
+
   adminVirtualModels: () => request<{ virtual_models: VirtualModel[] }>('/admin/virtual-models'),
   createVirtualModel: (body: unknown) =>
     request<VirtualModel>('/admin/virtual-models', { method: 'POST', body: JSON.stringify(body) }),

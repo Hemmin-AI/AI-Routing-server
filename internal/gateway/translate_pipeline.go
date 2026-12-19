@@ -228,6 +228,8 @@ func (h *Handler) deliverCrossProtocolEmbeddings(
 	reqID string,
 	started time.Time,
 	fallbackAttempts int,
+	skipBilling bool,
+	playground bool,
 ) {
 	target := attempt.target
 	egressProtocol := target.ProviderInstance.AdapterType
@@ -238,7 +240,9 @@ func (h *Handler) deliverCrossProtocolEmbeddings(
 		if reservation != nil {
 			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
 		}
-		h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, false, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
+		if !skipBilling && !playground {
+			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, false, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
+		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_read_error", "Failed reading upstream response")
 		return
 	}
@@ -246,7 +250,7 @@ func (h *Handler) deliverCrossProtocolEmbeddings(
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errMsg := extractUpstreamErrorMessage(respBytes)
 		WriteProtocolError(w, ingressProtocol, resp.StatusCode, "api_error", fmt.Sprintf("upstream_http_%d", resp.StatusCode), errMsg)
-		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "error", resp.StatusCode, fmt.Sprintf("upstream_http_%d", resp.StatusCode), UsageResult{}, started, false, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts)
+		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "error", resp.StatusCode, fmt.Sprintf("upstream_http_%d", resp.StatusCode), UsageResult{}, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts)
 		return
 	}
 
@@ -284,7 +288,7 @@ func (h *Handler) deliverCrossProtocolEmbeddings(
 	_, _ = w.Write(clientBody)
 
 	usageRes := UsageResult{Tokens: canonResp.Usage, Known: canonResp.UsageKnown}
-	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "success", http.StatusOK, "", usageRes, started, false, cfg, effectiveLog, string(bodyBytes), string(clientBody), "", fallbackAttempts)
+	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "success", http.StatusOK, "", usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(clientBody), "", fallbackAttempts)
 }
 
 func (h *Handler) deliverCrossProtocolGeneration(
@@ -303,6 +307,8 @@ func (h *Handler) deliverCrossProtocolGeneration(
 	reqID string,
 	started time.Time,
 	fallbackAttempts int,
+	skipBilling bool,
+	playground bool,
 ) {
 	target := attempt.target
 	egressProtocol := target.ProviderInstance.AdapterType
@@ -312,7 +318,7 @@ func (h *Handler) deliverCrossProtocolGeneration(
 		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxCapturedBodyBytes))
 		errMsg := extractUpstreamErrorMessage(respBytes)
 		WriteProtocolError(w, ingressProtocol, resp.StatusCode, "api_error", fmt.Sprintf("upstream_http_%d", resp.StatusCode), errMsg)
-		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, canonReq.Stream, "error", resp.StatusCode, fmt.Sprintf("upstream_http_%d", resp.StatusCode), UsageResult{}, started, false, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts)
+		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, canonReq.Stream, "error", resp.StatusCode, fmt.Sprintf("upstream_http_%d", resp.StatusCode), UsageResult{}, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts)
 		return
 	}
 
@@ -342,7 +348,7 @@ func (h *Handler) deliverCrossProtocolGeneration(
 		status := "success"
 		if streamErr != nil || r.Context().Err() != nil {
 			status = "aborted"
-		} else if ingressProtocol == domain.ProtocolOpenAIResponses {
+		} else if !playground && ingressProtocol == domain.ProtocolOpenAIResponses {
 			h.saveResponseState(context.Background(), finalCanon.ID, user.ID, cfg, canonReq, finalCanon)
 		}
 
@@ -352,7 +358,7 @@ func (h *Handler) deliverCrossProtocolGeneration(
 			"response": finalCanon,
 		})
 		usageRes := UsageResult{Tokens: finalCanon.Usage, Known: finalCanon.UsageKnown}
-		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, true, status, http.StatusOK, "", usageRes, started, false, cfg, effectiveLog, string(bodyBytes), string(canonRespBytes), string(canonTraceBytes), fallbackAttempts)
+		h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, true, status, http.StatusOK, "", usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(canonRespBytes), string(canonTraceBytes), fallbackAttempts)
 		return
 	}
 
@@ -362,7 +368,9 @@ func (h *Handler) deliverCrossProtocolGeneration(
 		if reservation != nil {
 			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
 		}
-		h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, false, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
+		if !skipBilling && !playground {
+			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, false, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
+		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_read_error", "Failed reading upstream response")
 		return
 	}
@@ -377,7 +385,9 @@ func (h *Handler) deliverCrossProtocolGeneration(
 	}
 	if ingressProtocol == domain.ProtocolOpenAIResponses {
 		canonResp.ID = "resp_air_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-		h.saveResponseState(context.Background(), canonResp.ID, user.ID, cfg, canonReq, canonResp)
+		if !playground {
+			h.saveResponseState(context.Background(), canonResp.ID, user.ID, cfg, canonReq, canonResp)
+		}
 	}
 
 	clientBody, err := encodeGenerationResponse(ingressProtocol, canonResp, requestedModel)
@@ -398,5 +408,5 @@ func (h *Handler) deliverCrossProtocolGeneration(
 		"response": canonResp,
 	})
 	usageRes := UsageResult{Tokens: canonResp.Usage, Known: canonResp.UsageKnown}
-	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "success", http.StatusOK, "", usageRes, started, false, cfg, effectiveLog, string(bodyBytes), string(clientBody), string(canonTraceBytes), fallbackAttempts)
+	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "success", http.StatusOK, "", usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(clientBody), string(canonTraceBytes), fallbackAttempts)
 }

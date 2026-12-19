@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Bot, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Bot, MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, APIError, type UpstreamModel, type VirtualModel, type VirtualModelTarget } from '@/lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -163,6 +164,19 @@ export function VirtualModelsPage() {
                     </Badge>
                   </TableCell>
                   <TableCell className="flex gap-1.5">
+                    {vm.enabled && (
+                      <Button
+                        asChild
+                        variant="outline"
+                        size="sm"
+                        aria-label={t('playground.openForModel')}
+                        title={t('playground.openForModel')}
+                      >
+                        <Link to={`/admin/playground?model=${encodeURIComponent(vm.name)}`}>
+                          <MessageSquare className="h-3.5 w-3.5" />
+                        </Link>
+                      </Button>
+                    )}
                     <Button
                       variant="outline"
                       size="sm"

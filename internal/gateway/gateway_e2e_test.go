@@ -38,6 +38,7 @@ type testEnv struct {
 	keys      *repository.APIKeyRepo
 	recorder  *logging.Recorder
 	cipher    *crypto.Cipher
+	gateway   *gateway.Handler
 }
 
 func setupGatewayEnv(t *testing.T) *testEnv {
@@ -123,6 +124,7 @@ func setupGatewayEnv(t *testing.T) *testEnv {
 		keys:      keyRepo,
 		recorder:  recorder,
 		cipher:    cipher,
+		gateway:   gw,
 	}
 }
 
@@ -147,13 +149,13 @@ func (e *testEnv) createProviderAndModel(t *testing.T, name, adapter, baseURL, s
 		t.Fatalf("CreateProvider error: %v", err)
 	}
 	um, err := e.providers.CreateUpstreamModel(ctx, domain.UpstreamModel{
-		ProviderInstanceID:     pi.ID,
-		UpstreamModelID:        upstreamCode,
-		DisplayName:            upstreamCode,
-		InputNanoUSDPerMTok:    inRate,
-		OutputNanoUSDPerMTok:   outRate,
+		ProviderInstanceID:      pi.ID,
+		UpstreamModelID:         upstreamCode,
+		DisplayName:             upstreamCode,
+		InputNanoUSDPerMTok:     inRate,
+		OutputNanoUSDPerMTok:    outRate,
 		EmbeddingNanoUSDPerMTok: embedRate,
-		Enabled:                true,
+		Enabled:                 true,
 	})
 	if err != nil {
 		t.Fatalf("CreateUpstreamModel error: %v", err)
@@ -188,14 +190,14 @@ func TestGatewayPassthroughAll6AdaptersAndFilters(t *testing.T) {
 	}
 	// Put user in an unlimited custom group to exercise all 6 adapters cleanly, with 1 disallowed model
 	allowedGroup, err := env.groups.Create(ctx, domain.PolicyGroup{
-		Slug:           "devs",
-		Name:           "Developers",
-		AllowAllModels: false,
-		QuotaMode:      domain.QuotaModeUnlimited,
-		ResetCycle:     domain.ResetCycleNever,
-		ResetDay:       1,
+		Slug:              "devs",
+		Name:              "Developers",
+		AllowAllModels:    false,
+		QuotaMode:         domain.QuotaModeUnlimited,
+		ResetCycle:        domain.ResetCycleNever,
+		ResetDay:          1,
 		ResetIntervalDays: 30,
-		Permissions:    []string{domain.PermSelfKeys, domain.PermSelfUsage},
+		Permissions:       []string{domain.PermSelfKeys, domain.PermSelfUsage},
 	})
 	if err != nil {
 		t.Fatalf("Create group: %v", err)

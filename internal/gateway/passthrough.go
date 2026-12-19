@@ -292,18 +292,18 @@ func (h *Handler) doWithKeyPool(
 }
 
 type preparedAttempt struct {
-	target            routing.ResolvedTarget
-	mode              string // "passthrough" | "cross_generation" | "cross_embeddings"
-	upstreamURL       string
-	outboundBody      []byte
-	isStreaming       bool
-	passthroughCanon  *CanonicalRequest
-	crossCanonReq     *CanonicalRequest
-	crossEmbedCanon   *CanonicalEmbeddingRequest
-	httpErrStatus     int
-	httpErrType       string
-	httpErrCode       string
-	httpErrMsg        string
+	target           routing.ResolvedTarget
+	mode             string // "passthrough" | "cross_generation" | "cross_embeddings"
+	upstreamURL      string
+	outboundBody     []byte
+	isStreaming      bool
+	passthroughCanon *CanonicalRequest
+	crossCanonReq    *CanonicalRequest
+	crossEmbedCanon  *CanonicalEmbeddingRequest
+	httpErrStatus    int
+	httpErrType      string
+	httpErrCode      string
+	httpErrMsg       string
 }
 
 func (h *Handler) prepareAttempt(
@@ -517,17 +517,60 @@ func (h *Handler) executePassthrough(
 	if !ok {
 		return
 	}
+	bodyBytes, ok := readGatewayBody(w, r, ingressProtocol)
+	if !ok {
+		return
+	}
+	h.executeResolved(w, r, key, user, ingressProtocol, pathModel, actionOrPath, skipBilling, false, forceStream, bodyBytes)
+}
 
+func readGatewayBody(w http.ResponseWriter, r *http.Request, protocol string) ([]byte, bool) {
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxGatewayRequestBodyBytes+1))
 	if err != nil {
-		WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "read_error", "Failed to read request body")
+		WriteProtocolError(w, protocol, http.StatusBadRequest, "invalid_request_error", "read_error", "Failed to read request body")
+		return nil, false
+	}
+	if len(bodyBytes) > maxGatewayRequestBodyBytes {
+		WriteProtocolError(w, protocol, http.StatusRequestEntityTooLarge, "invalid_request_error", "payload_too_large", "Request body exceeds 32 MiB limit")
+		return nil, false
+	}
+	return bodyBytes, true
+}
+
+// PlaygroundChat executes an OpenAI Chat Completions request for an
+// authenticated administrator through the normal routing/translation pipeline.
+// Billing, quota reservations, rate limits, and request/conversation logging are
+// skipped so playground tests do not affect usage records.
+func (h *Handler) PlaygroundChat(w http.ResponseWriter, r *http.Request, user domain.User, bodyBytes []byte) {
+	if user.PolicyGroup == nil {
+		WriteProtocolError(w, domain.ProtocolOpenAIChat, http.StatusForbidden, "permission_error", "no_policy_group", "User has no policy group")
 		return
 	}
 	if len(bodyBytes) > maxGatewayRequestBodyBytes {
-		WriteProtocolError(w, ingressProtocol, http.StatusRequestEntityTooLarge, "invalid_request_error", "payload_too_large", "Request body exceeds 32 MiB limit")
+		WriteProtocolError(w, domain.ProtocolOpenAIChat, http.StatusRequestEntityTooLarge, "invalid_request_error", "payload_too_large", "Request body exceeds 32 MiB limit")
 		return
 	}
+	if _, err := decodeJSONBodyMap(bodyBytes); err != nil {
+		WriteProtocolError(w, domain.ProtocolOpenAIChat, http.StatusBadRequest, "invalid_request_error", "invalid_json", "Invalid JSON request body")
+		return
+	}
+	key := domain.APIKey{Status: "active", BYOKMode: domain.BYOKModeSharedOnly}
+	h.executeResolved(w, r, key, user, domain.ProtocolOpenAIChat, "", "/chat/completions", false, true, false, bodyBytes)
+}
 
+func (h *Handler) executeResolved(
+	w http.ResponseWriter,
+	r *http.Request,
+	key domain.APIKey,
+	user domain.User,
+	ingressProtocol string,
+	pathModel string,
+	actionOrPath string,
+	skipBilling bool,
+	playground bool,
+	forceStream bool,
+	bodyBytes []byte,
+) {
 	jsonBody, err := decodeJSONBodyMap(bodyBytes)
 	if err != nil {
 		WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "invalid_json", "Invalid JSON request body")
@@ -553,7 +596,7 @@ func (h *Handler) executePassthrough(
 	}
 
 	// Optional group RPM rate check
-	if user.PolicyGroup.RPMLimit > 0 && h.rateLimiter != nil {
+	if !playground && user.PolicyGroup.RPMLimit > 0 && h.rateLimiter != nil {
 		allowed, err := h.rateLimiter.Allow(r.Context(), fmt.Sprintf("rpm:user:%s", user.ID), user.PolicyGroup.RPMLimit, time.Minute)
 		if err == nil && !allowed {
 			WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "rpm_limit_exceeded", "Requests per minute limit exceeded")
@@ -630,7 +673,7 @@ func (h *Handler) executePassthrough(
 		}
 
 		// Billing / sub-limit check BEFORE contacting upstream
-		if !skipBilling {
+		if !skipBilling && !playground {
 			estTokens := max(int64(1), int64(len(bodyBytes)/4))
 			if prep.crossCanonReq != nil {
 				estTokens = max(int64(1), EstimateTokens(prep.crossCanonReq))
@@ -712,7 +755,7 @@ func (h *Handler) executePassthrough(
 			WriteProtocolError(w, ingressProtocol, lastPrepErr.httpErrStatus, lastPrepErr.httpErrType, lastPrepErr.httpErrCode, lastPrepErr.httpErrMsg)
 			return
 		}
-		if !skipBilling {
+		if !skipBilling && !playground {
 			h.recordRequestLog(reqID, user.ID, key.ID, lastCandidate, ingressProtocol, requestedModel, forceStream, "error", http.StatusBadGateway, "upstream_unreachable", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
 		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_error", "Upstream provider request failed")
@@ -730,10 +773,10 @@ func (h *Handler) executePassthrough(
 
 	switch winningAttempt.mode {
 	case "cross_embeddings":
-		h.deliverCrossProtocolEmbeddings(w, r, cfg, effectiveLog, key, user, activeReservation, winningAttempt, winningResp, ingressProtocol, requestedModel, bodyBytes, reqID, started, fallbackAttempts)
+		h.deliverCrossProtocolEmbeddings(w, r, cfg, effectiveLog, key, user, activeReservation, winningAttempt, winningResp, ingressProtocol, requestedModel, bodyBytes, reqID, started, fallbackAttempts, skipBilling, playground)
 		return
 	case "cross_generation":
-		h.deliverCrossProtocolGeneration(w, r, cfg, effectiveLog, key, user, activeReservation, winningAttempt, winningResp, ingressProtocol, requestedModel, bodyBytes, reqID, started, fallbackAttempts)
+		h.deliverCrossProtocolGeneration(w, r, cfg, effectiveLog, key, user, activeReservation, winningAttempt, winningResp, ingressProtocol, requestedModel, bodyBytes, reqID, started, fallbackAttempts, skipBilling, playground)
 		return
 	}
 
@@ -742,7 +785,7 @@ func (h *Handler) executePassthrough(
 	copyResponseHeaders(w.Header(), winningResp.Header)
 
 	isSSEOrStream := winningAttempt.isStreaming || strings.Contains(strings.ToLower(winningResp.Header.Get("Content-Type")), "text/event-stream")
-	captureStream := (!skipBilling && effectiveLog.ShouldLog) || (ingressProtocol == domain.ProtocolOpenAIResponses && !skipBilling)
+	captureStream := (!skipBilling && !playground && effectiveLog.ShouldLog) || (ingressProtocol == domain.ProtocolOpenAIResponses && !skipBilling && !playground)
 
 	if isSSEOrStream && winningResp.StatusCode >= 200 && winningResp.StatusCode < 300 {
 		w.WriteHeader(winningResp.StatusCode)
@@ -786,7 +829,7 @@ func (h *Handler) executePassthrough(
 		if aborted || r.Context().Err() != nil {
 			status = "aborted"
 		}
-		if status == "success" && ingressProtocol == domain.ProtocolOpenAIResponses && winningAttempt.passthroughCanon != nil && capturedBuf.Len() > 0 {
+		if !playground && status == "success" && ingressProtocol == domain.ProtocolOpenAIResponses && winningAttempt.passthroughCanon != nil && capturedBuf.Len() > 0 {
 			collector := NewStreamCollector("", requestedModel)
 			_ = streamParseOpenAIResponses(bytes.NewReader(capturedBuf.Bytes()), func(ev CanonicalStreamEvent) error {
 				collector.Observe(ev)
@@ -797,7 +840,7 @@ func (h *Handler) executePassthrough(
 				h.saveResponseState(context.Background(), cRes.ID, user.ID, cfg, winningAttempt.passthroughCanon, cRes)
 			}
 		}
-		h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, true, status, winningResp.StatusCode, "", usageRes, started, skipBilling, cfg, effectiveLog, string(bodyBytes), capturedBuf.String(), "", fallbackAttempts)
+		h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, true, status, winningResp.StatusCode, "", usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), capturedBuf.String(), "", fallbackAttempts)
 		return
 	}
 
@@ -806,7 +849,7 @@ func (h *Handler) executePassthrough(
 		if activeReservation != nil {
 			_ = h.billingSvc.Settle(context.Background(), activeReservation, 0, 0, false)
 		}
-		if !skipBilling {
+		if !skipBilling && !playground {
 			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
 		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_read_error", "Failed reading upstream response")
@@ -820,7 +863,7 @@ func (h *Handler) executePassthrough(
 	errCode := ""
 	var usageRes UsageResult
 	if winningResp.StatusCode >= 200 && winningResp.StatusCode < 300 {
-		if !skipBilling {
+		if !skipBilling && !playground {
 			usageRes = ParseNonStreamingUsage(ingressProtocol, respBytes)
 			if ingressProtocol == domain.ProtocolOpenAIResponses && winningAttempt.passthroughCanon != nil {
 				if cRes, derr := decodeOpenAIResponsesResponse(respBytes, requestedModel); derr == nil && cRes.ID != "" {
@@ -832,7 +875,7 @@ func (h *Handler) executePassthrough(
 		status = "error"
 		errCode = fmt.Sprintf("upstream_http_%d", winningResp.StatusCode)
 	}
-	h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts)
+	h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts)
 }
 
 func (h *Handler) finalizeCall(

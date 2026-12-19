@@ -17,6 +17,7 @@ import { LoggingPolicyPage } from '@/pages/LoggingPolicyPage';
 import { LegalDocumentsPage } from '@/pages/LegalDocumentsPage';
 import { AuthSecurityPage } from '@/pages/AuthSecurityPage';
 import { RoutingPolicyPage } from '@/pages/RoutingPolicyPage';
+import { PlaygroundPage } from '@/pages/PlaygroundPage';
 
 function AppRoutes() {
   const { loading, user, isAdmin } = useAuth();
@@ -42,6 +43,7 @@ function AppRoutes() {
             <Route path="/admin" element={<AdminOverviewPage />} />
             <Route path="/admin/providers" element={<ProvidersPage />} />
             <Route path="/admin/models" element={<VirtualModelsPage />} />
+            <Route path="/admin/playground" element={<PlaygroundPage />} />
             <Route path="/admin/routing" element={<RoutingPolicyPage />} />
             <Route path="/admin/groups" element={<PolicyGroupsPage />} />
             <Route path="/admin/users" element={<UsersPage />} />

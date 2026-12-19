@@ -132,6 +132,7 @@ func main() {
 
 	mw := api.NewMiddleware(authSvc, cfg.SecureCookies)
 	adminHandlers := api.NewAdminHandlers(settingsRepo, providerRepo, groupRepo, userRepo, keyRepo, billingSvc, billingRepo, logRepo, refresher, cipher).
+		WithGateway(gwHandler).
 		WithPhase2(legalRepo, bodyRecorder, retentionWorker)
 
 	deps := api.RouterDeps{

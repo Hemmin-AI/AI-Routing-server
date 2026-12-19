@@ -14,6 +14,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  MessageSquare,
   Moon,
   ScrollText,
   Settings,
@@ -116,6 +117,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       show: hasPermission('admin.providers') || hasPermission('admin.models'),
     },
     { to: '/admin/models', label: t('nav.virtualModels'), icon: Bot, show: hasPermission('admin.models') },
+    { to: '/admin/playground', label: t('nav.playground'), icon: MessageSquare, show: hasPermission('admin.models') },
     { to: '/admin/routing', label: t('nav.routingPolicy'), icon: SlidersHorizontal, show: hasPermission('admin.settings') },
   ].filter((x) => x.show);
 

@@ -223,6 +223,8 @@
     "copyBaseUrl": "Base URL 복사",
     "quotaExhaustedTopupTitle": "기본 할당량이 소진되었습니다",
     "quotaExhaustedTopupDesc": "이번 기간의 기본 할당량을 모두 사용했습니다. 현재 보유한 충전 잔액({{balance}})으로 계속 이용할 수 있습니다.",
+    "quotaReservedTopupTitle": "기본 할당량의 사용 가능한 잔여량이 없습니다",
+    "quotaReservedTopupDesc": "진행 중인 요청이 완료되면 잔여량이 변경될 수 있으며, 현재 보유한 충전 잔액({{balance}})으로 계속 이용할 수 있습니다.",
     "quotaUsedLabel": "사용 완료",
     "quotaInFlightLabel": "처리 중",
     "quotaAvailableLabel": "사용 가능",

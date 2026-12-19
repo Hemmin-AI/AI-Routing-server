@@ -223,6 +223,8 @@
     "copyBaseUrl": "Copy Base URL",
     "quotaExhaustedTopupTitle": "Default quota is exhausted",
     "quotaExhaustedTopupDesc": "You have used all default quota for this period. You can continue using your top-up balance ({{balance}}).",
+    "quotaReservedTopupTitle": "No default quota is currently available",
+    "quotaReservedTopupDesc": "Available quota may change once in-flight requests complete. You can continue using your top-up balance ({{balance}}).",
     "quotaUsedLabel": "Used",
     "quotaInFlightLabel": "In Progress",
     "quotaAvailableLabel": "Available",

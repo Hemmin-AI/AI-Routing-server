@@ -283,8 +283,14 @@ export function DashboardPage() {
       {quotaExhausted && hasTopupBalance && hasQuotaOrBalance && hasAllowedModels && (
         <Alert variant="warning">
           <div className="space-y-1 text-xs">
-            <div className="font-semibold">{t('dashboard.quotaExhaustedTopupTitle')}</div>
-            <div>{t('dashboard.quotaExhaustedTopupDesc', { balance: topupBalanceLabel })}</div>
+            <div className="font-semibold">
+              {t(hasReservedQuota ? 'dashboard.quotaReservedTopupTitle' : 'dashboard.quotaExhaustedTopupTitle')}
+            </div>
+            <div>
+              {t(hasReservedQuota ? 'dashboard.quotaReservedTopupDesc' : 'dashboard.quotaExhaustedTopupDesc', {
+                balance: topupBalanceLabel,
+              })}
+            </div>
           </div>
         </Alert>
       )}

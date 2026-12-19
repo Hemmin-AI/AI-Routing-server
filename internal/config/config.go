@@ -44,7 +44,11 @@ func Load() (*Config, error) {
 
 	listenAddr := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
 	if listenAddr == "" {
-		listenAddr = ":8080"
+		if port := strings.TrimSpace(os.Getenv("PORT")); port != "" {
+			listenAddr = ":" + port
+		} else {
+			listenAddr = ":8080"
+		}
 	}
 
 	adminListenAddr := strings.TrimSpace(os.Getenv("ADMIN_LISTEN_ADDR"))

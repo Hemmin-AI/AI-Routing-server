@@ -4,6 +4,20 @@
 
 - [설계 문서 전체 보기](./docs/README.md)
 
+## Railway 배포
+
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template?template=https%3A%2F%2Fgithub.com%2FHemmin-AI%2FAI-Routing-server&plugins=postgresql&envs=MASTER_KEY&MASTER_KEYDesc=Generate+a+32-byte+key+with+openssl+rand+-base64+32)
+
+루트의 `Dockerfile`을 자동으로 감지해 배포하며, Railway가 주입하는 `PORT` 환경 변수에 맞춰 서버가 `:$PORT`로 수신 대기합니다(`LISTEN_ADDR`을 지정하면 그 값이 우선).
+
+1. 위 **Deploy on Railway** 버튼을 눌러 GitHub 저장소 기반 프로젝트와 PostgreSQL 서비스를 생성합니다.
+2. 앱 서비스의 **Variables**에서 다음을 설정합니다.
+   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (PostgreSQL 서비스 이름이 다르면 해당 이름으로 참조)
+   - `MASTER_KEY` = `openssl rand -base64 32`로 생성한 32바이트 base64 키(또는 64자리 hex)
+   - HTTPS 도메인 운영 시 `SECURE_COOKIES=true` 권장
+3. **Settings → Networking → Generate Domain**으로 공개 도메인을 생성합니다. Railway 기본 대상 포트 설정(`PORT` 사용)을 그대로 두면 되고, 헬스체크가 필요하면 경로를 `/healthz`로 지정할 수 있습니다.
+4. 배포가 완료되면 공개 도메인에 접속해 최초 계정을 가입합니다. 최초 가입자는 자동으로 최고 «관리자»가 됩니다.
+
 ## 원격 설치 (GitHub Releases)
 
 저장소를 클론하지 않고도 GitHub Release에 첨부된 사전 빌드 바이너리(linux/darwin, amd64/arm64)를 내려받아 설치할 수 있습니다. 설치 스크립트는 `checksums.txt`의 SHA-256 체크섬을 검증한 뒤 바이너리를 설치합니다.

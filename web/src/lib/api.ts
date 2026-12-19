@@ -302,6 +302,16 @@ export interface ProviderModelImportResult {
   virtual_model_names?: string[];
 }
 
+export interface PricingTier {
+  min_prompt_tokens: number;
+  input_nano_usd_per_mtok: number;
+  output_nano_usd_per_mtok: number;
+  cache_read_nano_usd_per_mtok: number;
+  cache_write_nano_usd_per_mtok: number;
+  reasoning_nano_usd_per_mtok: number;
+  embedding_nano_usd_per_mtok: number;
+}
+
 export interface UpstreamModel {
   id: string;
   provider_instance_id: string;
@@ -316,10 +326,33 @@ export interface UpstreamModel {
   cache_write_nano_usd_per_mtok: number;
   reasoning_nano_usd_per_mtok: number;
   embedding_nano_usd_per_mtok: number;
+  pricing_tiers?: PricingTier[];
   long_context_threshold_tokens: number;
   long_context_input_nano_usd_per_mtok: number;
   long_context_output_nano_usd_per_mtok: number;
   enabled: boolean;
+}
+
+export interface OpenRouterCatalogModel {
+  id: string;
+  name: string;
+  context_length: number;
+  input_nano_usd_per_mtok: number;
+  output_nano_usd_per_mtok: number;
+  cache_read_nano_usd_per_mtok: number;
+  cache_write_nano_usd_per_mtok: number;
+  reasoning_nano_usd_per_mtok: number;
+  pricing_tiers: PricingTier[];
+}
+
+export interface OpenRouterPricingApplyResult {
+  catalog_size: number;
+  matched: number;
+  unmatched: number;
+  ambiguous: number;
+  updated_models: string[];
+  unmatched_models: string[];
+  ambiguous_models: string[];
 }
 
 export interface VirtualModelTarget {
@@ -739,6 +772,12 @@ export const api = {
     request<UpstreamModel>(`/admin/upstream-models/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteUpstreamModel: (id: string) =>
     request<{ ok: boolean }>(`/admin/upstream-models/${id}`, { method: 'DELETE' }),
+  adminOpenRouterModels: (refresh = false) =>
+    request<{ models: OpenRouterCatalogModel[] }>(
+      `/admin/pricing/openrouter/models${refresh ? '?refresh=1' : ''}`,
+    ),
+  applyOpenRouterPricing: () =>
+    request<OpenRouterPricingApplyResult>('/admin/upstream-models/openrouter-pricing', { method: 'POST' }),
 
   adminVirtualModels: () => request<{ virtual_models: VirtualModel[] }>('/admin/virtual-models'),
   createVirtualModel: (body: unknown) =>

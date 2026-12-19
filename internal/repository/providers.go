@@ -146,7 +146,7 @@ func (r *ProviderRepo) ListUpstreamModels(ctx context.Context) ([]domain.Upstrea
 		       u.cache_read_nano_usd_per_mtok, u.cache_write_nano_usd_per_mtok,
 		       u.reasoning_nano_usd_per_mtok, u.embedding_nano_usd_per_mtok,
 		       u.long_context_threshold_tokens, u.long_context_input_nano_usd_per_mtok,
-		       u.long_context_output_nano_usd_per_mtok, u.enabled, u.created_at, u.updated_at
+		       u.long_context_output_nano_usd_per_mtok, u.pricing_tiers, u.enabled, u.created_at, u.updated_at
 		FROM upstream_models u
 		JOIN provider_instances p ON p.id = u.provider_instance_id
 		ORDER BY p.name ASC, u.upstream_model_id ASC
@@ -175,7 +175,7 @@ func (r *ProviderRepo) GetUpstreamModel(ctx context.Context, id uuid.UUID) (doma
 		       u.cache_read_nano_usd_per_mtok, u.cache_write_nano_usd_per_mtok,
 		       u.reasoning_nano_usd_per_mtok, u.embedding_nano_usd_per_mtok,
 		       u.long_context_threshold_tokens, u.long_context_input_nano_usd_per_mtok,
-		       u.long_context_output_nano_usd_per_mtok, u.enabled, u.created_at, u.updated_at
+		       u.long_context_output_nano_usd_per_mtok, u.pricing_tiers, u.enabled, u.created_at, u.updated_at
 		FROM upstream_models u
 		JOIN provider_instances p ON p.id = u.provider_instance_id
 		WHERE u.id = $1
@@ -185,6 +185,7 @@ func (r *ProviderRepo) GetUpstreamModel(ctx context.Context, id uuid.UUID) (doma
 
 func scanUpstreamModel(row interface{ Scan(dest ...any) error }) (domain.UpstreamModel, error) {
 	var m domain.UpstreamModel
+	var tiersRaw []byte
 	err := row.Scan(
 		&m.ID, &m.ProviderInstanceID, &m.ProviderName, &m.AdapterType,
 		&m.UpstreamModelID, &m.DisplayName, &m.PricingVersion,
@@ -192,9 +193,30 @@ func scanUpstreamModel(row interface{ Scan(dest ...any) error }) (domain.Upstrea
 		&m.CacheReadNanoUSDPerMTok, &m.CacheWriteNanoUSDPerMTok,
 		&m.ReasoningNanoUSDPerMTok, &m.EmbeddingNanoUSDPerMTok,
 		&m.LongContextThresholdTokens, &m.LongContextInputNanoUSDPerMTok,
-		&m.LongContextOutputNanoUSDPerMTok, &m.Enabled, &m.CreatedAt, &m.UpdatedAt,
+		&m.LongContextOutputNanoUSDPerMTok, &tiersRaw, &m.Enabled, &m.CreatedAt, &m.UpdatedAt,
 	)
-	return m, mapPGError(err)
+	if err != nil {
+		return m, mapPGError(err)
+	}
+	m.PricingTiers = []domain.PricingTier{}
+	if len(tiersRaw) > 0 {
+		_ = json.Unmarshal(tiersRaw, &m.PricingTiers)
+		if m.PricingTiers == nil {
+			m.PricingTiers = []domain.PricingTier{}
+		}
+	}
+	return m, nil
+}
+
+func marshalPricingTiers(tiers []domain.PricingTier) []byte {
+	if len(tiers) == 0 {
+		return []byte("[]")
+	}
+	raw, err := json.Marshal(tiers)
+	if err != nil {
+		return []byte("[]")
+	}
+	return raw
 }
 
 func (r *ProviderRepo) CreateUpstreamModel(ctx context.Context, m domain.UpstreamModel) (domain.UpstreamModel, error) {
@@ -211,14 +233,14 @@ func (r *ProviderRepo) CreateUpstreamModel(ctx context.Context, m domain.Upstrea
 			cache_read_nano_usd_per_mtok, cache_write_nano_usd_per_mtok,
 			reasoning_nano_usd_per_mtok, embedding_nano_usd_per_mtok,
 			long_context_threshold_tokens, long_context_input_nano_usd_per_mtok,
-			long_context_output_nano_usd_per_mtok, enabled
-		) VALUES ($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			long_context_output_nano_usd_per_mtok, pricing_tiers, enabled
+		) VALUES ($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)
 	`, m.ID, m.ProviderInstanceID, m.UpstreamModelID, m.DisplayName,
 		m.InputNanoUSDPerMTok, m.OutputNanoUSDPerMTok,
 		m.CacheReadNanoUSDPerMTok, m.CacheWriteNanoUSDPerMTok,
 		m.ReasoningNanoUSDPerMTok, m.EmbeddingNanoUSDPerMTok,
 		m.LongContextThresholdTokens, m.LongContextInputNanoUSDPerMTok,
-		m.LongContextOutputNanoUSDPerMTok, m.Enabled,
+		m.LongContextOutputNanoUSDPerMTok, marshalPricingTiers(m.PricingTiers), m.Enabled,
 	)
 	if err != nil {
 		return m, mapPGError(err)
@@ -245,7 +267,8 @@ func (r *ProviderRepo) UpdateUpstreamModel(ctx context.Context, m domain.Upstrea
 		    long_context_threshold_tokens = $11,
 		    long_context_input_nano_usd_per_mtok = $12,
 		    long_context_output_nano_usd_per_mtok = $13,
-		    enabled = $14,
+		    pricing_tiers = $14::jsonb,
+		    enabled = $15,
 		    updated_at = now()
 		WHERE id = $1
 	`, m.ID, m.ProviderInstanceID, m.UpstreamModelID, m.DisplayName,
@@ -253,7 +276,7 @@ func (r *ProviderRepo) UpdateUpstreamModel(ctx context.Context, m domain.Upstrea
 		m.CacheReadNanoUSDPerMTok, m.CacheWriteNanoUSDPerMTok,
 		m.ReasoningNanoUSDPerMTok, m.EmbeddingNanoUSDPerMTok,
 		m.LongContextThresholdTokens, m.LongContextInputNanoUSDPerMTok,
-		m.LongContextOutputNanoUSDPerMTok, m.Enabled,
+		m.LongContextOutputNanoUSDPerMTok, marshalPricingTiers(m.PricingTiers), m.Enabled,
 	)
 	if err != nil {
 		return m, mapPGError(err)
@@ -262,6 +285,46 @@ func (r *ProviderRepo) UpdateUpstreamModel(ctx context.Context, m domain.Upstrea
 		return m, domain.ErrNotFound
 	}
 	return r.GetUpstreamModel(ctx, m.ID)
+}
+
+// UpdateUpstreamModelsPricing updates only pricing-related columns for the given
+// models in a single transaction and bumps each model's pricing_version.
+func (r *ProviderRepo) UpdateUpstreamModelsPricing(ctx context.Context, models []domain.UpstreamModel) error {
+	if len(models) == 0 {
+		return nil
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, m := range models {
+		if _, err := tx.Exec(ctx, `
+			UPDATE upstream_models
+			SET input_nano_usd_per_mtok = $2,
+			    output_nano_usd_per_mtok = $3,
+			    cache_read_nano_usd_per_mtok = $4,
+			    cache_write_nano_usd_per_mtok = $5,
+			    reasoning_nano_usd_per_mtok = $6,
+			    embedding_nano_usd_per_mtok = $7,
+			    long_context_threshold_tokens = $8,
+			    long_context_input_nano_usd_per_mtok = $9,
+			    long_context_output_nano_usd_per_mtok = $10,
+			    pricing_tiers = $11::jsonb,
+			    pricing_version = pricing_version + 1,
+			    updated_at = now()
+			WHERE id = $1
+		`, m.ID, m.InputNanoUSDPerMTok, m.OutputNanoUSDPerMTok,
+			m.CacheReadNanoUSDPerMTok, m.CacheWriteNanoUSDPerMTok,
+			m.ReasoningNanoUSDPerMTok, m.EmbeddingNanoUSDPerMTok,
+			m.LongContextThresholdTokens, m.LongContextInputNanoUSDPerMTok,
+			m.LongContextOutputNanoUSDPerMTok, marshalPricingTiers(m.PricingTiers),
+		); err != nil {
+			return mapPGError(err)
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // UpstreamModelImportItem describes one model selected for import from a provider.

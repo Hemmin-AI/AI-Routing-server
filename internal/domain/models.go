@@ -390,26 +390,39 @@ type ProviderInstance struct {
 	UpdatedAt            time.Time         `json:"updated_at"`
 }
 
+// PricingTier overrides token rates once the request's input (prompt) token
+// count reaches MinPromptTokens. Zero rate fields inherit the model's base rate.
+type PricingTier struct {
+	MinPromptTokens          int64 `json:"min_prompt_tokens"`
+	InputNanoUSDPerMTok      int64 `json:"input_nano_usd_per_mtok"`
+	OutputNanoUSDPerMTok     int64 `json:"output_nano_usd_per_mtok"`
+	CacheReadNanoUSDPerMTok  int64 `json:"cache_read_nano_usd_per_mtok"`
+	CacheWriteNanoUSDPerMTok int64 `json:"cache_write_nano_usd_per_mtok"`
+	ReasoningNanoUSDPerMTok  int64 `json:"reasoning_nano_usd_per_mtok"`
+	EmbeddingNanoUSDPerMTok  int64 `json:"embedding_nano_usd_per_mtok"`
+}
+
 type UpstreamModel struct {
-	ID                              uuid.UUID `json:"id"`
-	ProviderInstanceID              uuid.UUID `json:"provider_instance_id"`
-	ProviderName                    string    `json:"provider_name,omitempty"`
-	AdapterType                     string    `json:"adapter_type,omitempty"`
-	UpstreamModelID                 string    `json:"upstream_model_id"`
-	DisplayName                     string    `json:"display_name"`
-	PricingVersion                  int       `json:"pricing_version"`
-	InputNanoUSDPerMTok             int64     `json:"input_nano_usd_per_mtok"`
-	OutputNanoUSDPerMTok            int64     `json:"output_nano_usd_per_mtok"`
-	CacheReadNanoUSDPerMTok         int64     `json:"cache_read_nano_usd_per_mtok"`
-	CacheWriteNanoUSDPerMTok        int64     `json:"cache_write_nano_usd_per_mtok"`
-	ReasoningNanoUSDPerMTok         int64     `json:"reasoning_nano_usd_per_mtok"`
-	EmbeddingNanoUSDPerMTok         int64     `json:"embedding_nano_usd_per_mtok"`
-	LongContextThresholdTokens      int64     `json:"long_context_threshold_tokens"`
-	LongContextInputNanoUSDPerMTok  int64     `json:"long_context_input_nano_usd_per_mtok"`
-	LongContextOutputNanoUSDPerMTok int64     `json:"long_context_output_nano_usd_per_mtok"`
-	Enabled                         bool      `json:"enabled"`
-	CreatedAt                       time.Time `json:"created_at"`
-	UpdatedAt                       time.Time `json:"updated_at"`
+	ID                              uuid.UUID     `json:"id"`
+	ProviderInstanceID              uuid.UUID     `json:"provider_instance_id"`
+	ProviderName                    string        `json:"provider_name,omitempty"`
+	AdapterType                     string        `json:"adapter_type,omitempty"`
+	UpstreamModelID                 string        `json:"upstream_model_id"`
+	DisplayName                     string        `json:"display_name"`
+	PricingVersion                  int           `json:"pricing_version"`
+	InputNanoUSDPerMTok             int64         `json:"input_nano_usd_per_mtok"`
+	OutputNanoUSDPerMTok            int64         `json:"output_nano_usd_per_mtok"`
+	CacheReadNanoUSDPerMTok         int64         `json:"cache_read_nano_usd_per_mtok"`
+	CacheWriteNanoUSDPerMTok        int64         `json:"cache_write_nano_usd_per_mtok"`
+	ReasoningNanoUSDPerMTok         int64         `json:"reasoning_nano_usd_per_mtok"`
+	EmbeddingNanoUSDPerMTok         int64         `json:"embedding_nano_usd_per_mtok"`
+	PricingTiers                    []PricingTier `json:"pricing_tiers"`
+	LongContextThresholdTokens      int64         `json:"long_context_threshold_tokens"`
+	LongContextInputNanoUSDPerMTok  int64         `json:"long_context_input_nano_usd_per_mtok"`
+	LongContextOutputNanoUSDPerMTok int64         `json:"long_context_output_nano_usd_per_mtok"`
+	Enabled                         bool          `json:"enabled"`
+	CreatedAt                       time.Time     `json:"created_at"`
+	UpdatedAt                       time.Time     `json:"updated_at"`
 }
 
 type VirtualModelTarget struct {
@@ -509,18 +522,18 @@ type RequestLog struct {
 	CostNanoUSD        int64      `json:"cost_nano_usd"`
 	PricingVersion     int        `json:"pricing_version"`
 	LatencyMS          int        `json:"latency_ms"`
-	BodyLogged        bool       `json:"body_logged"`
-	BodyLogReason     string     `json:"body_log_reason"`
-	BodyObjectKey     string     `json:"-"`
-	BodyMasked        bool       `json:"body_masked"`
-	BodyExpiresAt     *time.Time `json:"body_expires_at,omitempty"`
-	BodyExpiredAt     *time.Time `json:"body_expired_at,omitempty"`
-	BodyHardDeletedAt *time.Time `json:"body_hard_deleted_at,omitempty"`
-	UserDeletedAt     *time.Time `json:"user_deleted_at,omitempty"`
-	IsBYOK            bool       `json:"is_byok"`
-	BYOKKeyID         *uuid.UUID `json:"byok_key_id,omitempty"`
-	FallbackAttempts  int        `json:"fallback_attempts"`
-	CreatedAt         time.Time  `json:"created_at"`
+	BodyLogged         bool       `json:"body_logged"`
+	BodyLogReason      string     `json:"body_log_reason"`
+	BodyObjectKey      string     `json:"-"`
+	BodyMasked         bool       `json:"body_masked"`
+	BodyExpiresAt      *time.Time `json:"body_expires_at,omitempty"`
+	BodyExpiredAt      *time.Time `json:"body_expired_at,omitempty"`
+	BodyHardDeletedAt  *time.Time `json:"body_hard_deleted_at,omitempty"`
+	UserDeletedAt      *time.Time `json:"user_deleted_at,omitempty"`
+	IsBYOK             bool       `json:"is_byok"`
+	BYOKKeyID          *uuid.UUID `json:"byok_key_id,omitempty"`
+	FallbackAttempts   int        `json:"fallback_attempts"`
+	CreatedAt          time.Time  `json:"created_at"`
 }
 
 type AuditLog struct {

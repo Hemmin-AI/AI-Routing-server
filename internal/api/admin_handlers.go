@@ -18,6 +18,7 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/legal"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/openrouter"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
@@ -44,6 +45,7 @@ type AdminHandlers struct {
 	bodyStore   storage.BodyStore
 	adminNetMgr *AdminNetworkManager
 	discovery   *discovery.Client
+	openRouter  *openrouter.Client
 }
 
 func (h *AdminHandlers) WithPhase2(legalRepo *repository.LegalRepo, recorder *logging.Recorder, retention *logging.RetentionWorker) *AdminHandlers {
@@ -79,17 +81,18 @@ func NewAdminHandlers(
 	cipher storage.KeyCipher,
 ) *AdminHandlers {
 	return &AdminHandlers{
-		settings:  settings,
-		providers: providers,
-		groups:    groups,
-		users:     users,
-		keys:      keys,
-		billing:   billingSvc,
-		billRepo:  billRepo,
-		logs:      logs,
-		refresher: refresher,
-		cipher:    cipher,
-		discovery: discovery.NewClient(),
+		settings:   settings,
+		providers:  providers,
+		groups:     groups,
+		users:      users,
+		keys:       keys,
+		billing:    billingSvc,
+		billRepo:   billRepo,
+		logs:       logs,
+		refresher:  refresher,
+		cipher:     cipher,
+		discovery:  discovery.NewClient(),
+		openRouter: openrouter.NewClient(),
 	}
 }
 
@@ -855,6 +858,10 @@ func (h *AdminHandlers) CreateUpstreamModel(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	m.UpstreamModelID = strings.TrimSpace(m.UpstreamModelID)
+	if err := validateUpstreamPricing(&m); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
 	created, err := h.providers.CreateUpstreamModel(r.Context(), m)
 	if err != nil {
 		mapDomainError(w, err)
@@ -876,6 +883,10 @@ func (h *AdminHandlers) UpdateUpstreamModel(w http.ResponseWriter, r *http.Reque
 	}
 	m.ID = id
 	m.UpstreamModelID = strings.TrimSpace(m.UpstreamModelID)
+	if err := validateUpstreamPricing(&m); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
 	updated, err := h.providers.UpdateUpstreamModel(r.Context(), m)
 	if err != nil {
 		mapDomainError(w, err)

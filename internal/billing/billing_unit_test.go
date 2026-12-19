@@ -71,8 +71,8 @@ func TestPricingAndSimpleSum(t *testing.T) {
 		CacheReadNanoUSDPerMTok:         300_000_000,               // $0.30 / 1M
 		ReasoningNanoUSDPerMTok:         15 * domain.NanoUSDPerUSD,
 		LongContextThresholdTokens:      200_000,
-		LongContextInputNanoUSDPerMTok:  6 * domain.NanoUSDPerUSD,  // $6 / 1M
-		LongContextOutputNanoUSDPerMTok: 22_500_000_000,            // $22.50 / 1M
+		LongContextInputNanoUSDPerMTok:  6 * domain.NanoUSDPerUSD, // $6 / 1M
+		LongContextOutputNanoUSDPerMTok: 22_500_000_000,           // $22.50 / 1M
 	}
 
 	uStd := domain.UsageTokens{InputTokens: 100_000, OutputTokens: 10_000, ReasoningTokens: 2_000}
@@ -92,6 +92,52 @@ func TestPricingAndSimpleSum(t *testing.T) {
 	}
 }
 
+func TestPricingTiersMultiLevel(t *testing.T) {
+	model := domain.UpstreamModel{
+		InputNanoUSDPerMTok:     1 * domain.NanoUSDPerUSD,
+		OutputNanoUSDPerMTok:    5 * domain.NanoUSDPerUSD,
+		CacheReadNanoUSDPerMTok: 100_000_000,
+		PricingTiers: []domain.PricingTier{
+			{
+				MinPromptTokens:         128_000,
+				InputNanoUSDPerMTok:     2 * domain.NanoUSDPerUSD,
+				OutputNanoUSDPerMTok:    10 * domain.NanoUSDPerUSD,
+				CacheReadNanoUSDPerMTok: 200_000_000,
+			},
+			{
+				MinPromptTokens:      252_000,
+				InputNanoUSDPerMTok:  4 * domain.NanoUSDPerUSD,
+				OutputNanoUSDPerMTok: 20 * domain.NanoUSDPerUSD,
+				// CacheRead intentionally 0 -> inherits base $0.10/1M.
+			},
+		},
+	}
+
+	// Below the first tier: base rates.
+	rates := ResolvePricingRates(127_999, model)
+	if rates.InputNanoUSDPerMTok != 1_000_000_000 || rates.OutputNanoUSDPerMTok != 5_000_000_000 || rates.CacheReadNanoUSDPerMTok != 100_000_000 {
+		t.Fatalf("below tier: unexpected rates %+v", rates)
+	}
+
+	// At the first tier (>= threshold): first tier rates apply, including cache override.
+	rates = ResolvePricingRates(128_000, model)
+	if rates.InputNanoUSDPerMTok != 2_000_000_000 || rates.OutputNanoUSDPerMTok != 10_000_000_000 || rates.CacheReadNanoUSDPerMTok != 200_000_000 {
+		t.Fatalf("tier 1: unexpected rates %+v", rates)
+	}
+
+	// At the second tier: highest matching tier wins; zero cache rate inherits base.
+	rates = ResolvePricingRates(300_000, model)
+	if rates.InputNanoUSDPerMTok != 4_000_000_000 || rates.OutputNanoUSDPerMTok != 20_000_000_000 || rates.CacheReadNanoUSDPerMTok != 100_000_000 {
+		t.Fatalf("tier 2: unexpected rates %+v", rates)
+	}
+
+	// 0.3M input * $4 + 0.1M output * $20 + 0.5M cache read * $0.10 = $1.20 + $2.00 + $0.05 = $3.25
+	u := domain.UsageTokens{InputTokens: 300_000, OutputTokens: 100_000, CacheReadTokens: 500_000}
+	if cost := CalculateCostNanoUSD(u, model); cost != 3_250_000_000 {
+		t.Fatalf("tiered cost = %d, want 3250000000", cost)
+	}
+}
+
 func TestExchangeRateRefresherFallback(t *testing.T) {
 	ctx := context.Background()
 	pool, err := db.Connect(ctx, "postgres://airouter:airouter@127.0.0.1:5432/airouter_test?sslmode=disable")
@@ -105,9 +151,9 @@ func TestExchangeRateRefresherFallback(t *testing.T) {
 
 	settingsRepo := repository.NewSettingsRepo(pool)
 	_ = settingsRepo.SetMany(ctx, map[string]any{
-		"display_currency":  "KRW",
-		"exchange_rate_mode": "auto",
-		"auto_exchange_rate": "1350",
+		"display_currency":         "KRW",
+		"exchange_rate_mode":       "auto",
+		"auto_exchange_rate":       "1350",
 		"auto_exchange_rate_error": "",
 	})
 

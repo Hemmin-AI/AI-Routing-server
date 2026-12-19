@@ -19,27 +19,86 @@ func SimpleSumTokens(u domain.UsageTokens) int64 {
 	return sum
 }
 
-// CalculateCostNanoUSD computes total request cost in nano-USD (1 USD = 1e9 nano-USD)
-// using per-million-token rates and optional long-context tiered rates.
-func CalculateCostNanoUSD(u domain.UsageTokens, model domain.UpstreamModel) int64 {
-	inRate := model.InputNanoUSDPerMTok
-	outRate := model.OutputNanoUSDPerMTok
-	if model.LongContextThresholdTokens > 0 && u.InputTokens > model.LongContextThresholdTokens {
+// PricingRates are the effective per-million-token rates for a request after
+// applying any context-length pricing tier.
+type PricingRates struct {
+	InputNanoUSDPerMTok      int64
+	OutputNanoUSDPerMTok     int64
+	CacheReadNanoUSDPerMTok  int64
+	CacheWriteNanoUSDPerMTok int64
+	ReasoningNanoUSDPerMTok  int64
+	EmbeddingNanoUSDPerMTok  int64
+}
+
+// ResolvePricingRates selects the effective rates for a request with the given
+// input token count. When PricingTiers is non-empty, the highest tier whose
+// MinPromptTokens is <= the input token count overrides non-zero rate fields
+// (zero fields inherit the base rate). Legacy LongContextThresholdTokens fields
+// are honored when PricingTiers is empty.
+func ResolvePricingRates(inputTokens int64, model domain.UpstreamModel) PricingRates {
+	rates := PricingRates{
+		InputNanoUSDPerMTok:      model.InputNanoUSDPerMTok,
+		OutputNanoUSDPerMTok:     model.OutputNanoUSDPerMTok,
+		CacheReadNanoUSDPerMTok:  model.CacheReadNanoUSDPerMTok,
+		CacheWriteNanoUSDPerMTok: model.CacheWriteNanoUSDPerMTok,
+		ReasoningNanoUSDPerMTok:  model.ReasoningNanoUSDPerMTok,
+		EmbeddingNanoUSDPerMTok:  model.EmbeddingNanoUSDPerMTok,
+	}
+	if len(model.PricingTiers) > 0 {
+		var best *domain.PricingTier
+		for i := range model.PricingTiers {
+			t := &model.PricingTiers[i]
+			if t.MinPromptTokens > 0 && inputTokens >= t.MinPromptTokens {
+				if best == nil || t.MinPromptTokens > best.MinPromptTokens {
+					best = t
+				}
+			}
+		}
+		if best != nil {
+			if best.InputNanoUSDPerMTok > 0 {
+				rates.InputNanoUSDPerMTok = best.InputNanoUSDPerMTok
+			}
+			if best.OutputNanoUSDPerMTok > 0 {
+				rates.OutputNanoUSDPerMTok = best.OutputNanoUSDPerMTok
+			}
+			if best.CacheReadNanoUSDPerMTok > 0 {
+				rates.CacheReadNanoUSDPerMTok = best.CacheReadNanoUSDPerMTok
+			}
+			if best.CacheWriteNanoUSDPerMTok > 0 {
+				rates.CacheWriteNanoUSDPerMTok = best.CacheWriteNanoUSDPerMTok
+			}
+			if best.ReasoningNanoUSDPerMTok > 0 {
+				rates.ReasoningNanoUSDPerMTok = best.ReasoningNanoUSDPerMTok
+			}
+			if best.EmbeddingNanoUSDPerMTok > 0 {
+				rates.EmbeddingNanoUSDPerMTok = best.EmbeddingNanoUSDPerMTok
+			}
+		}
+		return rates
+	}
+	if model.LongContextThresholdTokens > 0 && inputTokens > model.LongContextThresholdTokens {
 		if model.LongContextInputNanoUSDPerMTok > 0 {
-			inRate = model.LongContextInputNanoUSDPerMTok
+			rates.InputNanoUSDPerMTok = model.LongContextInputNanoUSDPerMTok
 		}
 		if model.LongContextOutputNanoUSDPerMTok > 0 {
-			outRate = model.LongContextOutputNanoUSDPerMTok
+			rates.OutputNanoUSDPerMTok = model.LongContextOutputNanoUSDPerMTok
 		}
 	}
+	return rates
+}
+
+// CalculateCostNanoUSD computes total request cost in nano-USD (1 USD = 1e9 nano-USD)
+// using per-million-token rates and context-length pricing tiers.
+func CalculateCostNanoUSD(u domain.UsageTokens, model domain.UpstreamModel) int64 {
+	rates := ResolvePricingRates(u.InputTokens, model)
 
 	var total int64
-	total += tokenCostNanoUSD(u.InputTokens, inRate)
-	total += tokenCostNanoUSD(u.OutputTokens, outRate)
-	total += tokenCostNanoUSD(u.CacheReadTokens, model.CacheReadNanoUSDPerMTok)
-	total += tokenCostNanoUSD(u.CacheWriteTokens, model.CacheWriteNanoUSDPerMTok)
-	total += tokenCostNanoUSD(u.ReasoningTokens, model.ReasoningNanoUSDPerMTok)
-	total += tokenCostNanoUSD(u.EmbeddingTokens, model.EmbeddingNanoUSDPerMTok)
+	total += tokenCostNanoUSD(u.InputTokens, rates.InputNanoUSDPerMTok)
+	total += tokenCostNanoUSD(u.OutputTokens, rates.OutputNanoUSDPerMTok)
+	total += tokenCostNanoUSD(u.CacheReadTokens, rates.CacheReadNanoUSDPerMTok)
+	total += tokenCostNanoUSD(u.CacheWriteTokens, rates.CacheWriteNanoUSDPerMTok)
+	total += tokenCostNanoUSD(u.ReasoningTokens, rates.ReasoningNanoUSDPerMTok)
+	total += tokenCostNanoUSD(u.EmbeddingTokens, rates.EmbeddingNanoUSDPerMTok)
 	return total
 }
 

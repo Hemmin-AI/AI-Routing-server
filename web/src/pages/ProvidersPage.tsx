@@ -2,7 +2,16 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Download, Pencil, Plug, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
-import { api, APIError, type DiscoveredProviderModel, type ProviderInstance, type UpstreamModel } from '@/lib/api';
+import {
+  api,
+  APIError,
+  type DiscoveredProviderModel,
+  type OpenRouterCatalogModel,
+  type OpenRouterPricingApplyResult,
+  type PricingTier,
+  type ProviderInstance,
+  type UpstreamModel,
+} from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatMTokToUSDInput, parseUSDInputToMTokNano } from '@/lib/currency';
 import { formatAdapterLabel, formatAuthTypeLabel } from '@/lib/labels';
@@ -44,6 +53,44 @@ const EXAMPLE_HEADERS_JSON = `{
 interface KeyPoolDraft {
   label: string;
   api_key: string;
+}
+
+interface TierDraft {
+  min_tokens: string;
+  input: string;
+  output: string;
+  cache_read: string;
+  cache_write: string;
+  reasoning: string;
+}
+
+const EMPTY_TIER: TierDraft = {
+  min_tokens: '',
+  input: '0',
+  output: '0',
+  cache_read: '0',
+  cache_write: '0',
+  reasoning: '0',
+};
+
+function normalizeModelName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[._\s]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function tierToDraft(tier: PricingTier): TierDraft {
+  return {
+    min_tokens: String(tier.min_prompt_tokens),
+    input: formatMTokToUSDInput(tier.input_nano_usd_per_mtok),
+    output: formatMTokToUSDInput(tier.output_nano_usd_per_mtok),
+    cache_read: formatMTokToUSDInput(tier.cache_read_nano_usd_per_mtok),
+    cache_write: formatMTokToUSDInput(tier.cache_write_nano_usd_per_mtok),
+    reasoning: formatMTokToUSDInput(tier.reasoning_nano_usd_per_mtok),
+  };
 }
 
 export function ProvidersPage() {
@@ -93,10 +140,21 @@ export function ProvidersPage() {
   const [umCacheWrite, setUmCacheWrite] = useState('0');
   const [umReasoning, setUmReasoning] = useState('0');
   const [umEmbed, setUmEmbed] = useState('0');
-  const [umLongThresh, setUmLongThresh] = useState('0');
-  const [umLongIn, setUmLongIn] = useState('0');
-  const [umLongOut, setUmLongOut] = useState('0');
+  const [umTiers, setUmTiers] = useState<TierDraft[]>([]);
+  const [umError, setUmError] = useState('');
   const [umEnabled, setUmEnabled] = useState(true);
+
+  const [orCatalog, setOrCatalog] = useState<OpenRouterCatalogModel[]>([]);
+  const [orCatalogLoaded, setOrCatalogLoaded] = useState(false);
+  const [orPickerOpen, setOrPickerOpen] = useState(false);
+  const [orLoading, setOrLoading] = useState(false);
+  const [orError, setOrError] = useState('');
+  const [orSearch, setOrSearch] = useState('');
+  const [orNotice, setOrNotice] = useState('');
+  const [orBulkOpen, setOrBulkOpen] = useState(false);
+  const [orBulkBusy, setOrBulkBusy] = useState(false);
+  const [orBulkError, setOrBulkError] = useState('');
+  const [orBulkResult, setOrBulkResult] = useState<OpenRouterPricingApplyResult | null>(null);
 
   const [dmOpen, setDmOpen] = useState(false);
   const [dmProviderID, setDmProviderID] = useState('');
@@ -337,6 +395,72 @@ export function ProvidersPage() {
     }
   };
 
+  const loadOpenRouterCatalog = async (refresh = false) => {
+    setOrLoading(true);
+    setOrError('');
+    try {
+      const res = await api.adminOpenRouterModels(refresh);
+      setOrCatalog(res.models || []);
+      setOrCatalogLoaded(true);
+    } catch (err) {
+      setOrError(err instanceof APIError ? err.message : t('providers.orLoadFailed'));
+    } finally {
+      setOrLoading(false);
+    }
+  };
+
+  const resetUmDialogAux = () => {
+    setUmError('');
+    setOrPickerOpen(false);
+    setOrError('');
+    setOrNotice('');
+    setOrSearch('');
+  };
+
+  const openOpenRouterPicker = () => {
+    setOrPickerOpen(true);
+    setOrError('');
+    setOrNotice('');
+    setOrSearch(umCode);
+    if (!orCatalogLoaded) {
+      void loadOpenRouterCatalog();
+    }
+  };
+
+  const applyOpenRouterModel = (m: OpenRouterCatalogModel) => {
+    setUmIn(formatMTokToUSDInput(m.input_nano_usd_per_mtok));
+    setUmOut(formatMTokToUSDInput(m.output_nano_usd_per_mtok));
+    setUmCacheRead(formatMTokToUSDInput(m.cache_read_nano_usd_per_mtok));
+    setUmCacheWrite(formatMTokToUSDInput(m.cache_write_nano_usd_per_mtok));
+    setUmReasoning(formatMTokToUSDInput(m.reasoning_nano_usd_per_mtok));
+    setUmTiers((m.pricing_tiers || []).map(tierToDraft));
+    setOrNotice(t('providers.orAppliedNotice', { id: m.id }));
+    setOrPickerOpen(false);
+  };
+
+  const updateTier = (index: number, patch: Partial<TierDraft>) => {
+    setUmTiers((prev) => prev.map((tier, i) => (i === index ? { ...tier, ...patch } : tier)));
+  };
+
+  const addTier = () => setUmTiers((prev) => [...prev, { ...EMPTY_TIER }]);
+
+  const removeTier = (index: number) => setUmTiers((prev) => prev.filter((_, i) => i !== index));
+
+  const applyOpenRouterBulk = async () => {
+    setOrBulkBusy(true);
+    setOrBulkError('');
+    try {
+      const res = await api.applyOpenRouterPricing();
+      setOrBulkOpen(false);
+      setOrBulkResult(res);
+      await load();
+    } catch (err) {
+      setOrBulkError(err instanceof APIError ? err.message : t('providers.orBulkFailed'));
+    } finally {
+      setOrBulkBusy(false);
+    }
+  };
+
   const openNewUM = (providerID: string) => {
     setEditingUM(null);
     setUmProvID(providerID || providers[0]?.id || '');
@@ -348,10 +472,9 @@ export function ProvidersPage() {
     setUmCacheWrite('0');
     setUmReasoning('0');
     setUmEmbed('0');
-    setUmLongThresh('0');
-    setUmLongIn('0');
-    setUmLongOut('0');
+    setUmTiers([]);
     setUmEnabled(true);
+    resetUmDialogAux();
     setUmOpen(true);
   };
 
@@ -366,16 +489,55 @@ export function ProvidersPage() {
     setUmCacheWrite(formatMTokToUSDInput(u.cache_write_nano_usd_per_mtok));
     setUmReasoning(formatMTokToUSDInput(u.reasoning_nano_usd_per_mtok));
     setUmEmbed(formatMTokToUSDInput(u.embedding_nano_usd_per_mtok));
-    setUmLongThresh(String(u.long_context_threshold_tokens || 0));
-    setUmLongIn(formatMTokToUSDInput(u.long_context_input_nano_usd_per_mtok));
-    setUmLongOut(formatMTokToUSDInput(u.long_context_output_nano_usd_per_mtok));
+    const savedTiers: TierDraft[] =
+      u.pricing_tiers && u.pricing_tiers.length > 0
+        ? u.pricing_tiers.map(tierToDraft)
+        : u.long_context_threshold_tokens > 0
+          ? [
+              {
+                min_tokens: String(u.long_context_threshold_tokens),
+                input: formatMTokToUSDInput(u.long_context_input_nano_usd_per_mtok),
+                output: formatMTokToUSDInput(u.long_context_output_nano_usd_per_mtok),
+                cache_read: '0',
+                cache_write: '0',
+                reasoning: '0',
+              },
+            ]
+          : [];
+    setUmTiers(savedTiers);
     setUmEnabled(u.enabled);
+    resetUmDialogAux();
     setUmOpen(true);
   };
 
   const saveUM = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    setUmError('');
+    const tiers: PricingTier[] = [];
+    const seenMin = new Set<number>();
+    for (const tier of umTiers) {
+      const min = Number(tier.min_tokens);
+      if (tier.min_tokens.trim() === '' || !Number.isInteger(min) || min <= 0) {
+        setUmError(t('providers.tierThresholdInvalid'));
+        return;
+      }
+      if (seenMin.has(min)) {
+        setUmError(t('providers.tierThresholdDuplicate', { min }));
+        return;
+      }
+      seenMin.add(min);
+      tiers.push({
+        min_prompt_tokens: min,
+        input_nano_usd_per_mtok: parseUSDInputToMTokNano(tier.input),
+        output_nano_usd_per_mtok: parseUSDInputToMTokNano(tier.output),
+        cache_read_nano_usd_per_mtok: parseUSDInputToMTokNano(tier.cache_read),
+        cache_write_nano_usd_per_mtok: parseUSDInputToMTokNano(tier.cache_write),
+        reasoning_nano_usd_per_mtok: parseUSDInputToMTokNano(tier.reasoning),
+        embedding_nano_usd_per_mtok: 0,
+      });
+    }
+    tiers.sort((a, b) => a.min_prompt_tokens - b.min_prompt_tokens);
+    const firstTier = tiers[0];
     const payload = {
       provider_instance_id: umProvID,
       upstream_model_id: umCode,
@@ -386,9 +548,10 @@ export function ProvidersPage() {
       cache_write_nano_usd_per_mtok: parseUSDInputToMTokNano(umCacheWrite),
       reasoning_nano_usd_per_mtok: parseUSDInputToMTokNano(umReasoning),
       embedding_nano_usd_per_mtok: parseUSDInputToMTokNano(umEmbed),
-      long_context_threshold_tokens: Math.max(0, Math.round(Number(umLongThresh) || 0)),
-      long_context_input_nano_usd_per_mtok: parseUSDInputToMTokNano(umLongIn),
-      long_context_output_nano_usd_per_mtok: parseUSDInputToMTokNano(umLongOut),
+      pricing_tiers: tiers,
+      long_context_threshold_tokens: firstTier?.min_prompt_tokens ?? 0,
+      long_context_input_nano_usd_per_mtok: firstTier?.input_nano_usd_per_mtok ?? 0,
+      long_context_output_nano_usd_per_mtok: firstTier?.output_nano_usd_per_mtok ?? 0,
       enabled: umEnabled,
     };
     try {
@@ -400,9 +563,32 @@ export function ProvidersPage() {
       setUmOpen(false);
       await load();
     } catch (err) {
-      setError(err instanceof APIError ? err.message : 'Failed to save upstream model');
+      setUmError(err instanceof APIError ? err.message : t('providers.saveUpstreamFailed'));
     }
   };
+
+  // Derived OpenRouter catalogue filters for the picker.
+  const orQueryLower = orSearch.trim().toLowerCase();
+  const orQueryNorm = normalizeModelName(orSearch);
+  const orResults = orCatalog
+    .filter((m) => {
+      if (!orQueryLower && !orQueryNorm) return true;
+      return (
+        normalizeModelName(m.id).includes(orQueryNorm) ||
+        (m.name || '').toLowerCase().includes(orQueryLower)
+      );
+    })
+    .sort((a, b) => {
+      const an = normalizeModelName(a.id);
+      const bn = normalizeModelName(b.id);
+      const aExact = Boolean(orQueryNorm) && (an === orQueryNorm || an.endsWith(`/${orQueryNorm}`));
+      const bExact = Boolean(orQueryNorm) && (bn === orQueryNorm || bn.endsWith(`/${orQueryNorm}`));
+      if (aExact !== bExact) return aExact ? -1 : 1;
+      return a.id.localeCompare(b.id);
+    });
+  const orBulkUnmatched = orBulkResult
+    ? [...orBulkResult.unmatched_models, ...orBulkResult.ambiguous_models]
+    : [];
 
   return (
     <div className="space-y-6">
@@ -416,6 +602,18 @@ export function ProvidersPage() {
             <Button variant="outline" onClick={() => openDiscovery(providers[0].id)}>
               <Download className="h-4 w-4" />
               {t('providers.discoverModels')}
+            </Button>
+          )}
+          {canManageModels && tab === 'upstreams' && upstreams.length > 0 && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                setOrBulkError('');
+                setOrBulkOpen(true);
+              }}
+            >
+              <RefreshCw className="h-4 w-4" />
+              {t('providers.orBulkButton')}
             </Button>
           )}
           {canManageModels && tab === 'upstreams' && upstreams.length > 0 && providers.length > 0 && (
@@ -459,6 +657,30 @@ export function ProvidersPage() {
       {error && <Alert variant="destructive">{error}</Alert>}
       {compatNotice && <Alert variant="success">{compatNotice}</Alert>}
       {dmNotice && <Alert variant="success">{dmNotice}</Alert>}
+      {orBulkResult && (
+        <Alert variant={orBulkResult.matched > 0 ? 'success' : 'warning'}>
+          <div className="space-y-1 text-xs">
+            <div>
+              {t('providers.orBulkResult', {
+                matched: orBulkResult.matched,
+                unmatched: orBulkUnmatched.length,
+              })}
+            </div>
+            {orBulkUnmatched.length > 0 && (
+              <details>
+                <summary className="cursor-pointer">{t('providers.orBulkUnmatchedDetails')}</summary>
+                <ul className="mt-1 list-disc space-y-0.5 pl-5 font-mono text-[11px]">
+                  {orBulkUnmatched.map((m, idx) => (
+                    <li key={`${m}-${idx}`} className="break-all">
+                      {m}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        </Alert>
+      )}
 
       {tab === 'providers' && (
       <Card>
@@ -625,7 +847,14 @@ export function ProvidersPage() {
                 <TableRow key={u.id}>
                   <TableCell className="text-xs">{u.provider_name}</TableCell>
                   <TableCell className="font-mono text-xs">{u.upstream_model_id}</TableCell>
-                  <TableCell className="text-xs">${formatMTokToUSDInput(u.input_nano_usd_per_mtok)}</TableCell>
+                  <TableCell className="text-xs">
+                    <span>${formatMTokToUSDInput(u.input_nano_usd_per_mtok)}</span>
+                    {(u.pricing_tiers?.length ?? 0) > 0 && (
+                      <Badge variant="outline" className="ml-1.5 text-[10px]">
+                        {t('providers.tierCountBadge', { count: u.pricing_tiers?.length ?? 0 })}
+                      </Badge>
+                    )}
+                  </TableCell>
                   <TableCell className="text-xs">${formatMTokToUSDInput(u.output_nano_usd_per_mtok)}</TableCell>
                   <TableCell className="text-xs">${formatMTokToUSDInput(u.embedding_nano_usd_per_mtok)}</TableCell>
                   <TableCell>
@@ -1047,6 +1276,81 @@ export function ProvidersPage() {
               <Label>{t('providers.upstreamId')}</Label>
               <Input required value={umCode} onChange={(e) => setUmCode(e.target.value)} placeholder="claude-sonnet-4-5" />
             </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label>{t('providers.pricingSection')}</Label>
+              <Button type="button" variant="outline" size="sm" onClick={openOpenRouterPicker}>
+                <Download className="h-3.5 w-3.5" />
+                {t('providers.orFetchButton')}
+              </Button>
+            </div>
+            {orNotice && <Alert variant="success">{orNotice}</Alert>}
+            {orPickerOpen && (
+              <div className="space-y-2 rounded-md border p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label>{t('providers.orPickerTitle')}</Label>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => loadOpenRouterCatalog(true)}
+                    disabled={orLoading}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t('providers.orRefresh')}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">{t('providers.orPickerDesc')}</p>
+                {orError && <Alert variant="destructive">{orError}</Alert>}
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    className="pl-8"
+                    value={orSearch}
+                    onChange={(e) => setOrSearch(e.target.value)}
+                    placeholder={t('providers.orSearchPlaceholder')}
+                  />
+                </div>
+                {orLoading ? (
+                  <div className="py-4 text-center text-xs text-muted-foreground">{t('providers.orLoading')}</div>
+                ) : (
+                  <div className="max-h-56 divide-y overflow-y-auto rounded-md border">
+                    {orResults.length === 0 ? (
+                      <div className="p-3 text-center text-xs text-muted-foreground">{t('providers.orNoResults')}</div>
+                    ) : (
+                      orResults.slice(0, 80).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => applyOpenRouterModel(m)}
+                          className="w-full px-3 py-2 text-left hover:bg-muted/50"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="break-all font-mono text-xs">{m.id}</span>
+                            <span className="shrink-0 text-xs text-muted-foreground">
+                              ${formatMTokToUSDInput(m.input_nano_usd_per_mtok)} / $
+                              {formatMTokToUSDInput(m.output_nano_usd_per_mtok)}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                            <span className="break-all">{m.name}</span>
+                            {(m.pricing_tiers?.length ?? 0) > 0 && (
+                              <Badge variant="secondary" className="text-[10px]">
+                                {t('providers.orTierBadge', { count: m.pricing_tiers.length })}
+                              </Badge>
+                            )}
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+                {orResults.length > 80 && (
+                  <p className="text-[11px] text-muted-foreground">
+                    {t('providers.orMoreResults', { count: orResults.length })}
+                  </p>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>{t('providers.inputPrice')}</Label>
@@ -1073,20 +1377,99 @@ export function ProvidersPage() {
                 <Input type="number" step="0.0001" value={umEmbed} onChange={(e) => setUmEmbed(e.target.value)} />
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <Label className="text-xs">{t('providers.longThreshold')}</Label>
-                <Input type="number" value={umLongThresh} onChange={(e) => setUmLongThresh(e.target.value)} />
+            <div className="space-y-2 rounded-md border p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <Label>{t('providers.tierSection')}</Label>
+                  <p className="text-xs text-muted-foreground">{t('providers.tierSectionHelp')}</p>
+                </div>
+                <Button type="button" variant="outline" size="sm" onClick={addTier}>
+                  <Plus className="h-3.5 w-3.5" />
+                  {t('providers.addTier')}
+                </Button>
               </div>
-              <div>
-                <Label className="text-xs">{t('providers.longInputPrice')}</Label>
-                <Input type="number" step="0.0001" value={umLongIn} onChange={(e) => setUmLongIn(e.target.value)} />
-              </div>
-              <div>
-                <Label className="text-xs">{t('providers.longOutputPrice')}</Label>
-                <Input type="number" step="0.0001" value={umLongOut} onChange={(e) => setUmLongOut(e.target.value)} />
-              </div>
+              {umTiers.length === 0 ? (
+                <p className="text-xs text-muted-foreground">{t('providers.noTiers')}</p>
+              ) : (
+                umTiers.map((tier, idx) => (
+                  <div key={idx} className="space-y-2 rounded-md border bg-muted/20 p-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium">{t('providers.tierIndex', { n: idx + 1 })}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={t('common.delete')}
+                        title={t('common.delete')}
+                        onClick={() => removeTier(idx)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <div>
+                        <Label className="text-xs">{t('providers.tierThreshold')}</Label>
+                        <Input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={tier.min_tokens}
+                          onChange={(e) => updateTier(idx, { min_tokens: e.target.value })}
+                          placeholder={t('providers.tierThresholdPlaceholder')}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs">{t('providers.inputPrice')}</Label>
+                        <Input
+                          type="number"
+                          step="0.0001"
+                          value={tier.input}
+                          onChange={(e) => updateTier(idx, { input: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs">{t('providers.outputPrice')}</Label>
+                        <Input
+                          type="number"
+                          step="0.0001"
+                          value={tier.output}
+                          onChange={(e) => updateTier(idx, { output: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs">{t('providers.cacheReadPrice')}</Label>
+                        <Input
+                          type="number"
+                          step="0.0001"
+                          value={tier.cache_read}
+                          onChange={(e) => updateTier(idx, { cache_read: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs">{t('providers.cacheWritePrice')}</Label>
+                        <Input
+                          type="number"
+                          step="0.0001"
+                          value={tier.cache_write}
+                          onChange={(e) => updateTier(idx, { cache_write: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <Label className="text-xs">{t('providers.reasoningPrice')}</Label>
+                        <Input
+                          type="number"
+                          step="0.0001"
+                          value={tier.reasoning}
+                          onChange={(e) => updateTier(idx, { reasoning: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+              {umTiers.length > 0 && <p className="text-[11px] text-muted-foreground">{t('providers.tierInheritHelp')}</p>}
             </div>
+            {umError && <Alert variant="destructive">{umError}</Alert>}
             <div className="flex items-center gap-2">
               <Switch checked={umEnabled} onCheckedChange={setUmEnabled} />
               <Label>{t('common.enabled')}</Label>
@@ -1098,6 +1481,26 @@ export function ProvidersPage() {
               <Button type="submit">{t('common.save')}</Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={orBulkOpen} onOpenChange={setOrBulkOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('providers.orBulkTitle')}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">{t('providers.orBulkDesc')}</p>
+            {orBulkError && <Alert variant="destructive">{orBulkError}</Alert>}
+            <div className="flex justify-end gap-2 pt-1">
+              <Button type="button" variant="outline" onClick={() => setOrBulkOpen(false)} disabled={orBulkBusy}>
+                {t('common.cancel')}
+              </Button>
+              <Button type="button" onClick={applyOpenRouterBulk} disabled={orBulkBusy}>
+                {orBulkBusy ? t('common.loading') : t('providers.orBulkConfirm')}
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

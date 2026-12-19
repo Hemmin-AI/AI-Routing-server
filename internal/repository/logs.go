@@ -606,6 +606,222 @@ type UserUsageStats struct {
 	ByOrigin []OriginUsageStat `json:"by_origin"`
 }
 
+type AdminOverviewTotals struct {
+	Requests     int64 `json:"requests"`
+	Success      int64 `json:"success"`
+	Error        int64 `json:"error"`
+	Aborted      int64 `json:"aborted"`
+	TotalTokens  int64 `json:"total_tokens"`
+	CostNanoUSD  int64 `json:"cost_nano_usd"`
+	AvgLatencyMS int64 `json:"avg_latency_ms"`
+}
+
+type AdminOverviewTrendPoint struct {
+	Bucket      time.Time `json:"bucket"`
+	Requests    int64     `json:"requests"`
+	Error       int64     `json:"error"`
+	TotalTokens int64     `json:"total_tokens"`
+	CostNanoUSD int64     `json:"cost_nano_usd"`
+}
+
+type AdminOverviewError struct {
+	ID             uuid.UUID `json:"id"`
+	RequestID      string    `json:"request_id"`
+	CreatedAt      time.Time `json:"created_at"`
+	Status         string    `json:"status"`
+	HTTPStatus     int       `json:"http_status"`
+	ErrorCode      string    `json:"error_code"`
+	RequestedModel string    `json:"requested_model"`
+	UserID         uuid.UUID `json:"user_id"`
+	UserEmail      string    `json:"user_email"`
+	ProviderName   string    `json:"provider_name"`
+	LatencyMS      int       `json:"latency_ms"`
+	CostNanoUSD    int64     `json:"cost_nano_usd"`
+}
+
+type AdminProviderUsageStat struct {
+	ProviderInstanceID uuid.UUID  `json:"provider_instance_id"`
+	ProviderName       string     `json:"provider_name"`
+	Requests           int64      `json:"requests"`
+	Errors             int64      `json:"errors"`
+	LastErrorAt        *time.Time `json:"last_error_at,omitempty"`
+}
+
+type AdminOverviewStats struct {
+	Totals       AdminOverviewTotals       `json:"totals"`
+	Trend        []AdminOverviewTrendPoint `json:"trend"`
+	ByModel      []ModelUsageStat          `json:"by_model"`
+	RecentErrors []AdminOverviewError      `json:"recent_errors"`
+	Providers    []AdminProviderUsageStat  `json:"providers"`
+}
+
+// GetAdminOverviewStats aggregates request logs for the admin operations
+// dashboard, optionally scoped to a set of policy groups.
+func (r *LogRepo) GetAdminOverviewStats(ctx context.Context, scope *domain.AdminLogScope, from, to *time.Time, granularity string) (AdminOverviewStats, error) {
+	out := AdminOverviewStats{
+		Trend:        []AdminOverviewTrendPoint{},
+		ByModel:      []ModelUsageStat{},
+		RecentErrors: []AdminOverviewError{},
+		Providers:    []AdminProviderUsageStat{},
+	}
+	if scope != nil && !scope.AllowAll && len(scope.AllowedGroupIDs) == 0 {
+		return out, nil
+	}
+	whereSQL, args := buildLogWhere(LogFilter{Scope: scope, From: from, To: to})
+
+	if err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*),
+		       COUNT(*) FILTER (WHERE l.status = 'success'),
+		       COUNT(*) FILTER (WHERE l.status = 'error'),
+		       COUNT(*) FILTER (WHERE l.status = 'aborted'),
+		       COALESCE(SUM(l.total_tokens), 0),
+		       COALESCE(SUM(l.cost_nano_usd), 0),
+		       COALESCE(ROUND(AVG(l.latency_ms))::bigint, 0)
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+	`+whereSQL, args...).Scan(
+		&out.Totals.Requests,
+		&out.Totals.Success,
+		&out.Totals.Error,
+		&out.Totals.Aborted,
+		&out.Totals.TotalTokens,
+		&out.Totals.CostNanoUSD,
+		&out.Totals.AvgLatencyMS,
+	); err != nil {
+		return AdminOverviewStats{}, err
+	}
+
+	gran := "day"
+	if granularity == "hour" {
+		gran = "hour"
+	}
+	trendQuery := fmt.Sprintf(`
+		SELECT date_trunc('%s', l.created_at) AS bucket,
+		       COUNT(*),
+		       COUNT(*) FILTER (WHERE l.status <> 'success'),
+		       COALESCE(SUM(l.total_tokens), 0),
+		       COALESCE(SUM(l.cost_nano_usd), 0)
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+		%s
+		GROUP BY bucket
+		ORDER BY bucket ASC
+	`, gran, whereSQL)
+	trendRows, err := r.pool.Query(ctx, trendQuery, args...)
+	if err != nil {
+		return AdminOverviewStats{}, err
+	}
+	for trendRows.Next() {
+		var pt AdminOverviewTrendPoint
+		if err := trendRows.Scan(&pt.Bucket, &pt.Requests, &pt.Error, &pt.TotalTokens, &pt.CostNanoUSD); err != nil {
+			trendRows.Close()
+			return AdminOverviewStats{}, err
+		}
+		out.Trend = append(out.Trend, pt)
+	}
+	if err := trendRows.Err(); err != nil {
+		trendRows.Close()
+		return AdminOverviewStats{}, err
+	}
+	trendRows.Close()
+
+	modelRows, err := r.pool.Query(ctx, `
+		SELECT l.requested_model, COUNT(*), COALESCE(SUM(l.total_tokens), 0), COALESCE(SUM(l.cost_nano_usd), 0)
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+	`+whereSQL+`
+		GROUP BY l.requested_model
+		ORDER BY COUNT(*) DESC, COALESCE(SUM(l.total_tokens), 0) DESC, l.requested_model ASC
+		LIMIT 8
+	`, args...)
+	if err != nil {
+		return AdminOverviewStats{}, err
+	}
+	for modelRows.Next() {
+		var stat ModelUsageStat
+		if err := modelRows.Scan(&stat.Model, &stat.Requests, &stat.TotalTokens, &stat.CostNanoUSD); err != nil {
+			modelRows.Close()
+			return AdminOverviewStats{}, err
+		}
+		out.ByModel = append(out.ByModel, stat)
+	}
+	if err := modelRows.Err(); err != nil {
+		modelRows.Close()
+		return AdminOverviewStats{}, err
+	}
+	modelRows.Close()
+
+	errorWhere := whereSQL
+	if errorWhere == "" {
+		errorWhere = "WHERE l.status <> 'success'"
+	} else {
+		errorWhere += " AND l.status <> 'success'"
+	}
+	errorRows, err := r.pool.Query(ctx, `
+		SELECT l.id, l.request_id, l.created_at, l.status, l.http_status, COALESCE(l.error_code, ''),
+		       l.requested_model, l.user_id, COALESCE(u.email, ''), COALESCE(l.provider_name, ''),
+		       l.latency_ms, l.cost_nano_usd
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+		`+errorWhere+`
+		ORDER BY l.created_at DESC
+		LIMIT 5
+	`, args...)
+	if err != nil {
+		return AdminOverviewStats{}, err
+	}
+	for errorRows.Next() {
+		var e AdminOverviewError
+		if err := errorRows.Scan(
+			&e.ID, &e.RequestID, &e.CreatedAt, &e.Status, &e.HTTPStatus, &e.ErrorCode,
+			&e.RequestedModel, &e.UserID, &e.UserEmail, &e.ProviderName,
+			&e.LatencyMS, &e.CostNanoUSD,
+		); err != nil {
+			errorRows.Close()
+			return AdminOverviewStats{}, err
+		}
+		out.RecentErrors = append(out.RecentErrors, e)
+	}
+	if err := errorRows.Err(); err != nil {
+		errorRows.Close()
+		return AdminOverviewStats{}, err
+	}
+	errorRows.Close()
+
+	providerWhere := whereSQL
+	if providerWhere == "" {
+		providerWhere = "WHERE l.provider_instance_id IS NOT NULL"
+	} else {
+		providerWhere += " AND l.provider_instance_id IS NOT NULL"
+	}
+	providerRows, err := r.pool.Query(ctx, `
+		SELECT l.provider_instance_id, COALESCE(MAX(l.provider_name), ''), COUNT(*),
+		       COUNT(*) FILTER (WHERE l.status <> 'success'),
+		       COALESCE(EXTRACT(EPOCH FROM MAX(l.created_at) FILTER (WHERE l.status <> 'success')), 0)::bigint
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+		`+providerWhere+`
+		GROUP BY l.provider_instance_id
+	`, args...)
+	if err != nil {
+		return AdminOverviewStats{}, err
+	}
+	defer providerRows.Close()
+	for providerRows.Next() {
+		var stat AdminProviderUsageStat
+		var lastErrEpoch int64
+		if err := providerRows.Scan(&stat.ProviderInstanceID, &stat.ProviderName, &stat.Requests, &stat.Errors, &lastErrEpoch); err != nil {
+			return AdminOverviewStats{}, err
+		}
+		if lastErrEpoch > 0 {
+			t := time.Unix(lastErrEpoch, 0).UTC()
+			stat.LastErrorAt = &t
+		}
+		out.Providers = append(out.Providers, stat)
+	}
+	return out, providerRows.Err()
+}
+
 // GetUserUsageStats aggregates a user's request logs for a time range, grouped
 // by model and by call origin (API key vs session playground).
 func (r *LogRepo) GetUserUsageStats(ctx context.Context, userID uuid.UUID, from, to *time.Time) (UserUsageStats, error) {

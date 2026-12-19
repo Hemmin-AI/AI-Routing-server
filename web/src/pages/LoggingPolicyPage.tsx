@@ -402,10 +402,18 @@ export function LoggingPolicyPage() {
     { id: 'masking', label: t('logging.tabMasking'), dirty: maskingDirty },
   ];
 
+  const pageHeading =
+    tab === 'retention' ? t('nav.retentionDelete') : tab === 'masking' ? t('nav.maskingPolicy') : t('logging.title');
+  const loggingMode = settings.log_force_enabled
+    ? 'force'
+    : settings.log_user_opt_in_allowed
+      ? 'optin'
+      : 'none';
+
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
-        <h1 className="text-2xl font-bold">{t('logging.title')}</h1>
+        <h1 className="text-2xl font-bold">{pageHeading}</h1>
         <p className="text-sm text-muted-foreground mt-1">{t('logging.subtitle')}</p>
       </div>
 
@@ -436,45 +444,90 @@ export function LoggingPolicyPage() {
               <CardTitle>{t('logging.policyCardTitle')}</CardTitle>
               <CardDescription>{t('logging.policyCardDesc')}</CardDescription>
             </CardHeader>
-            <CardContent className="space-y-3">
-              {[
-                {
-                  key: 'log_force_enabled' as const,
-                  title: t('logging.policy1Title'),
-                  desc: t('logging.policy1Desc'),
-                },
-                {
-                  key: 'log_user_opt_in_allowed' as const,
-                  title: t('logging.policy2Title'),
-                  desc: t('logging.policy2Desc'),
-                },
-                {
-                  key: 'log_self_view_allowed' as const,
-                  title: t('logging.policy4Title'),
-                  desc: t('logging.policy4Desc'),
-                },
-                {
-                  key: 'log_self_delete_allowed' as const,
-                  title: t('logging.policy5Title'),
-                  desc: t('logging.policy5Desc'),
-                },
-                {
-                  key: 'log_self_usage_allowed' as const,
-                  title: t('logging.policy6Title'),
-                  desc: t('logging.policy6Desc'),
-                },
-              ].map((item) => (
-                <div key={item.key} className="flex items-center justify-between gap-4 border rounded-md p-3">
-                  <div>
-                    <Label>{item.title}</Label>
-                    <div className="text-xs text-muted-foreground mt-0.5">{item.desc}</div>
-                  </div>
-                  <Switch
-                    checked={settings[item.key]}
-                    onCheckedChange={(v) => setSettings({ ...settings, [item.key]: v })}
-                  />
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold">{t('logging.modeTitle')}</Label>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {[
+                    {
+                      id: 'force' as const,
+                      title: t('logging.policy1Title'),
+                      desc: t('logging.policy1Desc'),
+                    },
+                    {
+                      id: 'optin' as const,
+                      title: t('logging.policy2Title'),
+                      desc: t('logging.policy2Desc'),
+                    },
+                    {
+                      id: 'none' as const,
+                      title: t('logging.modeNoneTitle'),
+                      desc: t('logging.modeNoneDesc'),
+                    },
+                  ].map((option) => (
+                    <label
+                      key={option.id}
+                      className={`flex cursor-pointer items-start gap-2 rounded-md border p-3 transition-colors ${
+                        loggingMode === option.id ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="logging-mode"
+                        className="mt-0.5"
+                        checked={loggingMode === option.id}
+                        onChange={() => {
+                          if (option.id === 'force') {
+                            setSettings({ ...settings, log_force_enabled: true });
+                          } else if (option.id === 'optin') {
+                            setSettings({ ...settings, log_force_enabled: false, log_user_opt_in_allowed: true });
+                          } else {
+                            setSettings({ ...settings, log_force_enabled: false, log_user_opt_in_allowed: false });
+                          }
+                        }}
+                      />
+                      <span>
+                        <span className="block text-xs font-medium">{option.title}</span>
+                        <span className="block text-[11px] text-muted-foreground leading-snug">{option.desc}</span>
+                      </span>
+                    </label>
+                  ))}
                 </div>
-              ))}
+                {settings.log_force_enabled && settings.log_user_opt_in_allowed && (
+                  <p className="text-[11px] text-muted-foreground">{t('logging.optInIgnoredByForce')}</p>
+                )}
+              </div>
+
+              <div className="space-y-3 border-t pt-3">
+                {[
+                  {
+                    key: 'log_self_view_allowed' as const,
+                    title: t('logging.policy4Title'),
+                    desc: t('logging.policy4Desc'),
+                  },
+                  {
+                    key: 'log_self_delete_allowed' as const,
+                    title: t('logging.policy5Title'),
+                    desc: t('logging.policy5Desc'),
+                  },
+                  {
+                    key: 'log_self_usage_allowed' as const,
+                    title: t('logging.policy6Title'),
+                    desc: t('logging.policy6Desc'),
+                  },
+                ].map((item) => (
+                  <div key={item.key} className="flex items-center justify-between gap-4 border rounded-md p-3">
+                    <div>
+                      <Label>{item.title}</Label>
+                      <div className="text-xs text-muted-foreground mt-0.5">{item.desc}</div>
+                    </div>
+                    <Switch
+                      checked={settings[item.key]}
+                      onCheckedChange={(v) => setSettings({ ...settings, [item.key]: v })}
+                    />
+                  </div>
+                ))}
+              </div>
             </CardContent>
           </Card>
           <div className="flex justify-end">

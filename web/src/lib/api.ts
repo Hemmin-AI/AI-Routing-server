@@ -112,10 +112,61 @@ export interface UserUsageStats {
   by_origin: OriginUsageStat[];
 }
 
+export interface AdminOverviewTotals {
+  requests: number;
+  success: number;
+  error: number;
+  aborted: number;
+  total_tokens: number;
+  cost_nano_usd: number;
+  avg_latency_ms: number;
+}
+
+export interface AdminOverviewTrendPoint {
+  bucket: string;
+  requests: number;
+  error: number;
+  total_tokens: number;
+  cost_nano_usd: number;
+}
+
+export interface AdminOverviewError {
+  id: string;
+  request_id: string;
+  created_at: string;
+  status: string;
+  http_status: number;
+  error_code: string;
+  requested_model: string;
+  user_id: string;
+  user_email: string;
+  provider_name: string;
+  latency_ms: number;
+  cost_nano_usd: number;
+}
+
+export interface AdminOverviewProvider {
+  id: string;
+  name: string;
+  enabled: boolean;
+  requests: number;
+  errors: number;
+  last_error_at?: string;
+}
+
+export interface AdminOverviewData {
+  totals: AdminOverviewTotals;
+  trend: AdminOverviewTrendPoint[];
+  by_model: ModelUsageStat[];
+  recent_errors: AdminOverviewError[];
+  providers: AdminOverviewProvider[];
+}
+
 export interface AdminSummaryResponse {
   summary: UsageTotals;
   shared_usage?: UsageTotals;
   byok_usage?: UsageTotals;
+  overview?: AdminOverviewData;
   user_count: number;
   provider_count: number;
   upstream_model_count: number;
@@ -777,7 +828,8 @@ export const api = {
   myLogBody: (id: string) => request<{ body: StoredConversationPayload }>(`/me/logs/${id}/body`),
   softDeleteMyLog: (id: string) => request<{ ok: boolean }>(`/me/logs/${id}`, { method: 'DELETE' }),
 
-  adminSummary: () => request<AdminSummaryResponse>('/admin/usage/summary'),
+  adminSummary: (params?: URLSearchParams) =>
+    request<AdminSummaryResponse>(`/admin/usage/summary${params && params.toString() ? `?${params.toString()}` : ''}`),
   adminSettings: () => request<SystemSettings>('/admin/settings'),
   updateAdminSettings: (body: Partial<SystemSettings>) =>
     request<SystemSettings>('/admin/settings', { method: 'PUT', body: JSON.stringify(body) }),

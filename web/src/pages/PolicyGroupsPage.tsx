@@ -452,6 +452,32 @@ export function PolicyGroupsPage() {
     { key: 'usage', label: t('logging.policy6Title'), val: logSelfUsageOv, set: setLogSelfUsageOv, sysVal: systemSettings?.log_self_usage_allowed },
   ];
 
+  const effectiveForce =
+    logForceOv === 'inherit' ? Boolean(systemSettings?.log_force_enabled) : logForceOv === 'true';
+  const effectiveOptIn =
+    logUserChoiceOv === 'inherit' ? Boolean(systemSettings?.log_user_opt_in_allowed) : logUserChoiceOv === 'true';
+  const effectiveLoggingSummary = effectiveForce
+    ? t('logging.policy1Title')
+    : effectiveOptIn
+      ? t('logging.policy2Title')
+      : t('logging.modeNoneTitle');
+  const effectiveByokSummary = !byokPermissionEnabled
+    ? t('groups.effectiveByokNoPermission')
+    : byokGloballyDisabled
+      ? t('groups.effectiveByokGlobalOff')
+      : t('groups.effectiveByokAllowed');
+  const activeModelCount = models.filter((m) => m.enabled).length;
+  const effectiveModelsSummary = allowAllModels
+    ? t('groups.effectiveModelsAll', { count: activeModelCount })
+    : t('groups.modelCount', { count: allowedModelIDs.length });
+  const quotaPreviewNum = Number(quotaInput);
+  const effectiveQuotaSummary =
+    quotaPreset === 'unlimited'
+      ? t('common.unlimited')
+      : quotaPreset === 'none'
+        ? t('groups.quotaNone')
+        : `${quotaMode === 'tokens' ? `${formatTokens(Number.isFinite(quotaPreviewNum) ? quotaPreviewNum : 0)} ${t('common.tokens')}` : formatCost(usdToNanoUSD(Number.isFinite(quotaPreviewNum) ? quotaPreviewNum : 0), display)} · ${formatResetCycleLabel(t, resetCycle, Number(resetDayInput) || 1, Number(resetIntervalInput) || 30)}`;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -687,6 +713,28 @@ export function PolicyGroupsPage() {
             ))}
           </div>
 
+          <div className="mb-4 rounded-md border bg-muted/20 p-3">
+            <div className="mb-2 text-xs font-semibold">{t('groups.effectiveSummaryTitle')}</div>
+            <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 text-[11px] sm:grid-cols-2">
+              <div className="flex items-start justify-between gap-2">
+                <dt className="text-muted-foreground">{t('groups.effectiveLoggingLabel')}</dt>
+                <dd className="text-right font-medium">{effectiveLoggingSummary}</dd>
+              </div>
+              <div className="flex items-start justify-between gap-2">
+                <dt className="text-muted-foreground">{t('groups.effectiveByokLabel')}</dt>
+                <dd className="text-right font-medium">{effectiveByokSummary}</dd>
+              </div>
+              <div className="flex items-start justify-between gap-2">
+                <dt className="text-muted-foreground">{t('groups.effectiveModelsLabel')}</dt>
+                <dd className="text-right font-medium">{effectiveModelsSummary}</dd>
+              </div>
+              <div className="flex items-start justify-between gap-2">
+                <dt className="text-muted-foreground">{t('groups.effectiveQuotaLabel')}</dt>
+                <dd className="text-right font-medium">{effectiveQuotaSummary}</dd>
+              </div>
+            </dl>
+          </div>
+
           <form onSubmit={handleSave} className="space-y-4">
             {step === 0 && (
               <div className="space-y-3">
@@ -858,6 +906,13 @@ export function PolicyGroupsPage() {
                   )}
                 </div>
 
+                <p className="text-[11px] text-muted-foreground">
+                  {t('groups.timezoneHint')}{' '}
+                  <Link to="/admin/settings" className="underline font-medium">
+                    {t('groups.goTimezoneSettings')}
+                  </Link>
+                </p>
+
                 <div className="space-y-1.5">
                   <Label>{t('groups.rpmLimit')}</Label>
                   <label className="flex items-center gap-2 text-xs cursor-pointer">
@@ -979,7 +1034,7 @@ export function PolicyGroupsPage() {
                           <div className="space-y-1">
                             <div>{t('groups.byokGlobalDisabledWarning')}</div>
                             {hasPermission('admin.settings') && (
-                              <Link to="/admin/routing" className="underline font-medium">
+                              <Link to="/admin/routing?tab=byok" className="underline font-medium">
                                 {t('groups.goToRoutingPolicy')}
                               </Link>
                             )}

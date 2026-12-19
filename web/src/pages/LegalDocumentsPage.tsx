@@ -183,12 +183,25 @@ export function LegalDocumentsPage() {
       {notice && <Alert variant="success">{notice}</Alert>}
 
       <Card>
-        <CardContent className="pt-6 flex items-center justify-between gap-4">
-          <div>
-            <div className="font-semibold text-sm">{t('legal.masterToggleTitle')}</div>
-            <div className="text-xs text-muted-foreground mt-0.5">{t('legal.masterToggleDesc')}</div>
+        <CardContent className="pt-6 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <div className="font-semibold text-sm">{t('legal.masterToggleTitle')}</div>
+              <div className="text-xs text-muted-foreground mt-0.5">{t('legal.masterToggleDesc')}</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge variant={legalEnabled ? 'success' : 'secondary'}>
+                {legalEnabled ? t('legal.masterAppliedOn') : t('legal.masterAppliedOff')}
+              </Badge>
+              <Switch
+                aria-label={t('legal.masterToggleTitle')}
+                checked={legalEnabled}
+                onCheckedChange={toggleLegalMaster}
+              />
+            </div>
           </div>
-          <Switch checked={legalEnabled} onCheckedChange={toggleLegalMaster} />
+          <p className="text-xs text-muted-foreground border-t pt-2">{t('legal.masterScopeNote')}</p>
+          {!legalEnabled && <Alert variant="warning">{t('legal.masterOffDocsNote')}</Alert>}
         </CardContent>
       </Card>
 
@@ -219,6 +232,7 @@ export function LegalDocumentsPage() {
                 <TableHead>{t('legal.version')}</TableHead>
                 <TableHead>{t('legal.requirement')}</TableHead>
                 <TableHead>{t('common.status')}</TableHead>
+                <TableHead>{t('legal.appliedStatusCol')}</TableHead>
                 <TableHead>{t('common.actions')}</TableHead>
               </TableRow>
             </TableHeader>
@@ -246,6 +260,17 @@ export function LegalDocumentsPage() {
                     <TableCell>
                       <Badge variant={d.enabled ? 'success' : 'secondary'}>
                         {d.enabled ? t('common.enabled') : t('common.disabled')}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={legalEnabled && d.enabled ? (d.is_required ? 'warning' : 'success') : 'secondary'}>
+                        {!legalEnabled
+                          ? t('legal.appliedGlobalDisabled')
+                          : !d.enabled
+                            ? t('common.disabled')
+                            : d.is_required
+                              ? t('legal.appliedRequired')
+                              : t('legal.appliedOptional')}
                       </Badge>
                     </TableCell>
                     <TableCell className="flex gap-1.5">

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, FileCheck, Globe, KeyRound, Network, ShieldCheck } from 'lucide-react';
-import { api, APIError, type SystemSettings } from '@/lib/api';
+import { api, APIError, type PolicyGroup, type SystemSettings } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -14,6 +14,8 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
+import { formatCost } from '@/lib/currency';
+import { formatTokens } from '@/lib/utils';
 
 type AuthSectionTab = 'signup' | 'totp' | 'oidc' | 'saml' | 'network';
 
@@ -46,13 +48,14 @@ function sameStringList(a: string[] | undefined, b: string[] | undefined): boole
 
 export function AuthSecurityPage() {
   const { t } = useTranslation();
-  const { refreshProfile } = useAuth();
+  const { display, refreshProfile } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<AuthSectionTab>(() => parseTab(searchParams.get('tab')));
   const [pendingTab, setPendingTab] = useState<AuthSectionTab | null>(null);
 
   const [savedSettings, setSavedSettings] = useState<SystemSettings | null>(null);
   const [draft, setDraft] = useState<SystemSettings | null>(null);
+  const [defaultUserGroup, setDefaultUserGroup] = useState<PolicyGroup | null>(null);
   const [domainsText, setDomainsText] = useState('');
   const [cidrsText, setCidrsText] = useState('');
   const [oidcClientSecret, setOidcClientSecret] = useState('');
@@ -89,6 +92,16 @@ export function AuthSecurityPage() {
   useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
+
+  useEffect(() => {
+    api
+      .adminPolicyGroups()
+      .then((res) => {
+        const groups = res.policy_groups || [];
+        setDefaultUserGroup(groups.find((g) => g.is_default_group) || groups.find((g) => g.slug === 'user') || null);
+      })
+      .catch(() => setDefaultUserGroup(null));
+  }, []);
 
   const dirtyByTab = useMemo<Record<AuthSectionTab, boolean>>(() => {
     if (!savedSettings || !draft) {
@@ -385,6 +398,31 @@ export function AuthSecurityPage() {
       activeBadge: savedSettings.admin_network_mode !== 'same_port',
     },
   ];
+  const activeGroup = tab === 'signup' || tab === 'totp' ? 'signup' : tab === 'oidc' || tab === 'saml' ? 'sso' : 'network';
+  const primaryTabs: Array<{ id: 'signup' | 'sso' | 'network'; label: string; target: AuthSectionTab; active: boolean }> = [
+    { id: 'signup', label: t('authSecurity.groupSignup'), target: 'signup', active: activeGroup === 'signup' },
+    { id: 'sso', label: t('authSecurity.groupSSO'), target: 'oidc', active: activeGroup === 'sso' },
+    { id: 'network', label: t('authSecurity.groupNetwork'), target: 'network', active: activeGroup === 'network' },
+  ];
+  const subTabs =
+    activeGroup === 'signup'
+      ? tabs.filter((item) => item.id === 'signup' || item.id === 'totp')
+      : activeGroup === 'sso'
+        ? tabs.filter((item) => item.id === 'oidc' || item.id === 'saml')
+        : [];
+  const groupQuotaLabel = defaultUserGroup
+    ? defaultUserGroup.quota_mode === 'unlimited'
+      ? t('common.unlimited')
+      : defaultUserGroup.quota_mode === 'tokens'
+        ? `${formatTokens(defaultUserGroup.quota_limit)} ${t('common.tokens')}`
+        : formatCost(defaultUserGroup.quota_limit, display)
+    : '';
+  const ssoDefaultGroupDesc = defaultUserGroup
+    ? t('authSecurity.autoCreateUsersDescDynamic', {
+        group: defaultUserGroup.name,
+        quota: groupQuotaLabel,
+      })
+    : t('authSecurity.autoCreateUsersDesc');
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -396,36 +434,56 @@ export function AuthSecurityPage() {
       {error && <Alert variant="destructive">{error}</Alert>}
       {savedNotice && <Alert variant="success">{savedNotice}</Alert>}
 
-      <div className="flex flex-wrap gap-2">
-        {tabs.map((item) => {
-          const Icon = item.icon;
-          const isDirty = dirtyByTab[item.id];
-          return (
-            <Button
-              key={item.id}
-              type="button"
-              size="sm"
-              variant={tab === item.id ? 'default' : 'outline'}
-              onClick={() => requestTabChange(item.id)}
-              className="relative"
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {item.label}
-              {item.activeBadge && (
-                <Badge variant={tab === item.id ? 'secondary' : 'success'} className="ml-1 text-[10px]">
-                  ON
-                </Badge>
-              )}
-              {isDirty && (
-                <span
-                  title={t('authSecurity.unsavedBadge')}
-                  className="ml-1 inline-block h-2 w-2 rounded-full bg-amber-500"
-                />
-              )}
-            </Button>
-          );
-        })}
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('authSecurity.title')}>
+        {primaryTabs.map((item) => (
+          <Button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={item.active}
+            size="sm"
+            variant={item.active ? 'default' : 'outline'}
+            onClick={() => requestTabChange(item.target)}
+          >
+            {item.label}
+          </Button>
+        ))}
       </div>
+
+      {subTabs.length > 1 && (
+        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={t('authSecurity.title')}>
+          {subTabs.map((item) => {
+            const Icon = item.icon;
+            const isDirty = dirtyByTab[item.id];
+            return (
+              <Button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                size="sm"
+                variant={tab === item.id ? 'default' : 'outline'}
+                onClick={() => requestTabChange(item.id)}
+                className="relative"
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {item.label}
+                {item.activeBadge && (
+                  <Badge variant={tab === item.id ? 'secondary' : 'success'} className="ml-1 text-[10px]">
+                    ON
+                  </Badge>
+                )}
+                {isDirty && (
+                  <span
+                    title={t('authSecurity.unsavedBadge')}
+                    className="ml-1 inline-block h-2 w-2 rounded-full bg-amber-500"
+                  />
+                )}
+              </Button>
+            );
+          })}
+        </div>
+      )}
 
       <form onSubmit={handleSaveCurrentTab} className="space-y-5">
         {tab === 'signup' && (
@@ -488,7 +546,7 @@ export function AuthSecurityPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>{t('authSecurity.emailVerificationRequiresSMTP')}</span>
                       <Button asChild variant="outline" size="sm">
-                        <Link to="/admin/settings#smtp">{t('authSecurity.goToSMTPSettings')}</Link>
+                        <Link to="/admin/settings?tab=smtp">{t('authSecurity.goToSMTPSettings')}</Link>
                       </Button>
                     </div>
                   </Alert>
@@ -679,7 +737,7 @@ export function AuthSecurityPage() {
               <div className="flex items-center justify-between gap-4 border rounded-md p-3">
                 <div>
                   <Label>{t('authSecurity.autoCreateUsers')}</Label>
-                  <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.autoCreateUsersDesc')}</div>
+                  <div className="text-xs text-muted-foreground mt-0.5">{ssoDefaultGroupDesc}</div>
                 </div>
                 <Switch
                   checked={draft.oidc_config.auto_create_users}
@@ -832,7 +890,7 @@ export function AuthSecurityPage() {
               <div className="flex items-center justify-between gap-4 border rounded-md p-3">
                 <div>
                   <Label>{t('authSecurity.autoCreateUsers')}</Label>
-                  <div className="text-xs text-muted-foreground mt-0.5">{t('authSecurity.autoCreateUsersDesc')}</div>
+                  <div className="text-xs text-muted-foreground mt-0.5">{ssoDefaultGroupDesc}</div>
                 </div>
                 <Switch
                   checked={draft.saml_config.auto_create_users}
@@ -968,9 +1026,17 @@ export function AuthSecurityPage() {
               <CardDescription>{t('settings.sectionNetworkDesc')}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              <Alert variant="warning">
+                <div className="space-y-1 text-xs">
+                  <div className="font-medium">{t('authSecurity.networkCurrentEnvTitle')}</div>
+                  <div className="break-all font-mono">{origin}</div>
+                  <p>{t('authSecurity.networkCurrentEnvDesc')}</p>
+                </div>
+              </Alert>
               <div className="space-y-1.5">
-                <Label>{t('settings.networkModeLabel')}</Label>
+                <Label htmlFor="auth-network-mode">{t('settings.networkModeLabel')}</Label>
                 <Select
+                  id="auth-network-mode"
                   value={draft.admin_network_mode}
                   onChange={(e) =>
                     setDraft({

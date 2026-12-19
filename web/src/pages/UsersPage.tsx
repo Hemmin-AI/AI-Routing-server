@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Coins, Copy, KeyRound, Plus, ShieldOff, Ticket, Trash2, Users } from 'lucide-react';
+import { Check, Coins, Copy, KeyRound, Plus, Search, ShieldOff, Ticket, Trash2, Users, X } from 'lucide-react';
 import {
   api,
   APIError,
@@ -25,17 +25,29 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/EmptyState';
 
-export function UsersPage() {
+export function UsersPage({ initialTab = 'users' }: { initialTab?: 'users' | 'invites' } = {}) {
   const { t } = useTranslation();
   const { display, hasPermission } = useAuth();
   const canManageUsers = hasPermission('admin.users');
   const canManageBilling = hasPermission('admin.billing');
-  const [tab, setTab] = useState<'users' | 'invites'>('users');
+  const [tab, setTab] = useState<'users' | 'invites'>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
   const [users, setUsers] = useState<User[]>([]);
   const [groups, setGroups] = useState<PolicyGroup[]>([]);
   const [invites, setInvites] = useState<InviteLink[]>([]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [userSearch, setUserSearch] = useState('');
+  const [groupFilter, setGroupFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+
+  const [detailUser, setDetailUser] = useState<User | null>(null);
+  const [detailLedger, setDetailLedger] = useState<BalanceLedgerEntry[]>([]);
+  const [detailKeys, setDetailKeys] = useState<APIKey[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const detailReqRef = useRef(0);
 
   const [topupUser, setTopupUser] = useState<User | null>(null);
   const [deltaTokens, setDeltaTokens] = useState('0');
@@ -192,6 +204,43 @@ export function UsersPage() {
     }
   };
 
+  const openUserDetail = async (u: User) => {
+    const reqId = ++detailReqRef.current;
+    setDetailUser(u);
+    setDetailLedger([]);
+    setDetailKeys([]);
+    setDetailLoading(true);
+    try {
+      const [ledgerRes, keysRes] = await Promise.all([
+        api.userLedger(u.id).catch(() => ({ ledger: [] })),
+        canManageUsers ? api.adminUserKeys(u.id).catch(() => ({ keys: [] })) : Promise.resolve({ keys: [] }),
+      ]);
+      if (detailReqRef.current !== reqId) return;
+      setDetailLedger(ledgerRes.ledger || []);
+      setDetailKeys(keysRes.keys || []);
+    } finally {
+      if (detailReqRef.current === reqId) setDetailLoading(false);
+    }
+  };
+
+  const closeUserDetail = () => {
+    detailReqRef.current += 1;
+    setDetailUser(null);
+  };
+
+  const selectedDetailUser = detailUser ? users.find((u) => u.id === detailUser.id) || detailUser : null;
+  const filteredUsers = users.filter((u) => {
+    if (groupFilter && u.policy_group_id !== groupFilter) return false;
+    if (statusFilter === 'active' && !u.is_active) return false;
+    if (statusFilter === 'disabled' && u.is_active) return false;
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      u.email.toLowerCase().includes(q) ||
+      (u.display_name || '').toLowerCase().includes(q)
+    );
+  });
+
   const handleCreateInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -273,6 +322,53 @@ export function UsersPage() {
                 description={t('users.emptyDesc')}
               />
             ) : (
+            <>
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[200px] flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  className="pl-8"
+                  aria-label={t('users.searchPlaceholder')}
+                  placeholder={t('users.searchPlaceholder')}
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                />
+              </div>
+              <Select className="w-44" aria-label={t('users.group')} value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)}>
+                <option value="">{t('common.all')} ({t('users.group')})</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>{g.name}</option>
+                ))}
+              </Select>
+              <Select className="w-32" aria-label={t('common.status')} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                <option value="">{t('common.all')}</option>
+                <option value="active">{t('common.active')}</option>
+                <option value="disabled">{t('common.disabled')}</option>
+              </Select>
+              <span className="text-xs text-muted-foreground">
+                {filteredUsers.length} / {users.length}
+              </span>
+            </div>
+            {filteredUsers.length === 0 ? (
+              <EmptyState
+                icon={<Users className="h-9 w-9" />}
+                title={t('users.noSearchResults')}
+                description={t('users.noSearchResultsDesc')}
+                action={
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setUserSearch('');
+                      setGroupFilter('');
+                      setStatusFilter('');
+                    }}
+                  >
+                    {t('common.reset')}
+                  </Button>
+                }
+              />
+            ) : (
             <Table>
               <TableHeader>
                 <TableRow>
@@ -285,15 +381,16 @@ export function UsersPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {users.map((u) => (
-                  <TableRow key={u.id}>
+                {filteredUsers.map((u) => (
+                  <TableRow key={u.id} className="cursor-pointer" onClick={() => void openUserDetail(u)}>
                     <TableCell>
                       <div className="font-medium">{u.display_name}</div>
                       <div className="text-xs text-muted-foreground">{u.email}</div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell onClick={(e) => e.stopPropagation()}>
                       <Select
                         className="w-44"
+                        aria-label={t('users.group')}
                         disabled={!canManageUsers}
                         value={u.policy_group_id}
                         onChange={(e) => changeGroup(u, e.target.value)}
@@ -319,14 +416,14 @@ export function UsersPage() {
                         {u.external_idp && <Badge variant="secondary">{u.external_idp.toUpperCase()}</Badge>}
                       </div>
                     </TableCell>
-                    <TableCell>
+                    <TableCell onClick={(e) => e.stopPropagation()}>
                       <Button variant="ghost" size="sm" disabled={!canManageUsers} onClick={() => toggleActive(u)}>
-                        <Badge variant={u.is_active ? 'success' : 'destructive'}>
+                        <Badge variant={u.is_active ? 'success' : 'destructive'} className="whitespace-nowrap">
                           {u.is_active ? t('common.active') : t('common.disabled')}
                         </Badge>
                       </Button>
                     </TableCell>
-                    <TableCell className="flex flex-wrap gap-1.5">
+                    <TableCell className="flex flex-wrap gap-1.5" onClick={(e) => e.stopPropagation()}>
                       {canManageBilling && (
                         <Button variant="outline" size="sm" onClick={() => openTopup(u)}>
                           <Coins className="h-3.5 w-3.5" />
@@ -360,6 +457,8 @@ export function UsersPage() {
                 ))}
               </TableBody>
             </Table>
+            )}
+            </>
             )}
           </CardContent>
         </Card>
@@ -480,6 +579,158 @@ export function UsersPage() {
             )}
           </CardContent>
         </Card>
+      )}
+
+      {selectedDetailUser && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-sm" onClick={closeUserDetail} />
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('users.detailTitle')}
+            className="relative z-10 flex h-full w-full max-w-md flex-col border-l bg-card shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3 border-b p-4">
+              <div className="min-w-0">
+                <div className="font-semibold truncate">{selectedDetailUser.display_name}</div>
+                <div className="text-xs text-muted-foreground truncate">{selectedDetailUser.email}</div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <Badge variant={selectedDetailUser.is_active ? 'success' : 'destructive'}>
+                    {selectedDetailUser.is_active ? t('common.active') : t('common.disabled')}
+                  </Badge>
+                  {selectedDetailUser.totp_enabled ? (
+                    <Badge variant="success">{t('users.totpActiveBadge')}</Badge>
+                  ) : (
+                    <Badge variant="outline">{t('account.totpNotRegistered')}</Badge>
+                  )}
+                </div>
+              </div>
+              <Button variant="ghost" size="icon" aria-label={t('common.close')} onClick={closeUserDetail}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <div className="flex-1 space-y-4 overflow-y-auto p-4 text-sm">
+              <div className="space-y-1.5">
+                <Label htmlFor="detail-user-group">{t('users.group')}</Label>
+                <Select
+                  id="detail-user-group"
+                  disabled={!canManageUsers}
+                  value={selectedDetailUser.policy_group_id}
+                  onChange={(e) => void changeGroup(selectedDetailUser, e.target.value)}
+                >
+                  {groups.map((g) => (
+                    <option key={g.id} value={g.id}>{g.name}</option>
+                  ))}
+                </Select>
+              </div>
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="rounded-md border p-3">
+                  <div className="text-muted-foreground">{t('dashboard.topupBalance')}</div>
+                  <div className="mt-1 font-medium">{formatCost(selectedDetailUser.topup_nano_usd || 0, display)}</div>
+                  <div className="text-muted-foreground">{formatTokens(selectedDetailUser.topup_tokens)} tok</div>
+                </div>
+                <div className="rounded-md border p-3">
+                  <div className="text-muted-foreground">{t('account.authMethod')}</div>
+                  <div className="mt-1 font-medium">
+                    {selectedDetailUser.external_idp
+                      ? `${selectedDetailUser.external_idp.toUpperCase()} SSO`
+                      : t('account.authMethodPassword')}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {canManageUsers && (
+                  <Button variant="outline" size="sm" onClick={() => void toggleActive(selectedDetailUser)}>
+                    {selectedDetailUser.is_active ? t('users.disableAccount') : t('users.enableAccount')}
+                  </Button>
+                )}
+                {canManageBilling && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const target = selectedDetailUser;
+                      closeUserDetail();
+                      void openTopup(target);
+                    }}
+                  >
+                    <Coins className="h-3.5 w-3.5" />
+                    {t('users.topup')}
+                  </Button>
+                )}
+                {canManageUsers && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const target = selectedDetailUser;
+                      closeUserDetail();
+                      void openKeys(target);
+                    }}
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    {t('users.keys')}
+                  </Button>
+                )}
+                {canManageUsers && selectedDetailUser.totp_enabled && (
+                  <Button variant="outline" size="sm" onClick={() => void handleReset2FA(selectedDetailUser)}>
+                    <ShieldOff className="h-3.5 w-3.5" />
+                    {t('users.reset2fa')}
+                  </Button>
+                )}
+              </div>
+              {detailLoading ? (
+                <div className="text-xs text-muted-foreground">{t('common.loading')}</div>
+              ) : (
+                <>
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold">{t('users.ledger')}</div>
+                    {detailLedger.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">{t('users.noLedger')}</p>
+                    ) : (
+                      <div className="max-h-44 space-y-1 overflow-y-auto text-xs">
+                        {detailLedger.slice(0, 20).map((l) => (
+                          <div key={l.id} className="flex items-center justify-between gap-2 border-b pb-1">
+                            <span className="min-w-0 truncate">
+                              {l.delta_tokens !== 0
+                                ? `${l.delta_tokens > 0 ? '+' : ''}${formatTokens(l.delta_tokens)} tok `
+                                : ''}
+                              {l.delta_nano_usd !== 0
+                                ? `${l.delta_nano_usd > 0 ? '+' : ''}${formatCost(l.delta_nano_usd, display)}`
+                                : ''}
+                              {l.memo ? ` (${l.memo})` : ''}
+                            </span>
+                            <span className="shrink-0 text-muted-foreground">{formatDateTime(l.created_at)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold">{t('users.keys')}</div>
+                    {detailKeys.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">{t('users.noKeys')}</p>
+                    ) : (
+                      <div className="space-y-1 text-xs">
+                        {detailKeys.map((k) => (
+                          <div key={k.id} className="flex items-center justify-between gap-2 rounded border px-2 py-1.5">
+                            <div className="min-w-0">
+                              <div className="truncate font-medium">{k.name}</div>
+                              <div className="font-mono text-muted-foreground">{k.key_prefix}…</div>
+                            </div>
+                            <Badge variant={k.status === 'active' ? 'success' : 'secondary'}>
+                              {k.status === 'active' ? t('common.active') : t('common.revoked')}
+                            </Badge>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </aside>
+        </div>
       )}
 
       <Dialog

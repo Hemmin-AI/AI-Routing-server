@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Download, Pencil, Plug, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { Check, Copy, Download, Pencil, Plug, Plus, RefreshCw, Search, Sparkles, Trash2 } from 'lucide-react';
 import {
   api,
   APIError,
@@ -26,6 +26,7 @@ import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/EmptyState';
+import { ModelConnectWizard } from '@/components/ModelConnectWizard';
 
 const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -131,15 +132,13 @@ export function ProvidersPage() {
   const { hasPermission } = useAuth();
   const canManageProviders = hasPermission('admin.providers');
   const canManageModels = hasPermission('admin.models');
-  const canManageSettings = hasPermission('admin.settings');
   const [providers, setProviders] = useState<ProviderInstance[]>([]);
   const [upstreams, setUpstreams] = useState<UpstreamModel[]>([]);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [upstreamSearch, setUpstreamSearch] = useState('');
+  const [upstreamProviderFilter, setUpstreamProviderFilter] = useState('');
+  const [copiedModelId, setCopiedModelId] = useState('');
   const [error, setError] = useState('');
-  const [compatNotice, setCompatNotice] = useState('');
-  const [savedAnthropicBeta, setSavedAnthropicBeta] = useState('context-1m-2025-08-07');
-  const [anthropicBeta, setAnthropicBeta] = useState('context-1m-2025-08-07');
-  const [savingCompat, setSavingCompat] = useState(false);
-
   const [provOpen, setProvOpen] = useState(false);
   const [editingProv, setEditingProv] = useState<ProviderInstance | null>(null);
   const [pName, setPName] = useState('');
@@ -215,33 +214,7 @@ export function ProvidersPage() {
 
   useEffect(() => {
     load();
-    if (canManageSettings) {
-      api
-        .adminSettings()
-        .then((cfg) => {
-          setSavedAnthropicBeta(cfg.anthropic_1m_beta_header);
-          setAnthropicBeta(cfg.anthropic_1m_beta_header);
-        })
-        .catch(() => {});
-    }
-  }, [load, canManageSettings]);
-
-  const saveCompatHeader = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingCompat(true);
-    setError('');
-    setCompatNotice('');
-    try {
-      const updated = await api.updateAdminSettings({ anthropic_1m_beta_header: anthropicBeta });
-      setSavedAnthropicBeta(updated.anthropic_1m_beta_header);
-      setAnthropicBeta(updated.anthropic_1m_beta_header);
-      setCompatNotice(t('providers.compatSavedNotice'));
-    } catch (err) {
-      setError(err instanceof APIError ? err.message : 'Failed to save provider compatibility setting');
-    } finally {
-      setSavingCompat(false);
-    }
-  };
+  }, [load]);
 
   const loadDiscovered = useCallback(async (providerID: string) => {
     if (!providerID) return;
@@ -719,6 +692,27 @@ export function ProvidersPage() {
     ? [...orBulkResult.unmatched_models, ...orBulkResult.ambiguous_models]
     : [];
 
+  const filteredUpstreams = upstreams.filter((u) => {
+    if (upstreamProviderFilter && u.provider_instance_id !== upstreamProviderFilter) return false;
+    const q = upstreamSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      u.upstream_model_id.toLowerCase().includes(q) ||
+      (u.display_name || '').toLowerCase().includes(q) ||
+      (u.provider_name || '').toLowerCase().includes(q)
+    );
+  });
+
+  const copyModelID = async (id: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedModelId(id);
+      window.setTimeout(() => setCopiedModelId((prev) => (prev === id ? '' : prev)), 1800);
+    } catch {
+      // ignore clipboard failures
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -749,6 +743,12 @@ export function ProvidersPage() {
             <Button variant="outline" onClick={() => openNewUM('')}>
               <Plus className="h-4 w-4" />
               {t('providers.addUpstream')}
+            </Button>
+          )}
+          {canManageProviders && tab === 'providers' && (
+            <Button variant="outline" onClick={() => setWizardOpen(true)}>
+              <Sparkles className="h-4 w-4" />
+              {t('providers.wizardButton')}
             </Button>
           )}
           {canManageProviders && tab === 'providers' && providers.length > 0 && (
@@ -784,7 +784,6 @@ export function ProvidersPage() {
       </div>
 
       {error && <Alert variant="destructive">{error}</Alert>}
-      {compatNotice && <Alert variant="success">{compatNotice}</Alert>}
       {dmNotice && <Alert variant="success">{dmNotice}</Alert>}
       {orBulkResult && (
         <Alert variant={orBulkResult.matched > 0 ? 'success' : 'warning'}>
@@ -925,6 +924,7 @@ export function ProvidersPage() {
       <Card>
         <CardHeader>
           <CardTitle>{t('providers.upstreamModels')}</CardTitle>
+          <p className="text-xs text-muted-foreground">{t('providers.pricePerMTokNote')}</p>
         </CardHeader>
         <CardContent>
           {upstreams.length === 0 ? (
@@ -959,6 +959,35 @@ export function ProvidersPage() {
               }
             />
           ) : (
+          <>
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[200px] flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                className="pl-8"
+                aria-label={t('providers.searchModels')}
+                placeholder={t('providers.searchModels')}
+                value={upstreamSearch}
+                onChange={(e) => setUpstreamSearch(e.target.value)}
+              />
+            </div>
+            <Select
+              className="w-52"
+              aria-label={t('providers.providerCol')}
+              value={upstreamProviderFilter}
+              onChange={(e) => setUpstreamProviderFilter(e.target.value)}
+            >
+              <option value="">{t('common.all')} ({t('providers.providerCol')})</option>
+              {providers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </Select>
+            <span className="text-xs text-muted-foreground">
+              {filteredUpstreams.length} / {upstreams.length}
+            </span>
+          </div>
           <Table>
             <TableHeader>
               <TableRow>
@@ -973,10 +1002,31 @@ export function ProvidersPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {upstreams.map((u) => (
+              {filteredUpstreams.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={8} className="py-6 text-center text-xs text-muted-foreground">
+                    {t('providers.noModelSearchResults')}
+                  </TableCell>
+                </TableRow>
+              ) : filteredUpstreams.map((u) => (
                 <TableRow key={u.id}>
                   <TableCell className="text-xs">{u.provider_name}</TableCell>
-                  <TableCell className="font-mono text-xs">{u.upstream_model_id}</TableCell>
+                  <TableCell className="font-mono text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <span className="break-all">{u.upstream_model_id}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6 shrink-0"
+                        aria-label={t('common.copy')}
+                        title={t('common.copy')}
+                        onClick={() => void copyModelID(u.id, u.upstream_model_id)}
+                      >
+                        {copiedModelId === u.id ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      </Button>
+                    </div>
+                  </TableCell>
                   <TableCell className="text-xs">
                     <span>${formatMTokToUSDInput(u.input_nano_usd_per_mtok)}</span>
                     {(u.pricing_tiers?.length ?? 0) > 0 && (
@@ -1012,7 +1062,7 @@ export function ProvidersPage() {
                     )}
                   </TableCell>
                   <TableCell>
-                    <Badge variant={u.enabled ? 'success' : 'secondary'}>
+                    <Badge variant={u.enabled ? 'success' : 'secondary'} className="whitespace-nowrap">
                       {u.enabled ? t('common.enabled') : t('common.disabled')}
                     </Badge>
                   </TableCell>
@@ -1047,56 +1097,19 @@ export function ProvidersPage() {
               ))}
             </TableBody>
           </Table>
+          </>
           )}
         </CardContent>
       </Card>
 
-      {canManageSettings && (
-        <Card>
-          <CardContent className="pt-6">
-            <details>
-              <summary className="cursor-pointer font-semibold text-sm flex items-center justify-between gap-2">
-                <span>{t('providers.compatAdvancedTitle')}</span>
-                <span className="text-xs font-normal text-muted-foreground font-mono truncate">
-                  {savedAnthropicBeta}
-                </span>
-              </summary>
-              <form onSubmit={saveCompatHeader} className="space-y-3 mt-4 border-t pt-4">
-                <p className="text-xs text-muted-foreground">{t('settings.sectionProviderDesc')}</p>
-                <div className="space-y-1.5">
-                  <Label>{t('settings.anthropicBeta')}</Label>
-                  <div className="flex flex-wrap gap-2">
-                    <Input
-                      className="flex-1 min-w-[220px] font-mono text-xs"
-                      value={anthropicBeta}
-                      onChange={(e) => setAnthropicBeta(e.target.value)}
-                      placeholder="context-1m-2025-08-07"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setAnthropicBeta('context-1m-2025-08-07')}
-                    >
-                      {t('settings.resetDefault')}
-                    </Button>
-                    <Button
-                      type="submit"
-                      size="sm"
-                      disabled={savingCompat || anthropicBeta.trim() === savedAnthropicBeta.trim()}
-                    >
-                      {savingCompat ? t('common.loading') : t('common.save')}
-                    </Button>
-                  </div>
-                  <p className="text-xs text-muted-foreground">{t('settings.anthropicBetaHelp')}</p>
-                </div>
-              </form>
-            </details>
-          </CardContent>
-        </Card>
-      )}
       </>
       )}
+
+      <ModelConnectWizard
+        open={wizardOpen}
+        onOpenChange={setWizardOpen}
+        onDone={() => void load()}
+      />
 
       <Dialog open={provOpen} onOpenChange={setProvOpen}>
         <DialogContent className="max-w-xl">
@@ -1455,12 +1468,12 @@ export function ProvidersPage() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t('providers.addUpstream')}</DialogTitle>
+            <DialogTitle>{editingUM ? t('providers.editUpstream') : t('providers.addUpstream')}</DialogTitle>
           </DialogHeader>
           <form onSubmit={saveUM} className="space-y-3">
             <div>
-              <Label>{t('providers.providerCol')}</Label>
-              <Select value={umProvID} onChange={(e) => setUmProvID(e.target.value)}>
+              <Label htmlFor="um-provider">{t('providers.providerCol')}</Label>
+              <Select id="um-provider" value={umProvID} onChange={(e) => setUmProvID(e.target.value)}>
                 {providers.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} ({formatAdapterLabel(t, p.adapter_type)})
@@ -1469,8 +1482,8 @@ export function ProvidersPage() {
               </Select>
             </div>
             <div>
-              <Label>{t('providers.upstreamId')}</Label>
-              <Input required value={umCode} onChange={(e) => setUmCode(e.target.value)} placeholder="claude-sonnet-4-5" />
+              <Label htmlFor="um-model-id">{t('providers.upstreamId')}</Label>
+              <Input id="um-model-id" required value={umCode} onChange={(e) => setUmCode(e.target.value)} placeholder="claude-sonnet-4-5" />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Label>{t('providers.pricingSection')}</Label>

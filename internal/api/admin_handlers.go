@@ -1466,6 +1466,9 @@ func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 	hasGlobalUsage := domain.HasPermission(perms, domain.PermAdminBilling) || domain.HasPermission(perms, domain.PermAdminLogsMetadata)
 	hasScopedUsage := domain.HasPermission(perms, domain.PermAdminLogsScopedMetadata)
 	hasUsersPerm := domain.HasPermission(perms, domain.PermAdminUsers)
+	q := r.URL.Query()
+	from := parseTimeQuery(q.Get("from"))
+	to := parseTimeQuery(q.Get("to"))
 
 	var (
 		summary     repository.UsageSummary
@@ -1473,9 +1476,11 @@ func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 		byokUsage   repository.UsageSummary
 		userCount   int
 		err         error
+		overview    repository.AdminOverviewStats
+		hasOverview bool
 	)
 	if hasGlobalUsage {
-		summary, err = h.logs.GetUsageSummary(r.Context(), nil, nil, nil)
+		summary, err = h.logs.GetUsageSummary(r.Context(), nil, from, to)
 		if err != nil {
 			mapDomainError(w, err)
 			return
@@ -1483,6 +1488,16 @@ func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 		sharedUsage, byokUsage, _ = h.logs.GetUsageSummarySplit(r.Context(), nil)
 		users, _ := h.users.List(r.Context())
 		userCount = len(users)
+		granularity := "day"
+		if from != nil && to != nil && to.Sub(*from) <= 48*time.Hour {
+			granularity = "hour"
+		}
+		overview, err = h.logs.GetAdminOverviewStats(r.Context(), nil, from, to, granularity)
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		hasOverview = true
 	} else if hasScopedUsage {
 		scope := metadataScopeForActor(actor)
 		summary, err = h.logs.GetUsageSummaryScoped(r.Context(), scope)
@@ -1493,6 +1508,16 @@ func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 		sharedUsage, byokUsage, _ = h.logs.GetUsageSummarySplitScoped(r.Context(), scope)
 		scopedUsers, _ := h.users.ListScopedForLogs(r.Context(), scope)
 		userCount = len(scopedUsers)
+		granularity := "day"
+		if from != nil && to != nil && to.Sub(*from) <= 48*time.Hour {
+			granularity = "hour"
+		}
+		overview, err = h.logs.GetAdminOverviewStats(r.Context(), &scope, from, to, granularity)
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		hasOverview = true
 	} else if hasUsersPerm {
 		users, _ := h.users.List(r.Context())
 		userCount = len(users)
@@ -1509,7 +1534,7 @@ func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 		defaultGroupQuotaLimit = defGroup.QuotaLimit
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	response := map[string]any{
 		"summary":                        summary,
 		"shared_usage":                   sharedUsage,
 		"byok_usage":                     byokUsage,
@@ -1520,7 +1545,36 @@ func (h *AdminHandlers) UsageSummary(w http.ResponseWriter, r *http.Request) {
 		"default_user_group_quota_mode":  defaultGroupQuotaMode,
 		"default_user_group_quota_limit": defaultGroupQuotaLimit,
 		"display":                        buildDisplaySettings(cfg),
-	})
+	}
+	if hasOverview {
+		usageByID := make(map[uuid.UUID]repository.AdminProviderUsageStat, len(overview.Providers))
+		for _, stat := range overview.Providers {
+			usageByID[stat.ProviderInstanceID] = stat
+		}
+		providerRows := make([]map[string]any, 0, len(providers))
+		for _, p := range providers {
+			stat := usageByID[p.ID]
+			row := map[string]any{
+				"id":       p.ID,
+				"name":     p.Name,
+				"enabled":  p.Enabled,
+				"requests": stat.Requests,
+				"errors":   stat.Errors,
+			}
+			if stat.LastErrorAt != nil {
+				row["last_error_at"] = stat.LastErrorAt
+			}
+			providerRows = append(providerRows, row)
+		}
+		response["overview"] = map[string]any{
+			"totals":        overview.Totals,
+			"trend":         overview.Trend,
+			"by_model":      overview.ByModel,
+			"recent_errors": overview.RecentErrors,
+			"providers":     providerRows,
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 // LogAccounts returns accounts, visible policy groups, and providers within the caller's AdminLogScope

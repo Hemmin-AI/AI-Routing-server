@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
+  Archive,
   BookOpen,
   Bot,
   ChevronDown,
@@ -10,19 +11,21 @@ import {
   Cpu,
   Database,
   FileText,
+  Globe,
   KeyRound,
   LayoutDashboard,
-  Lock,
   LogOut,
   Menu,
   MessageSquare,
   Moon,
+  Network,
   ScrollText,
   Settings,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
+  Ticket,
   UserCircle2,
   Users,
   X,
@@ -113,6 +116,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const themeDark = resolveThemeDark(themeMode);
 
   const canViewAdminLogs = hasPermission('admin.logs.metadata') || hasPermission('admin.logs.scoped.metadata');
+  const isAdminSpace = isAdmin && location.pathname.startsWith('/admin');
 
   const userMainNav: NavItem[] = [
     { to: '/', label: t('nav.dashboard'), icon: LayoutDashboard, show: true },
@@ -156,13 +160,30 @@ export function Layout({ children }: { children: React.ReactNode }) {
   ].filter((x) => x.show);
 
   const adminUsersNav: NavItem[] = [
-    { to: '/admin/users', label: t('nav.users'), icon: Users, show: hasPermission('admin.users') || hasPermission('admin.billing') },
+    {
+      to: '/admin/users',
+      label: t('nav.users'),
+      icon: Users,
+      show: hasPermission('admin.users') || hasPermission('admin.billing'),
+    },
+    { to: '/admin/invites', label: t('nav.invites'), icon: Ticket, show: hasPermission('admin.users') },
     { to: '/admin/groups', label: t('nav.policyGroups'), icon: Shield, show: hasPermission('admin.groups') },
   ].filter((x) => x.show);
 
+  const adminSecurityNav: NavItem[] = [
+    { to: '/admin/auth', label: t('nav.authSignup'), icon: KeyRound, show: hasPermission('admin.settings') },
+    { to: '/admin/auth?tab=oidc', label: t('nav.ssoConfig'), icon: Globe, show: hasPermission('admin.settings') },
+    { to: '/admin/auth?tab=network', label: t('nav.adminAccess'), icon: Network, show: hasPermission('admin.settings') },
+  ].filter((x) => x.show);
+
   const adminPrivacyNav: NavItem[] = [
-    { to: '/admin/auth', label: t('nav.authSecurity'), icon: Lock, show: hasPermission('admin.settings') },
     { to: '/admin/logging', label: t('nav.loggingPolicy'), icon: Database, show: hasPermission('admin.settings') },
+    {
+      to: '/admin/logging?tab=retention',
+      label: t('nav.retentionDelete'),
+      icon: Archive,
+      show: hasPermission('admin.settings'),
+    },
     {
       to: '/admin/logging?tab=masking',
       label: t('nav.maskingPolicy'),
@@ -183,11 +204,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
         { id: 'ops', title: t('nav.adminOpsSection'), items: adminOpsNav },
         { id: 'routing', title: t('nav.adminRoutingSection'), items: adminRoutingNav },
         { id: 'users', title: t('nav.adminUsersSection'), items: adminUsersNav },
+        { id: 'security', title: t('nav.adminSecuritySection'), items: adminSecurityNav },
         { id: 'privacy', title: t('nav.adminPrivacySection'), items: adminPrivacyNav },
         { id: 'system', title: t('nav.adminSystemSection'), items: adminSystemNav },
       ].filter((sec) => sec.items.length > 0)
     : [];
-  const navSections: NavSection[] = [...userSections, ...adminSections];
+  const navSections: NavSection[] = isAdminSpace ? adminSections : userSections;
+
 
   const showLegalLink = Boolean(legalConsent?.legal_enabled || status?.legal_enabled);
 
@@ -316,21 +339,33 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </Button>
       </div>
 
+      {isAdmin && (
+        <div className="px-2 pt-2">
+          <div className="grid grid-cols-2 gap-1 rounded-md bg-muted p-1 text-xs font-medium" role="group" aria-label={t('nav.spaceSwitchLabel')}>
+            <Link
+              to="/"
+              className={cn(
+                'rounded px-2 py-1.5 text-center transition-colors',
+                !isAdminSpace ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {t('nav.personalSpace')}
+            </Link>
+            <Link
+              to="/admin"
+              className={cn(
+                'rounded px-2 py-1.5 text-center transition-colors',
+                isAdminSpace ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {t('nav.adminSpace')}
+            </Link>
+          </div>
+        </div>
+      )}
+
       <nav className={cn('flex-1 px-2 space-y-1.5 overflow-y-auto', isMobile ? 'py-2' : 'py-1.5')}>
-        {userSections.map((sec) => renderSection(sec, isMobile))}
-        {isAdmin && adminSections.length > 0 && (
-          <>
-            <div className="flex items-center gap-1.5 px-2 pt-2 md:pt-1.5 pb-0.5 border-t">
-              <Shield className="h-3.5 w-3.5 text-primary shrink-0" />
-              <span className="text-xs md:text-[11px] font-bold uppercase tracking-wider text-primary/90 truncate">
-                {t('nav.adminConsole')}
-              </span>
-            </div>
-            <div className="space-y-1.5">
-              {adminSections.map((sec) => renderSection(sec, isMobile))}
-            </div>
-          </>
-        )}
+        {navSections.map((sec) => renderSection(sec, isMobile))}
       </nav>
 
       <div className="relative px-2.5 py-2 border-t space-y-1.5">

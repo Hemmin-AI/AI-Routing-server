@@ -13,6 +13,7 @@ import { PolicyGroupsPage } from '@/pages/PolicyGroupsPage';
 import { UsersPage } from '@/pages/UsersPage';
 import { SystemSettingsPage } from '@/pages/SystemSettingsPage';
 import { AdminLogsPage } from '@/pages/AdminLogsPage';
+import { AuditLogsPage } from '@/pages/AuditLogsPage';
 import { LoggingPolicyPage } from '@/pages/LoggingPolicyPage';
 import { LegalDocumentsPage } from '@/pages/LegalDocumentsPage';
 import { AuthSecurityPage } from '@/pages/AuthSecurityPage';
@@ -50,8 +51,9 @@ function AppRoutes() {
             <Route path="/admin/routing" element={<RoutingPolicyPage />} />
             <Route path="/admin/groups" element={<PolicyGroupsPage />} />
             <Route path="/admin/users" element={<UsersPage />} />
-            <Route path="/admin/logs" element={<AdminLogsPage key="request-logs" />} />
-            <Route path="/admin/audit" element={<AdminLogsPage key="audit-logs" initialTab="audit" />} />
+            <Route path="/admin/logs" element={<AdminLogsPage />} />
+            <Route path="/admin/audit" element={<AuditLogsPage />} />
+            <Route path="/admin/invites" element={<UsersPage initialTab="invites" />} />
             <Route path="/admin/logging" element={<LoggingPolicyPage />} />
             <Route path="/admin/legal" element={<LegalDocumentsPage />} />
             <Route path="/admin/auth" element={<AuthSecurityPage />} />

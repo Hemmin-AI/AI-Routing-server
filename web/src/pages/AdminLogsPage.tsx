@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronUp, Download, Eye, ScrollText, SlidersHorizontal, Trash2 } from 'lucide-react';
 import {
@@ -40,7 +41,7 @@ const PROTOCOL_OPTIONS = [
 const STATUS_OPTIONS = ['success', 'error', 'quota_exceeded', 'rate_limited', 'aborted'];
 const PAGE_SIZE = 50;
 
-export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'requests' | 'audit' } = {}) {
+export function AdminLogsPage() {
   const { t } = useTranslation();
   const { display, hasPermission } = useAuth();
   const canAudit = hasPermission('admin.logs.metadata');
@@ -48,27 +49,29 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
   const canHardDelete = hasPermission('admin.logs.delete');
   const canExport = hasPermission('admin.logs.export');
 
-  const auditOnly = initialTab === 'audit';
-  const [tab, setTab] = useState<'requests' | 'audit'>(initialTab);
+  const auditOnly = false;
+  const tab = 'requests' as const;
   const [scopeAll, setScopeAll] = useState(true);
   const [users, setUsers] = useState<User[]>([]);
   const [policyGroups, setPolicyGroups] = useState<PolicyGroup[]>([]);
   const [providers, setProviders] = useState<Array<{ id: string; name: string }>>([]);
 
+  const [searchParams] = useSearchParams();
   // Primary filters (always visible, compact)
-  const [selectedUserID, setSelectedUserID] = useState('');
+  const [selectedUserID, setSelectedUserID] = useState(() => searchParams.get('user_id') || '');
   const [userKeys, setUserKeys] = useState<APIKey[]>([]);
   const [selectedKeyID, setSelectedKeyID] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
-  const [modelFilter, setModelFilter] = useState('');
+  const [quickRange, setQuickRange] = useState<'' | '1h' | 'today' | '7d' | '30d'>('');
+  const [modelFilter, setModelFilter] = useState(() => searchParams.get('model') || '');
+  const [statusFilter, setStatusFilter] = useState(() => searchParams.get('status') || '');
 
   // Collapsible advanced filters
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [selectedGroupID, setSelectedGroupID] = useState('');
   const [selectedProviderID, setSelectedProviderID] = useState('');
   const [protocolFilter, setProtocolFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
   const [byokFilter, setByokFilter] = useState('');
   const [keyQuery, setKeyQuery] = useState('');
   const [minCostUSD, setMinCostUSD] = useState('');
@@ -88,6 +91,7 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
   const [bodyLoading, setBodyLoading] = useState(false);
   const [bodyError, setBodyError] = useState('');
   const [bodyPayload, setBodyPayload] = useState<StoredConversationPayload | null>(null);
+  const [detailLog, setDetailLog] = useState<AdminLogEntry | null>(null);
 
   // Hard delete selection & dialog
   const [selectedLogIDs, setSelectedLogIDs] = useState<string[]>([]);
@@ -103,10 +107,6 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
   const [exportReapplyMasking, setExportReapplyMasking] = useState(true);
   const [exportConfirmUnsupported, setExportConfirmUnsupported] = useState(false);
   const [exporting, setExporting] = useState(false);
-
-  useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
 
   useEffect(() => {
     setPage(1);
@@ -125,6 +125,7 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
     maxCostUSD,
     fromDate,
     toDate,
+    quickRange,
     includeSoftDeleted,
   ]);
 
@@ -226,8 +227,13 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
         if (keyQuery.trim()) params.set('key_query', keyQuery.trim());
         if (minCostUSD.trim()) params.set('min_cost_usd', minCostUSD.trim());
         if (maxCostUSD.trim()) params.set('max_cost_usd', maxCostUSD.trim());
-        const fromISO = localDayStartISO(fromDate);
-        const toISO = localDayEndISO(toDate);
+        let fromISO = localDayStartISO(fromDate);
+        let toISO = localDayEndISO(toDate);
+        if (quickRange === '1h') {
+          const now = new Date();
+          fromISO = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
+          toISO = now.toISOString();
+        }
         if (fromISO) params.set('from', fromISO);
         if (toISO) params.set('to', toISO);
         if (!includeSoftDeleted) params.set('include_soft_deleted', 'false');
@@ -263,6 +269,7 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
     maxCostUSD,
     fromDate,
     toDate,
+    quickRange,
     includeSoftDeleted,
   ]);
 
@@ -363,6 +370,37 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
     }
   };
 
+  const formatLocalDate = (date: Date) => {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, '0');
+    const d = String(date.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+  const applyQuickRange = (range: '' | '1h' | 'today' | '7d' | '30d') => {
+    const today = new Date();
+    setQuickRange(range);
+    if (range === '1h') {
+      setFromDate('');
+      setToDate('');
+      return;
+    }
+    if (range === 'today') {
+      const day = formatLocalDate(today);
+      setFromDate(day);
+      setToDate(day);
+      return;
+    }
+    if (range === '7d' || range === '30d') {
+      const days = range === '7d' ? 6 : 29;
+      const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - days);
+      setFromDate(formatLocalDate(from));
+      setToDate(formatLocalDate(today));
+      return;
+    }
+    setFromDate('');
+    setToDate('');
+  };
+
   const clearFilters = () => {
     setSelectedGroupID('');
     setSelectedUserID('');
@@ -377,6 +415,7 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
     setMaxCostUSD('');
     setFromDate('');
     setToDate('');
+    setQuickRange('');
     setIncludeSoftDeleted(true);
   };
 
@@ -389,18 +428,6 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
             {auditOnly ? t('logs.auditSubtitle') : t('logs.adminSubtitle')}
           </p>
         </div>
-        {!auditOnly && (
-          <div className="flex flex-wrap gap-2">
-            <Button variant={tab === 'requests' ? 'default' : 'outline'} size="sm" onClick={() => setTab('requests')}>
-              {t('logs.requestLogsTab')}
-            </Button>
-            {canAudit && (
-              <Button variant={tab === 'audit' ? 'default' : 'outline'} size="sm" onClick={() => setTab('audit')}>
-                {t('logs.auditLogsTab')}
-              </Button>
-            )}
-          </div>
-        )}
       </div>
 
       {!scopeAll && <Alert variant="warning">{t('logs.scopedBanner')}</Alert>}
@@ -413,7 +440,8 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
             {/* Compact Primary Filter Row */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-12 gap-2 items-center">
               <Select
-                className="col-span-1 lg:col-span-3"
+                className="col-span-1 lg:col-span-2"
+                aria-label={t('logs.filterAccount')}
                 value={selectedUserID}
                 onChange={(e) => setSelectedUserID(e.target.value)}
               >
@@ -429,6 +457,7 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
 
               <Select
                 className="col-span-1 lg:col-span-2"
+                aria-label={t('logs.filterKey')}
                 disabled={!selectedUserID}
                 value={selectedKeyID}
                 onChange={(e) => setSelectedKeyID(e.target.value)}
@@ -445,11 +474,26 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
               </Select>
 
               <Input
-                className="col-span-2 sm:col-span-1 lg:col-span-3"
+                className="col-span-2 sm:col-span-1 lg:col-span-2"
+                aria-label={t('logs.filterModel')}
                 placeholder={t('logs.filterModel')}
                 value={modelFilter}
                 onChange={(e) => setModelFilter(e.target.value)}
               />
+
+              <Select
+                className="col-span-1 lg:col-span-2"
+                aria-label={t('common.status')}
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+              >
+                <option value="">{t('common.all')} ({t('common.status')})</option>
+                {STATUS_OPTIONS.map((s) => (
+                  <option key={s} value={s}>
+                    {formatLogStatusLabel(t, s)}
+                  </option>
+                ))}
+              </Select>
 
               <div className="col-span-2 sm:col-span-2 lg:col-span-2 grid grid-cols-2 gap-1.5">
                 <Input
@@ -457,14 +501,20 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
                   aria-label={t('logs.filterFrom')}
                   title={t('logs.filterFrom')}
                   value={fromDate}
-                  onChange={(e) => setFromDate(e.target.value)}
+                  onChange={(e) => {
+                    setQuickRange('');
+                    setFromDate(e.target.value);
+                  }}
                 />
                 <Input
                   type="date"
                   aria-label={t('logs.filterTo')}
                   title={t('logs.filterTo')}
                   value={toDate}
-                  onChange={(e) => setToDate(e.target.value)}
+                  onChange={(e) => {
+                    setQuickRange('');
+                    setToDate(e.target.value);
+                  }}
                 />
               </div>
 
@@ -486,6 +536,39 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
                 </span>
                 {showAdvanced ? <ChevronUp className="h-3.5 w-3.5 shrink-0" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0" />}
               </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-muted-foreground">{t('logs.quickRange')}</span>
+              {([
+                ['1h', t('logs.rangeLastHour')],
+                ['today', t('logs.rangeToday')],
+                ['7d', t('logs.range7d')],
+                ['30d', t('logs.range30d')],
+              ] as Array<['1h' | 'today' | '7d' | '30d', string]>).map(([value, label]) => (
+                <Button
+                  key={value}
+                  type="button"
+                  variant={quickRange === value ? 'default' : 'outline'}
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  aria-pressed={quickRange === value}
+                  onClick={() => applyQuickRange(value)}
+                >
+                  {label}
+                </Button>
+              ))}
+              {quickRange !== '' && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => applyQuickRange('')}
+                >
+                  {t('common.reset')}
+                </Button>
+              )}
             </div>
 
             {/* Collapsible Advanced Filters Panel */}
@@ -520,17 +603,6 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
                   {PROTOCOL_OPTIONS.map((p) => (
                     <option key={p} value={p}>
                       {formatAdapterLabel(t, p)}
-                    </option>
-                  ))}
-                </Select>
-
-                <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-                  <option value="">
-                    {t('common.all')} ({t('common.status')})
-                  </option>
-                  {STATUS_OPTIONS.map((s) => (
-                    <option key={s} value={s}>
-                      {formatLogStatusLabel(t, s)}
                     </option>
                   ))}
                 </Select>
@@ -636,7 +708,6 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
                       <TableHead>{t('common.createdAt')}</TableHead>
                       <TableHead>{t('logs.accountKeyCol')}</TableHead>
                       <TableHead>{t('logs.requestedModel')}</TableHead>
-                      <TableHead>{t('logs.routingTarget')}</TableHead>
                       <TableHead>{t('common.tokens')}</TableHead>
                       <TableHead>{t('common.cost')}</TableHead>
                       <TableHead>{t('common.status')}</TableHead>
@@ -647,9 +718,9 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
                     {logs.map((l) => {
                       const bodyAvailable = l.body_logged && !l.body_hard_deleted_at && !l.body_expired_at;
                       return (
-                        <TableRow key={l.id}>
+                        <TableRow key={l.id} className="cursor-pointer" onClick={() => setDetailLog(l)}>
                           {canHardDelete && (
-                            <TableCell>
+                            <TableCell onClick={(e) => e.stopPropagation()}>
                               <input
                                 type="checkbox"
                                 disabled={!bodyAvailable}
@@ -670,15 +741,6 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
                               {l.is_byok && <Badge variant="secondary">BYOK</Badge>}
                             </div>
                           </TableCell>
-                          <TableCell className="text-xs">
-                            <div>{l.provider_name}</div>
-                            <div className="font-mono text-muted-foreground">{l.upstream_model_id}</div>
-                            {(l.fallback_attempts || 0) > 0 && (
-                              <Badge variant="warning" className="mt-0.5">
-                                {t('logs.fallbackCount', { count: l.fallback_attempts })}
-                              </Badge>
-                            )}
-                          </TableCell>
                           <TableCell className="text-xs">{formatTokens(l.total_tokens)}</TableCell>
                           <TableCell className="text-xs">
                             {l.usage_status === 'unknown' ? (
@@ -689,7 +751,7 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
                           </TableCell>
                           <TableCell>
                             <div className="flex flex-wrap gap-1">
-                              <Badge variant={l.status === 'success' ? 'success' : 'destructive'}>
+                              <Badge variant={l.status === 'success' ? 'success' : 'destructive'} className="whitespace-nowrap">
                                 {formatLogStatusLabel(t, l.status)} ({l.http_status})
                               </Badge>
                               {l.user_deleted_at && <Badge variant="warning">{t('logs.userSoftDeletedBadge')}</Badge>}
@@ -699,7 +761,14 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
                             <div className="flex flex-wrap items-center gap-1">
                               <Badge variant="outline">{formatBodyReasonLabel(t, l.body_log_reason)}</Badge>
                               {bodyAvailable && canViewBody && (
-                                <Button variant="outline" size="sm" onClick={() => openAdminBody(l.id)}>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void openAdminBody(l.id);
+                                  }}
+                                >
                                   <Eye className="h-3.5 w-3.5" />
                                   {t('logs.viewBody')}
                                 </Button>
@@ -789,6 +858,65 @@ export function AdminLogsPage({ initialTab = 'requests' }: { initialTab?: 'reque
           </CardContent>
         </Card>
       )}
+
+      <Dialog open={detailLog !== null} onOpenChange={(open) => !open && setDetailLog(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t('logs.detailTitle')}</DialogTitle>
+            <DialogDescription>{detailLog?.request_id}</DialogDescription>
+          </DialogHeader>
+          {detailLog && (
+            <div className="space-y-3 text-xs">
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
+                <dt className="text-muted-foreground">{t('common.createdAt')}</dt>
+                <dd>{formatDateTime(detailLog.created_at)}</dd>
+                <dt className="text-muted-foreground">{t('logs.filterAccount')}</dt>
+                <dd>{detailLog.user_email || '-'} · {detailLog.api_key_name || '-'}</dd>
+                <dt className="text-muted-foreground">{t('logs.requestedModel')}</dt>
+                <dd className="font-mono break-all">{detailLog.requested_model}</dd>
+                <dt className="text-muted-foreground">{t('logs.protocol')}</dt>
+                <dd>{formatAdapterLabel(t, detailLog.ingress_protocol)} → {formatAdapterLabel(t, detailLog.egress_protocol)}</dd>
+                <dt className="text-muted-foreground">{t('logs.routingTarget')}</dt>
+                <dd className="break-all">{detailLog.provider_name || '-'} / {detailLog.upstream_model_id || '-'}</dd>
+                <dt className="text-muted-foreground">{t('common.status')}</dt>
+                <dd>{formatLogStatusLabel(t, detailLog.status)} ({detailLog.http_status}){detailLog.error_code ? ` · ${detailLog.error_code}` : ''}</dd>
+                <dt className="text-muted-foreground">{t('common.tokens')}</dt>
+                <dd>
+                  {t('logs.detailTokens', {
+                    total: formatTokens(detailLog.total_tokens),
+                    input: formatTokens(detailLog.input_tokens),
+                    output: formatTokens(detailLog.output_tokens),
+                    cache: formatTokens((detailLog.cache_read_tokens || 0) + (detailLog.cache_write_tokens || 0)),
+                    reasoning: formatTokens(detailLog.reasoning_tokens || 0),
+                  })}
+                </dd>
+                <dt className="text-muted-foreground">{t('common.cost')}</dt>
+                <dd>{detailLog.usage_status === 'unknown' ? t('logs.unknown') : formatCost(detailLog.cost_nano_usd, display)}</dd>
+                <dt className="text-muted-foreground">{t('logs.latency')}</dt>
+                <dd>{detailLog.latency_ms}ms{detailLog.fallback_attempts ? ` · ${t('logs.fallbackCount', { count: detailLog.fallback_attempts })}` : ''}</dd>
+                <dt className="text-muted-foreground">{t('logs.bodyColumn')}</dt>
+                <dd>{formatBodyReasonLabel(t, detailLog.body_log_reason)}</dd>
+              </dl>
+              {detailLog.body_logged && !detailLog.body_hard_deleted_at && !detailLog.body_expired_at && canViewBody && (
+                <div className="flex justify-end">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const id = detailLog.id;
+                      setDetailLog(null);
+                      void openAdminBody(id);
+                    }}
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    {t('logs.viewBody')}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <ConversationBodyDialog
         open={bodyOpen}

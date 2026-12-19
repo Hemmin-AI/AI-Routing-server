@@ -210,30 +210,39 @@ export function VirtualModelsPage() {
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t('models.addModel')}</DialogTitle>
+            <DialogTitle>{editing ? t('models.editModel') : t('models.addModel')}</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleSave} className="space-y-3">
             <div>
-              <Label>{t('common.name')}</Label>
-              <Input required value={name} onChange={(e) => setName(e.target.value)} placeholder="claude-sonnet" />
+              <Label htmlFor="vm-name">{t('common.name')}</Label>
+              <Input id="vm-name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="claude-sonnet" />
             </div>
             <div>
-              <Label>{t('models.aliases')}</Label>
+              <Label htmlFor="vm-description">{t('common.description')}</Label>
               <Input
+                id="vm-description"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="vm-aliases">{t('models.aliases')}</Label>
+              <Input
+                id="vm-aliases"
                 value={aliasesText}
                 onChange={(e) => setAliasesText(e.target.value)}
                 placeholder={t('models.aliasesPlaceholder')}
               />
             </div>
             <div>
-              <Label>{t('models.unsupportedPolicy')}</Label>
-              <Select value={policy} onChange={(e) => setPolicy(e.target.value as 'error' | 'strip')}>
+              <Label htmlFor="vm-policy">{t('models.unsupportedPolicy')}</Label>
+              <Select id="vm-policy" value={policy} onChange={(e) => setPolicy(e.target.value as 'error' | 'strip')}>
                 <option value="error">{t('models.policyError')}</option>
                 <option value="strip">{t('models.policyStrip')}</option>
               </Select>
             </div>
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <Label>{t('models.targets')}</Label>
                 <Button
                   type="button"
@@ -251,10 +260,21 @@ export function VirtualModelsPage() {
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">{t('models.fallbackHelp')}</p>
+              {targets.length > 0 && (
+                <div className="hidden sm:grid sm:grid-cols-[minmax(0,1fr)_92px_92px_36px] gap-2 px-1 text-[11px] font-medium text-muted-foreground">
+                  <span>{t('models.targetUpstream')}</span>
+                  <span>{t('models.targetPriority')}</span>
+                  <span>{t('models.targetWeight')}</span>
+                  <span />
+                </div>
+              )}
               {targets.map((tg, idx) => (
-                <div key={idx} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                <div
+                  key={idx}
+                  className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_92px_92px_36px] items-center gap-2 rounded-md border p-2 sm:border-0 sm:p-0"
+                >
                   <Select
-                    className="flex-1 min-w-[160px]"
+                    aria-label={t('models.targetUpstream')}
                     value={tg.upstream_model_id}
                     onChange={(e) => {
                       const next = [...targets];
@@ -270,8 +290,8 @@ export function VirtualModelsPage() {
                   </Select>
                   <Input
                     type="number"
-                    className="w-20"
-                    title="Priority (100=1st, 200=Fallback)"
+                    aria-label={t('models.targetPriority')}
+                    placeholder={t('models.targetPriority')}
                     value={tg.priority}
                     onChange={(e) => {
                       const next = [...targets];
@@ -281,8 +301,8 @@ export function VirtualModelsPage() {
                   />
                   <Input
                     type="number"
-                    className="w-20"
-                    title="Weight"
+                    aria-label={t('models.targetWeight')}
+                    placeholder={t('models.targetWeight')}
                     min="1"
                     value={tg.weight}
                     onChange={(e) => {
@@ -295,16 +315,62 @@ export function VirtualModelsPage() {
                     type="button"
                     variant="ghost"
                     size="icon"
+                    aria-label={t('common.delete')}
+                    title={t('common.delete')}
                     onClick={() => setTargets((prev) => prev.filter((_, i) => i !== idx))}
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 </div>
               ))}
+              {targets.length > 0 && (() => {
+                const priorities = Array.from(new Set(targets.map((tg) => tg.priority))).sort((a, b) => a - b);
+                const labelFor = (id: string) => {
+                  const up = upstreams.find((u) => u.id === id);
+                  return up ? `${up.provider_name} / ${up.upstream_model_id}` : id;
+                };
+                return (
+                  <div className="space-y-2 rounded-md border bg-muted/20 p-3">
+                    <div className="text-xs font-medium">{t('models.trafficPreviewTitle')}</div>
+                    {priorities.map((priority, pIdx) => {
+                      const group = targets.filter((tg) => tg.priority === priority);
+                      const totalWeight = group.reduce((sum, tg) => sum + Math.max(1, tg.weight), 0);
+                      return (
+                        <div key={priority} className="space-y-1.5">
+                          <div className="text-[11px] text-muted-foreground">
+                            {pIdx === 0
+                              ? t('models.primaryTargetLabel', { priority })
+                              : t('models.fallbackTargetLabel', { n: pIdx + 1, priority })}
+                          </div>
+                          {group.map((tg, gIdx) => {
+                            const pct = totalWeight > 0 ? Math.round((Math.max(1, tg.weight) / totalWeight) * 100) : 0;
+                            return (
+                              <div key={gIdx} className="space-y-0.5">
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="truncate font-mono">{labelFor(tg.upstream_model_id)}</span>
+                                  <span className="shrink-0 font-medium">{pct}%</span>
+                                </div>
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                                  <div className="h-full rounded-full bg-primary" style={{ width: `${Math.max(2, pct)}%` }} />
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {pIdx < priorities.length - 1 && (
+                            <div className="pt-0.5 text-center text-[10px] text-muted-foreground">
+                              ↓ {t('models.fallbackArrow')}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
             <div className="flex items-center gap-2">
-              <Switch checked={enabled} onCheckedChange={setEnabled} />
-              <Label>{t('common.enabled')}</Label>
+              <Switch id="vm-enabled" checked={enabled} onCheckedChange={setEnabled} />
+              <Label htmlFor="vm-enabled">{t('common.enabled')}</Label>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setOpen(false)}>

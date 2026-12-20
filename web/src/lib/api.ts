@@ -572,6 +572,7 @@ export interface SystemVersionInfo {
 export interface UpdateCheckStatus {
   enabled: boolean;
   repo: string;
+  channel: string;
   current_version: string;
   latest_version: string;
   update_available: boolean;
@@ -584,9 +585,21 @@ export interface UpdateCheckStatus {
   error?: string;
 }
 
+export interface UpdateHistoryEntry {
+  state: string;
+  target_version?: string;
+  message?: string;
+  error?: string;
+  backup_path?: string;
+  at: string;
+}
+
 export interface UpdaterState {
   state: string;
   running: boolean;
+  can_rollback?: boolean;
+  backup_keep?: number;
+  history?: UpdateHistoryEntry[];
   target_version?: string;
   previous_version?: string;
   message?: string;
@@ -602,10 +615,17 @@ export interface UpdaterAvailability {
   error?: string;
 }
 
+export interface UpdateSettings {
+  enabled: boolean;
+  interval_hours: number;
+  channel: string;
+}
+
 export interface SystemUpdateStatus {
   version: SystemVersionInfo;
   update: UpdateCheckStatus;
   updater: UpdaterAvailability;
+  settings: UpdateSettings;
 }
 
 export interface BalanceLedgerEntry {
@@ -880,8 +900,18 @@ export const api = {
   adminSystemUpdate: () => request<SystemUpdateStatus>('/admin/system/update'),
   checkSystemUpdate: () =>
     request<SystemUpdateStatus>('/admin/system/update/check', { method: 'POST' }),
+  updateSystemUpdateSettings: (body: Partial<UpdateSettings> & { backup_keep?: number }) =>
+    request<SystemUpdateStatus>('/admin/system/update/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   applySystemUpdate: (body: { version: string; confirm: boolean }) =>
     request<SystemUpdateStatus>('/admin/system/update/apply', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  rollbackSystemUpdate: (body: { confirm: boolean }) =>
+    request<SystemUpdateStatus>('/admin/system/update/rollback', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

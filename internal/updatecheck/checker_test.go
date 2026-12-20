@@ -79,3 +79,40 @@ func TestCheckerDisabled(t *testing.T) {
 		t.Fatalf("expected disabled status, got %+v", status)
 	}
 }
+
+func TestCheckerBetaChannelAndConfigure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/demo/releases":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"tag_name": "v0.3.0-rc.1", "name": "RC", "prerelease": true, "html_url": "https://example.test/rc"},
+				{"tag_name": "v0.2.0", "name": "Stable", "prerelease": false, "html_url": "https://example.test/stable"},
+			})
+		case "/repos/acme/demo/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v0.2.0",
+				"name":     "Stable",
+				"html_url": "https://example.test/stable",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(Config{Enabled: true, Repo: "acme/demo", Interval: time.Hour, Channel: "stable", APIBaseURL: srv.URL, CurrentVersion: "v0.1.0"})
+	st, err := c.CheckNow(context.Background())
+	if err != nil || st.LatestVersion != "v0.2.0" || st.Channel != "stable" {
+		t.Fatalf("stable check unexpected: %+v err=%v", st, err)
+	}
+	c.Configure(true, 2*time.Hour, "beta")
+	st, err = c.CheckNow(context.Background())
+	if err != nil || st.LatestVersion != "v0.3.0-rc.1" || st.Channel != "beta" || st.IntervalSeconds != 7200 {
+		t.Fatalf("beta check unexpected: %+v err=%v", st, err)
+	}
+	c.Configure(false, time.Hour, "stable")
+	st, err = c.CheckNow(context.Background())
+	if err != nil || st.Enabled {
+		t.Fatalf("disabled check unexpected: %+v err=%v", st, err)
+	}
+}

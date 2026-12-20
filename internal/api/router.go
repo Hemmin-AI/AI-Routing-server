@@ -14,13 +14,14 @@ import (
 )
 
 type RouterDeps struct {
-	MW      *Middleware
-	Auth    *AuthHandlers
-	Me      *MeHandlers
-	Admin   *AdminHandlers
-	Gateway *gateway.Handler
-	WebUI   http.Handler
-	Ready   func(context.Context) error
+	MW        *Middleware
+	Auth      *AuthHandlers
+	Me        *MeHandlers
+	Admin     *AdminHandlers
+	Gateway   *gateway.Handler
+	WebUI     http.Handler
+	Ready     func(context.Context) error
+	Lifecycle *Lifecycle
 }
 
 func mountProbeRoutes(r chi.Router, d RouterDeps) {
@@ -28,6 +29,14 @@ func mountProbeRoutes(r chi.Router, d RouterDeps) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	})
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if d.Lifecycle != nil && d.Lifecycle.Draining() {
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"status":  "draining",
+				"version": version.Version,
+			})
+			return
+		}
 		if d.Ready != nil {
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			defer cancel()
@@ -59,6 +68,9 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 	r.Use(chimw.Recoverer)
 	if d.MW != nil {
 		r.Use(d.MW.TrustedRealIP)
+	}
+	if d.Lifecycle != nil {
+		r.Use(d.Lifecycle.Middleware)
 	}
 	r.Use(spaNavigationMiddleware(d.WebUI, mountAdmin, d.MW))
 
@@ -133,6 +145,9 @@ func BuildAdminRouter(d RouterDeps) http.Handler {
 	r.Use(chimw.Recoverer)
 	if d.MW != nil {
 		r.Use(d.MW.TrustedRealIP)
+	}
+	if d.Lifecycle != nil {
+		r.Use(d.Lifecycle.Middleware)
 	}
 	r.Use(spaNavigationMiddleware(d.WebUI, true, nil))
 
@@ -242,8 +257,10 @@ func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Put("/settings", d.Admin.UpdateSettings)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/settings/refresh-rate", d.Admin.RefreshExchangeRate)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Get("/system/update", d.Admin.GetSystemUpdate)
+		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Put("/system/update/settings", d.Admin.UpdateSystemUpdateSettings)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/system/update/check", d.Admin.CheckSystemUpdate)
 		ar.With(d.MW.RequirePermission(domain.PermAdminUpdate)).Post("/system/update/apply", d.Admin.ApplySystemUpdate)
+		ar.With(d.MW.RequirePermission(domain.PermAdminUpdate)).Post("/system/update/rollback", d.Admin.RollbackSystemUpdate)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Put("/auth/config", d.Admin.UpdateAuthConfig)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/auth/smtp/test", d.Admin.TestSMTP)
 		ar.With(d.MW.RequirePermission(domain.PermAdminSettings)).Post("/auth/oidc/test", d.Admin.TestOIDC)

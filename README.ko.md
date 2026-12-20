@@ -58,20 +58,32 @@ curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/downlo
 
 ### Release 배포
 
-`.github/workflows/release.yml`은 `v*` 형식의 태그가 푸시되면 프론트엔드 빌드 → 4개 플랫폼 바이너리 빌드 → `install.sh`·아카이브·`checksums.txt` 첨부 GitHub Release 생성까지 자동으로 수행합니다.
+`.github/workflows/release.yml`은 `v*` 형식의 태그가 푸시되면 프론트엔드 빌드 → 4개 플랫폼 바이너리 빌드 → `install.sh`·아카이브·`checksums.txt`·`manifest.json`(서명 활성화 시 `manifest.json.sig` 포함) 첨부 GitHub Release 생성까지 자동으로 수행합니다.
 
 ```bash
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
+릴리스 서명은 Ed25519 키를 생성해 개인키를 저장소 시크릿 `RELEASE_SIGNING_KEY`에 저장하면 활성화됩니다. 릴리스 빌드는 공개키를 바이너리에 내장하며, 이후 업데이터는 유효한 `manifest.json` 서명을 요구합니다.
+
+```bash
+openssl genpkey -algorithm ED25519 -out release-signing-key.pem
+gh secret set RELEASE_SIGNING_KEY < release-signing-key.pem
+# release-signing-key.pem은 안전한 오프라인 위치에 보관하고 커밋하지 마세요.
+```
+
+공개키가 내장되지 않은 경우에도 서명을 강제하려면 `UPDATE_REQUIRE_SIGNATURE=true`를 설정하고, 별도 공개키(base64 PEM)를 사용하려면 `UPDATE_SIGNING_PUBLIC_KEY`를 설정하세요. 서명 설정 이전에 빌드된 릴리스는 서명되지 않습니다.
+
 ## 시스템 업데이트
 
-- `ai-routing-server --version`과 `/api/version`에서 빌드 버전·커밋·빌드 시각을 확인할 수 있습니다. `/readyz`는 DB 연결과 최신 마이그레이션 적용 여부를 검사합니다.
-- 서버는 주기적으로 GitHub 최신 Release를 확인합니다(`UPDATE_CHECK_ENABLED` 기본 `true`, `UPDATE_CHECK_INTERVAL` 기본 `24h`, `UPDATE_REPO`, 미러용 `UPDATE_API_BASE_URL`). 결과와 릴리스 변경 사항은 관리자 콘솔 **시스템 설정 → 시스템 업데이트**에 표시됩니다.
-- `install.sh --systemd`로 설치한 native systemd 환경에는 root 소유의 독립 `ai-routing-updater` 서비스가 로컬 Unix 소켓으로 실행됩니다. `admin.update` 권한을 가진 관리자는 같은 화면에서 업데이트를 적용할 수 있습니다.
-  - 순서: 릴리스 다운로드 → `checksums.txt` SHA-256 검증 → 서비스 중지·요청 드레인 → `pg_dump`/`pg_restore`로 PostgreSQL 백업 및 검증 → 바이너리 교체 → 서비스 시작 → `/readyz` 확인.
-  - 백업·설치·기동·준비 상태 확인 중 실패하면 이전 바이너리로 자동 복구합니다. 백업 이후 발생한 과금·사용량 기록을 보호하기 위해 **데이터베이스는 자동 복원하지 않습니다**.
+- `ai-routing-server --version`과 `/api/version`에서 빌드 버전·커밋·빌드 시각을 확인할 수 있습니다. `/readyz`는 DB 연결, 필수 마이그레이션 적용, 시스템 설정 로딩, AES-GCM 암호화 왕복 검사를 수행합니다.
+- 서버는 주기적으로 GitHub Release를 확인하며 결과와 릴리스 변경 사항은 관리자 콘솔 **시스템 설정 → 시스템 업데이트**에 표시됩니다. 관리자 화면에서 자동 확인 여부, 확인 주기(1~168시간), 릴리스 채널(`stable`/`beta`)을 설정할 수 있습니다. 환경 변수 `UPDATE_CHECK_ENABLED`, `UPDATE_CHECK_INTERVAL`, `UPDATE_CHANNEL`, `UPDATE_REPO`, `UPDATE_API_BASE_URL`을 명시하면 저장된 설정보다 우선합니다.
+- `install.sh --systemd`로 설치한 native systemd 환경에는 root 소유의 독립 `ai-routing-updater` 서비스가 로컬 Unix 소켓으로 실행됩니다. `admin.update` 권한을 가진 관리자는 같은 화면에서 업데이트 적용, 최근 업데이트 기록 확인, 이전 바이너리로 수동 롤백을 할 수 있습니다.
+  - 순서: 릴리스 다운로드 → 서명된 `manifest.json`(릴리스에 공개키가 내장된 경우)과 아카이브 SHA-256 검증 → 서비스 중지·요청 드레인 → `pg_dump`/`pg_restore`로 PostgreSQL 백업 및 검증 → 바이너리 교체 → 서비스 시작 → `/readyz` 확인.
+  - 드레인 중에는 `/readyz`가 `draining`을 반환하고, 신규 `/v1/*`·`/v1beta/*`·`/me/playground/chat` 요청은 `Retry-After`와 함께 `503`을 받으며, 이미 접수된 요청은 `SHUTDOWN_TIMEOUT`까지 완료됩니다. 기동 시 예약 복구는 15분보다 오래된 예약만 해제해 중첩 인스턴스에 영향을 주지 않습니다.
+  - 백업·설치·기동·준비 상태 확인 중 실패하면 이전 바이너리로 자동 복구합니다. 백업 이후 발생한 과금·사용량 기록을 보호하기 위해 **데이터베이스는 자동 복원하지 않으며**, 수동 롤백도 바이너리만 복원합니다.
+  - 업데이트 전 백업 보관 개수(1~50)를 관리자 업데이트 설정에서 변경할 수 있습니다.
   - 컨테이너 배포에서는 업데이트 확인 알림만 제공됩니다. Docker·Railway 등은 새 이미지/릴리스를 재배포해 업데이트하세요.
 
 ## 백업 및 복구

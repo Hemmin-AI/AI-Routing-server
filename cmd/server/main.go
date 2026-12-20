@@ -126,7 +126,10 @@ func main() {
 		WithLegal(legalRepo).
 		WithPhase3(phase3AuthRepo, cipher)
 	billingSvc := billing.NewService(billingRepo, settingsRepo, logRepo)
-	if err := billingSvc.RecoverReservations(ctx, 0); err != nil {
+	// Only recover reservations older than the maximum upstream request timeout,
+	// so a new process cannot release reservations still active on an overlapping instance.
+	const reservationRecoveryGrace = 15 * time.Minute
+	if err := billingSvc.RecoverReservations(ctx, reservationRecoveryGrace); err != nil {
 		log.Printf("WARNING: billing reservation recovery failed: %v", err)
 	}
 	go func() {
@@ -137,7 +140,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := billingSvc.RecoverReservations(ctx, time.Hour); err != nil {
+				if err := billingSvc.RecoverReservations(ctx, reservationRecoveryGrace); err != nil {
 					log.Printf("WARNING: billing reservation recovery failed: %v", err)
 				}
 			}
@@ -160,6 +163,24 @@ func main() {
 
 	mw := api.NewMiddleware(authSvc, cfg.SecureCookies)
 	updateChecker := updatecheck.New(updatecheck.ConfigFromEnv())
+	if sysSettings, err := settingsRepo.GetTyped(ctx); err == nil {
+		status := updateChecker.Status()
+		enabled := sysSettings.UpdateCheckEnabled
+		interval := time.Duration(sysSettings.UpdateCheckIntervalHours) * time.Hour
+		channel := sysSettings.UpdateChannel
+		if strings.TrimSpace(os.Getenv("UPDATE_CHECK_ENABLED")) != "" {
+			enabled = status.Enabled
+		}
+		if strings.TrimSpace(os.Getenv("UPDATE_CHECK_INTERVAL")) != "" {
+			interval = time.Duration(status.IntervalSeconds) * time.Second
+		}
+		if strings.TrimSpace(os.Getenv("UPDATE_CHANNEL")) != "" {
+			channel = status.Channel
+		}
+		updateChecker.Configure(enabled, interval, channel)
+	} else {
+		log.Printf("WARNING: load update settings: %v", err)
+	}
 	updateChecker.Start(ctx)
 	updaterSocket := strings.TrimSpace(os.Getenv("UPDATER_SOCKET"))
 	if updaterSocket == "" {
@@ -170,6 +191,7 @@ func main() {
 		WithPhase2(legalRepo, bodyRecorder, retentionWorker).
 		WithUpdate(updateChecker, updaterClient)
 
+	lifecycle := api.NewLifecycle()
 	readyCheck := func(ctx context.Context) error {
 		if err := pool.Ping(ctx); err != nil {
 			return fmt.Errorf("database ping failed: %w", err)
@@ -181,17 +203,33 @@ func main() {
 		if !status.UpToDate {
 			return fmt.Errorf("database schema is at %s, expected %s", status.Latest, status.Expected)
 		}
+		if _, err := settingsRepo.GetTyped(ctx); err != nil {
+			return fmt.Errorf("load system settings: %w", err)
+		}
+		probe := "readyz-cipher-probe"
+		enc, err := cipher.Encrypt([]byte(probe))
+		if err != nil {
+			return fmt.Errorf("cipher encrypt probe: %w", err)
+		}
+		dec, err := cipher.Decrypt(enc)
+		if err != nil {
+			return fmt.Errorf("cipher decrypt probe: %w", err)
+		}
+		if string(dec) != probe {
+			return fmt.Errorf("cipher round-trip probe mismatch")
+		}
 		return nil
 	}
 
 	deps := api.RouterDeps{
-		MW:      mw,
-		Auth:    api.NewAuthHandlers(authSvc, cfg.SecureCookies).WithPhase2(legalRepo, settingsRepo).WithPhase3(phase3AuthRepo),
-		Me:      api.NewMeHandlers(authSvc, keyRepo, billingRepo, settingsRepo, logRepo, providerRepo).WithPhase2(userRepo, legalRepo, bodyRecorder).WithPhase3(byokRepo, cipher, resolver).WithGateway(gwHandler),
-		Admin:   adminHandlers,
-		Gateway: gwHandler,
-		WebUI:   uiHandler,
-		Ready:   readyCheck,
+		MW:        mw,
+		Auth:      api.NewAuthHandlers(authSvc, cfg.SecureCookies).WithPhase2(legalRepo, settingsRepo).WithPhase3(phase3AuthRepo),
+		Me:        api.NewMeHandlers(authSvc, keyRepo, billingRepo, settingsRepo, logRepo, providerRepo).WithPhase2(userRepo, legalRepo, bodyRecorder).WithPhase3(byokRepo, cipher, resolver).WithGateway(gwHandler),
+		Admin:     adminHandlers,
+		Gateway:   gwHandler,
+		WebUI:     uiHandler,
+		Ready:     readyCheck,
+		Lifecycle: lifecycle,
 	}
 
 	separateAdmin := cfg.AdminListenAddr != ""
@@ -239,13 +277,21 @@ func main() {
 
 	select {
 	case <-ctx.Done():
-		log.Println("Shutting down servers...")
+		log.Println("Shutdown signal received; entering draining mode...")
+		lifecycle.EnterDrain()
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		if err := lifecycle.Wait(drainCtx); err != nil {
+			log.Printf("WARNING: in-flight requests did not drain within %s; continuing shutdown", cfg.ShutdownTimeout)
+		} else {
+			log.Println("In-flight gateway requests drained")
+		}
+		drainCancel()
 	case srvErr := <-errCh:
 		log.Printf("Server error: %v", srvErr)
 		os.Exit(1)
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = mainSrv.Shutdown(shutdownCtx)
 	if adminSrv != nil {

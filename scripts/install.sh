@@ -39,6 +39,11 @@ Environment variables:
   ADMIN_LISTEN_ADDR        Optional admin listener address
   SECURE_COOKIES           Optional boolean for HTTPS deployments
   SHUTDOWN_TIMEOUT         Optional graceful shutdown timeout (default: 30s)
+  UPDATE_CHECK_ENABLED     Optional automatic release check toggle (default: true)
+  UPDATE_CHECK_INTERVAL    Optional release check interval (default: 24h)
+  UPDATE_CHANNEL           Optional release channel: stable | beta
+  UPDATE_REQUIRE_SIGNATURE Require signed release manifest (true/false)
+  UPDATE_SIGNING_PUBLIC_KEY Optional base64 PEM Ed25519 public key override
   ENV_FILE                 Systemd environment file path
   AIR_ROUTING_REPO         GitHub owner/repo override
   AIR_ROUTING_DOWNLOAD_BASE_URL  Mirrors/download base URL override
@@ -223,6 +228,21 @@ if [ "$USE_SYSTEMD" -eq 1 ]; then
       fi
       if [ -n "${SHUTDOWN_TIMEOUT:-}" ]; then
         printf 'SHUTDOWN_TIMEOUT=%s\n' "$SHUTDOWN_TIMEOUT"
+      fi
+      if [ -n "${UPDATE_CHECK_ENABLED:-}" ]; then
+        printf 'UPDATE_CHECK_ENABLED=%s\n' "$UPDATE_CHECK_ENABLED"
+      fi
+      if [ -n "${UPDATE_CHECK_INTERVAL:-}" ]; then
+        printf 'UPDATE_CHECK_INTERVAL=%s\n' "$UPDATE_CHECK_INTERVAL"
+      fi
+      if [ -n "${UPDATE_CHANNEL:-}" ]; then
+        printf 'UPDATE_CHANNEL=%s\n' "$UPDATE_CHANNEL"
+      fi
+      if [ -n "${UPDATE_REQUIRE_SIGNATURE:-}" ]; then
+        printf 'UPDATE_REQUIRE_SIGNATURE=%s\n' "$UPDATE_REQUIRE_SIGNATURE"
+      fi
+      if [ -n "${UPDATE_SIGNING_PUBLIC_KEY:-}" ]; then
+        printf 'UPDATE_SIGNING_PUBLIC_KEY=%s\n' "$UPDATE_SIGNING_PUBLIC_KEY"
       fi
     } > "$ENV_FILE"
     umask "$OLD_UMASK"

@@ -230,6 +230,9 @@ type SystemSettings struct {
 	AdminNetworkMode          string     `json:"admin_network_mode"`
 	AdminSeparateAddr         string     `json:"admin_separate_addr"`
 	AdminAllowedCIDRs         []string   `json:"admin_allowed_cidrs"`
+	UpdateCheckEnabled        bool       `json:"update_check_enabled"`
+	UpdateCheckIntervalHours  int        `json:"update_check_interval_hours"`
+	UpdateChannel             string     `json:"update_channel"`
 }
 
 type PolicyGroup struct {

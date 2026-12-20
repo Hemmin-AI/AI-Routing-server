@@ -116,6 +116,32 @@ func (c *Client) Trigger(ctx context.Context, versionTag string) (State, error) 
 	return st, nil
 }
 
+// Rollback asks the updater to restore the previous binary asynchronously.
+func (c *Client) Rollback(ctx context.Context) (State, error) {
+	resp, err := c.do(ctx, http.MethodPost, "/rollback", map[string]bool{"confirm": true})
+	if err != nil {
+		return State{}, err
+	}
+	var st State
+	if err := decodeResponse(resp, &st); err != nil {
+		return State{}, err
+	}
+	return st, nil
+}
+
+// SetBackupKeep updates the updater's backup retention count.
+func (c *Client) SetBackupKeep(ctx context.Context, keep int) (State, error) {
+	resp, err := c.do(ctx, http.MethodPut, "/settings", map[string]int{"backup_keep": keep})
+	if err != nil {
+		return State{}, err
+	}
+	var st State
+	if err := decodeResponse(resp, &st); err != nil {
+		return State{}, err
+	}
+	return st, nil
+}
+
 // Availability returns connection status and current state for the admin UI.
 func (c *Client) Availability(ctx context.Context) Availability {
 	if c == nil {

@@ -31,6 +31,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 const ADMIN_PERMS = [
   'admin.settings',
+  'admin.update',
   'admin.providers',
   'admin.models',
   'admin.users',

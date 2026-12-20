@@ -34,4 +34,36 @@ func TestMigrateIdempotentAndSeededGroups(t *testing.T) {
 	if adminCount != 1 || userCount != 1 {
 		t.Fatalf("expected seeded system groups (admin=%d, user=%d)", adminCount, userCount)
 	}
+
+	status, err := SchemaStatus(ctx, pool)
+	if err != nil {
+		t.Fatalf("SchemaStatus error: %v", err)
+	}
+	if !status.UpToDate || status.Applied == 0 || status.Expected != status.Latest {
+		t.Fatalf("unexpected schema status: %+v", status)
+	}
+
+	var emptyChecksums int
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE checksum = ''").Scan(&emptyChecksums); err != nil {
+		t.Fatalf("query checksum count error: %v", err)
+	}
+	if emptyChecksums != 0 {
+		t.Fatalf("expected all migrations to have checksums, found %d empty", emptyChecksums)
+	}
+
+	// Mutating an applied migration checksum must abort the next migration run.
+	var originalChecksum string
+	const migrationName = "0001_initial_schema.sql"
+	if err := pool.QueryRow(ctx, "SELECT checksum FROM schema_migrations WHERE version = $1", migrationName).Scan(&originalChecksum); err != nil {
+		t.Fatalf("read original checksum error: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE schema_migrations SET checksum = 'tampered' WHERE version = $1", migrationName); err != nil {
+		t.Fatalf("tamper checksum error: %v", err)
+	}
+	if err := Migrate(ctx, pool); err == nil {
+		t.Fatal("expected checksum mismatch error for modified migration")
+	}
+	if _, err := pool.Exec(ctx, "UPDATE schema_migrations SET checksum = $2 WHERE version = $1", migrationName, originalChecksum); err != nil {
+		t.Fatalf("restore checksum error: %v", err)
+	}
 }

@@ -10,12 +10,17 @@ RUN npm run build
 FROM golang:alpine AS backend
 WORKDIR /src
 ENV GOTOOLCHAIN=auto
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_DATE=unknown
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY --from=frontend /src/internal/webui/dist ./internal/webui/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/ai-routing-server ./cmd/server
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
+    -ldflags="-s -w -X github.com/Hemmin-AI/AI-Routing-server/internal/version.Version=${VERSION} -X github.com/Hemmin-AI/AI-Routing-server/internal/version.Commit=${COMMIT} -X github.com/Hemmin-AI/AI-Routing-server/internal/version.BuildDate=${BUILD_DATE}" \
+    -o /out/ai-routing-server ./cmd/server
 
 # Stage 3: Minimal non-root runtime
 FROM alpine:3.21

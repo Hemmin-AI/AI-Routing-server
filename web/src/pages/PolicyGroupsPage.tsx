@@ -33,6 +33,7 @@ const ALL_PERMISSIONS = [
   'self.byok',
   'self.playground',
   'admin.settings',
+  'admin.update',
   'admin.providers',
   'admin.models',
   'admin.users',

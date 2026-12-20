@@ -84,6 +84,7 @@ const (
 	PermSelfBYOK                = "self.byok"
 	PermSelfPlayground          = "self.playground"
 	PermAdminSettings           = "admin.settings"
+	PermAdminUpdate             = "admin.update"
 	PermAdminProviders          = "admin.providers"
 	PermAdminModels             = "admin.models"
 	PermAdminUsers              = "admin.users"
@@ -99,6 +100,7 @@ const (
 
 var AllAdminPermissions = []string{
 	PermAdminSettings,
+	PermAdminUpdate,
 	PermAdminProviders,
 	PermAdminModels,
 	PermAdminUsers,

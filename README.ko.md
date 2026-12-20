@@ -44,7 +44,7 @@ curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/downlo
 
 ### systemd 서비스로 설치 (Linux, root)
 
-PostgreSQL이 준비된 서버에서 다음처럼 실행하면 바이너리 설치와 함께 `airouter` 시스템 사용자, `/etc/ai-routing-server/ai-routing-server.env`, `/etc/systemd/system/ai-routing-server.service`를 생성하고 서비스를 활성화합니다. `MASTER_KEY`를 지정하지 않으면 안전한 랜덤 키를 자동 생성해 환경 파일에 기록합니다.
+PostgreSQL이 준비된 서버에서 다음처럼 실행하면 바이너리 설치와 함께 `airouter` 시스템 사용자, `/etc/ai-routing-server/ai-routing-server.env`, `/etc/systemd/system/ai-routing-server.service`, 로컬 `ai-routing-updater.service`를 생성하고 서비스를 활성화합니다. `MASTER_KEY`를 지정하지 않으면 안전한 랜덤 키를 자동 생성해 환경 파일에 기록합니다.
 
 ```bash
 curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh \
@@ -53,8 +53,8 @@ curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/downlo
 ```
 
 - 기존 환경 파일이 있으면 보존됩니다. 덮어쓰려면 `--force`를 추가하세요.
-- `ADMIN_LISTEN_ADDR`, `SECURE_COOKIES` 등 추가 환경 변수는 `sudo env VAR=value ...`로 전달하거나 설치 후 `/etc/ai-routing-server/ai-routing-server.env`를 직접 편집한 뒤 `systemctl restart ai-routing-server`로 반영할 수 있습니다.
-- 업데이트는 같은 설치 스크립트를 다시 실행하면 됩니다.
+- `ADMIN_LISTEN_ADDR`, `SECURE_COOKIES`, `SHUTDOWN_TIMEOUT` 등 추가 환경 변수는 `sudo env VAR=value ...`로 전달하거나 설치 후 `/etc/ai-routing-server/ai-routing-server.env`를 직접 편집한 뒤 `systemctl restart ai-routing-server`로 반영할 수 있습니다.
+- 업데이트는 같은 설치 스크립트를 다시 실행하거나, 아래의 systemd 관리자 업데이트 기능을 사용할 수 있습니다.
 
 ### Release 배포
 
@@ -64,6 +64,31 @@ curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/downlo
 git tag v0.1.0
 git push origin v0.1.0
 ```
+
+## 시스템 업데이트
+
+- `ai-routing-server --version`과 `/api/version`에서 빌드 버전·커밋·빌드 시각을 확인할 수 있습니다. `/readyz`는 DB 연결과 최신 마이그레이션 적용 여부를 검사합니다.
+- 서버는 주기적으로 GitHub 최신 Release를 확인합니다(`UPDATE_CHECK_ENABLED` 기본 `true`, `UPDATE_CHECK_INTERVAL` 기본 `24h`, `UPDATE_REPO`, 미러용 `UPDATE_API_BASE_URL`). 결과와 릴리스 변경 사항은 관리자 콘솔 **시스템 설정 → 시스템 업데이트**에 표시됩니다.
+- `install.sh --systemd`로 설치한 native systemd 환경에는 root 소유의 독립 `ai-routing-updater` 서비스가 로컬 Unix 소켓으로 실행됩니다. `admin.update` 권한을 가진 관리자는 같은 화면에서 업데이트를 적용할 수 있습니다.
+  - 순서: 릴리스 다운로드 → `checksums.txt` SHA-256 검증 → 서비스 중지·요청 드레인 → `pg_dump`/`pg_restore`로 PostgreSQL 백업 및 검증 → 바이너리 교체 → 서비스 시작 → `/readyz` 확인.
+  - 백업·설치·기동·준비 상태 확인 중 실패하면 이전 바이너리로 자동 복구합니다. 백업 이후 발생한 과금·사용량 기록을 보호하기 위해 **데이터베이스는 자동 복원하지 않습니다**.
+  - 컨테이너 배포에서는 업데이트 확인 알림만 제공됩니다. Docker·Railway 등은 새 이미지/릴리스를 재배포해 업데이트하세요.
+
+## 백업 및 복구
+
+백업은 `pg_dump`/`pg_restore`를 사용합니다(명령을 실행하는 호스트에 PostgreSQL 16 클라이언트 도구 필요).
+
+```bash
+# 커스텀 형식 백업 생성·검증 + .sha256 체크섬, 최근 5개 보관
+DATABASE_URL='postgres://...' ai-routing-server backup --dir /var/backups/ai-routing-server --keep 5
+
+# 복구 (먼저 서비스 중지, --confirm 필요, 체크섬 검증 후 실행)
+sudo systemctl stop ai-routing-server
+DATABASE_URL='postgres://...' ai-routing-server restore /var/backups/ai-routing-server/ai-routing-server_YYYYMMDDTHHMMSSZ.dump --confirm
+sudo systemctl start ai-routing-server
+```
+
+복구는 `--clean --if-exists --single-transaction`으로 실행됩니다. `MASTER_KEY`와 환경 파일은 별도의 안전한 위치에 백업하세요. `MASTER_KEY`를 잃으면 암호화된 프로바이더 키, BYOK 인증 정보, 2FA 비밀키, 저장된 본문을 복호화할 수 없습니다. DB 백업과 같은 디렉터리에 평문 `MASTER_KEY`를 보관하지 마세요.
 
 ## 빠른 시작 (Docker Compose)
 

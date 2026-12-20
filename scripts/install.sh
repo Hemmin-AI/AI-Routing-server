@@ -38,6 +38,7 @@ Environment variables:
   LISTEN_ADDR              Listen address written to env file (default: :8080)
   ADMIN_LISTEN_ADDR        Optional admin listener address
   SECURE_COOKIES           Optional boolean for HTTPS deployments
+  SHUTDOWN_TIMEOUT         Optional graceful shutdown timeout (default: 30s)
   ENV_FILE                 Systemd environment file path
   AIR_ROUTING_REPO         GitHub owner/repo override
   AIR_ROUTING_DOWNLOAD_BASE_URL  Mirrors/download base URL override
@@ -220,6 +221,9 @@ if [ "$USE_SYSTEMD" -eq 1 ]; then
       if [ -n "${SECURE_COOKIES:-}" ]; then
         printf 'SECURE_COOKIES=%s\n' "$SECURE_COOKIES"
       fi
+      if [ -n "${SHUTDOWN_TIMEOUT:-}" ]; then
+        printf 'SHUTDOWN_TIMEOUT=%s\n' "$SHUTDOWN_TIMEOUT"
+      fi
     } > "$ENV_FILE"
     umask "$OLD_UMASK"
     chmod 0600 "$ENV_FILE"
@@ -228,11 +232,37 @@ if [ "$USE_SYSTEMD" -eq 1 ]; then
     info "Using existing environment file ${ENV_FILE} (pass --force to overwrite)"
   fi
 
+  UPDATER_SERVICE="ai-routing-updater"
+  UPDATER_STATE_DIR="/var/lib/${UPDATER_SERVICE}"
+  mkdir -p "$UPDATER_STATE_DIR"
+
+  UPDATER_UNIT_PATH="/etc/systemd/system/${UPDATER_SERVICE}.service"
+  cat > "$UPDATER_UNIT_PATH" <<UNIT
+[Unit]
+Description=AI-Routing-server Updater
+After=network-online.target
+Wants=network-online.target
+Before=${SERVICE_NAME}.service
+
+[Service]
+Type=simple
+ExecStart=${BIN_PATH} updater --bin ${BIN_PATH} --env-file ${ENV_FILE} --service ${SERVICE_NAME} --backup-dir ${STATE_DIR}/backups --state-file ${UPDATER_STATE_DIR}/state.json
+Restart=always
+RestartSec=5
+RuntimeDirectory=ai-routing-updater
+RuntimeDirectoryMode=0755
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 0644 "$UPDATER_UNIT_PATH"
+
   UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
   cat > "$UNIT_PATH" <<UNIT
 [Unit]
 Description=AI-Routing-server
-After=network-online.target
+After=network-online.target ${UPDATER_SERVICE}.service
 Wants=network-online.target
 
 [Service]
@@ -244,6 +274,7 @@ ExecStart=${BIN_PATH}
 WorkingDirectory=${STATE_DIR}
 Restart=on-failure
 RestartSec=5
+TimeoutStopSec=330
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
@@ -255,9 +286,11 @@ WantedBy=multi-user.target
 UNIT
   chmod 0644 "$UNIT_PATH"
   systemctl daemon-reload
+  systemctl enable "$UPDATER_SERVICE" >/dev/null
+  systemctl restart "$UPDATER_SERVICE"
   systemctl enable "$SERVICE_NAME" >/dev/null
   systemctl restart "$SERVICE_NAME"
-  info "systemd service '${SERVICE_NAME}' enabled and started"
+  info "systemd services '${SERVICE_NAME}' and '${UPDATER_SERVICE}' enabled and started"
   info "Status: systemctl status ${SERVICE_NAME} | Logs: journalctl -u ${SERVICE_NAME} -f"
   info "Edit ${ENV_FILE}, then run: systemctl restart ${SERVICE_NAME}"
 else

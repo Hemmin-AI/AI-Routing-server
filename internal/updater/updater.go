@@ -1,0 +1,833 @@
+// Package updater implements a root-owned native updater service and its local Unix-socket client.
+// The updater downloads a checksum-verified release, drains and backs up the service, swaps the
+// binary, verifies readiness, and restores the previous binary on failure. It never restores the DB.
+package updater
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Hemmin-AI/AI-Routing-server/internal/backup"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/updatecheck"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/version"
+)
+
+const (
+	DefaultSocketPath = "/run/ai-routing-updater/updater.sock"
+	SocketGroup       = "airouter"
+)
+
+// Updater lifecycle states.
+const (
+	StateIdle        = "idle"
+	StateDownloading = "downloading"
+	StateStopping    = "stopping"
+	StateBackingUp   = "backing_up"
+	StateInstalling  = "installing"
+	StateStarting    = "starting"
+	StateCompleted   = "completed"
+	StateRollingBack = "rolling_back"
+	StateRolledBack  = "rolled_back"
+	StateFailed      = "failed"
+)
+
+var (
+	ErrBusy        = errors.New("an update is already in progress")
+	ErrUnavailable = errors.New("updater is not available")
+	versionPattern = regexp.MustCompile(`^v[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`)
+)
+
+// State is persisted across updater restarts and exposed to the admin UI.
+type State struct {
+	State           string `json:"state"`
+	Running         bool   `json:"running"`
+	TargetVersion   string `json:"target_version,omitempty"`
+	PreviousVersion string `json:"previous_version,omitempty"`
+	Message         string `json:"message,omitempty"`
+	Error           string `json:"error,omitempty"`
+	BackupPath      string `json:"backup_path,omitempty"`
+	StartedAt       string `json:"started_at,omitempty"`
+	UpdatedAt       string `json:"updated_at,omitempty"`
+}
+
+// Availability combines socket reachability with the updater's latest state.
+type Availability struct {
+	Available bool   `json:"available"`
+	State     State  `json:"state"`
+	Error     string `json:"error,omitempty"`
+}
+
+// CommandRunner executes system commands (systemctl in production; injected in tests).
+type CommandRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+// Config configures the root updater manager.
+type Config struct {
+	SocketPath      string
+	SocketGroup     string
+	StateFile       string
+	BinPath         string
+	EnvFile         string
+	ServiceName     string
+	BackupDir       string
+	BackupKeep      int
+	HealthTimeout   time.Duration
+	Repo            string
+	APIBaseURL      string
+	DownloadBaseURL string
+	PlatformOS      string
+	PlatformArch    string
+	HTTPClient      *http.Client
+	CommandRunner   CommandRunner
+	BackupFunc      func(ctx context.Context, databaseURL string, opts backup.BackupOptions) (backup.BackupResult, error)
+	Now             func() time.Time
+}
+
+// Manager owns the updater state machine and local HTTP server.
+type Manager struct {
+	cfg Config
+
+	mu      sync.Mutex
+	state   State
+	running bool
+}
+
+// NewManager constructs a Manager and restores persisted state if present.
+func NewManager(cfg Config) *Manager {
+	if cfg.SocketPath == "" {
+		cfg.SocketPath = DefaultSocketPath
+	}
+	if cfg.SocketGroup == "" {
+		cfg.SocketGroup = SocketGroup
+	}
+	if cfg.StateFile == "" {
+		cfg.StateFile = "/var/lib/ai-routing-updater/state.json"
+	}
+	if cfg.BinPath == "" {
+		cfg.BinPath = "/usr/local/bin/ai-routing-server"
+	}
+	if cfg.EnvFile == "" {
+		cfg.EnvFile = "/etc/ai-routing-server/ai-routing-server.env"
+	}
+	if cfg.ServiceName == "" {
+		cfg.ServiceName = "ai-routing-server"
+	}
+	if cfg.BackupDir == "" {
+		cfg.BackupDir = "/var/lib/ai-routing-server/backups"
+	}
+	if cfg.BackupKeep <= 0 {
+		cfg.BackupKeep = 5
+	}
+	if cfg.HealthTimeout <= 0 {
+		cfg.HealthTimeout = 60 * time.Second
+	}
+	if cfg.Repo == "" {
+		cfg.Repo = updatecheck.DefaultRepo
+	}
+	if cfg.APIBaseURL == "" {
+		cfg.APIBaseURL = updatecheck.DefaultAPIBase
+	}
+	cfg.APIBaseURL = strings.TrimRight(cfg.APIBaseURL, "/")
+	if cfg.PlatformOS == "" {
+		cfg.PlatformOS = runtime.GOOS
+	}
+	if cfg.PlatformArch == "" {
+		cfg.PlatformArch = runtime.GOARCH
+	}
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{Timeout: 10 * time.Minute}
+	}
+	if cfg.CommandRunner == nil {
+		cfg.CommandRunner = execCommandRunner
+	}
+	if cfg.BackupFunc == nil {
+		cfg.BackupFunc = backup.Backup
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+
+	m := &Manager{
+		cfg:   cfg,
+		state: State{State: StateIdle},
+	}
+	m.loadState()
+	return m
+}
+
+func execCommandRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+func (m *Manager) nowString() string {
+	return m.cfg.Now().UTC().Format(time.RFC3339)
+}
+
+func (m *Manager) loadState() {
+	raw, err := os.ReadFile(m.cfg.StateFile)
+	if err != nil {
+		return
+	}
+	var st State
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return
+	}
+	st.Running = false
+	switch st.State {
+	case StateDownloading, StateStopping, StateBackingUp, StateInstalling, StateStarting, StateRollingBack:
+		st.State = StateFailed
+		st.Error = "updater restarted before the update completed; verify the service and backups manually"
+		st.Message = ""
+		st.UpdatedAt = m.nowString()
+	}
+	m.state = st
+}
+
+func (m *Manager) persistStateLocked() {
+	if err := os.MkdirAll(filepath.Dir(m.cfg.StateFile), 0700); err != nil {
+		log.Printf("updater: create state dir: %v", err)
+		return
+	}
+	raw, err := json.MarshalIndent(m.state, "", "  ")
+	if err != nil {
+		log.Printf("updater: marshal state: %v", err)
+		return
+	}
+	tmp := m.cfg.StateFile + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0600); err != nil {
+		log.Printf("updater: write state: %v", err)
+		return
+	}
+	if err := os.Rename(tmp, m.cfg.StateFile); err != nil {
+		_ = os.Remove(tmp)
+		log.Printf("updater: persist state: %v", err)
+	}
+}
+
+// State returns a copy of the current state.
+func (m *Manager) State() State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.state
+	st.Running = m.running
+	return st
+}
+
+func (m *Manager) setState(state, message, errMsg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.state.State = state
+	m.state.Message = message
+	m.state.Error = errMsg
+	m.state.UpdatedAt = m.nowString()
+	m.persistStateLocked()
+}
+
+// Trigger validates the target version and starts an asynchronous update.
+func (m *Manager) Trigger(versionTag string) (State, error) {
+	target := strings.TrimSpace(versionTag)
+	if target == "" {
+		target = "latest"
+	}
+	if target != "latest" && !versionPattern.MatchString(target) {
+		return State{}, fmt.Errorf("invalid target version %q", versionTag)
+	}
+
+	m.mu.Lock()
+	if m.running {
+		st := m.state
+		st.Running = true
+		m.mu.Unlock()
+		return st, ErrBusy
+	}
+	m.running = true
+	now := m.nowString()
+	m.state = State{
+		State:         StateDownloading,
+		Running:       true,
+		TargetVersion: target,
+		Message:       "Preparing update " + target,
+		StartedAt:     now,
+		UpdatedAt:     now,
+	}
+	m.persistStateLocked()
+	st := m.state
+	m.mu.Unlock()
+
+	go func() {
+		err := m.runUpdate(context.Background(), target)
+		m.mu.Lock()
+		m.running = false
+		if err != nil && m.state.State != StateFailed && m.state.State != StateRolledBack && m.state.State != StateCompleted {
+			m.state.State = StateFailed
+			m.state.Error = err.Error()
+			m.state.UpdatedAt = m.nowString()
+			m.persistStateLocked()
+		}
+		m.mu.Unlock()
+	}()
+	return st, nil
+}
+
+func (m *Manager) runUpdate(ctx context.Context, target string) error {
+	versionTag := target
+	if versionTag == "latest" {
+		m.setState(StateDownloading, "Resolving latest release", "")
+		resolved, err := m.resolveLatest(ctx)
+		if err != nil {
+			m.setState(StateFailed, "", err.Error())
+			return err
+		}
+		versionTag = resolved
+		m.mu.Lock()
+		m.state.TargetVersion = versionTag
+		m.persistStateLocked()
+		m.mu.Unlock()
+	}
+
+	envVars, err := ParseEnvFile(m.cfg.EnvFile)
+	if err != nil {
+		m.setState(StateFailed, "", fmt.Sprintf("read environment file: %v", err))
+		return err
+	}
+	if strings.TrimSpace(envVars["DATABASE_URL"]) == "" {
+		err := errors.New("DATABASE_URL is missing from the environment file")
+		m.setState(StateFailed, "", err.Error())
+		return err
+	}
+
+	m.setState(StateDownloading, "Downloading and verifying "+versionTag, "")
+	workDir, err := os.MkdirTemp("", "ai-routing-updater-*")
+	if err != nil {
+		m.setState(StateFailed, "", fmt.Sprintf("create temporary directory: %v", err))
+		return err
+	}
+	defer os.RemoveAll(workDir)
+	newBin, err := m.downloadAndExtract(ctx, versionTag, workDir)
+	if err != nil {
+		m.setState(StateFailed, "", fmt.Sprintf("download failed: %v", err))
+		return err
+	}
+
+	m.setState(StateStopping, "Stopping service (draining in-flight requests)", "")
+	stopCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	err = m.systemctl(stopCtx, "stop", m.cfg.ServiceName)
+	cancel()
+	if err != nil {
+		err = fmt.Errorf("stop %s: %w", m.cfg.ServiceName, err)
+		m.setState(StateFailed, "", err.Error())
+		return err
+	}
+
+	m.setState(StateBackingUp, "Creating and verifying PostgreSQL backup", "")
+	backupCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	backupRes, err := m.cfg.BackupFunc(backupCtx, envVars["DATABASE_URL"], backup.BackupOptions{
+		Directory: m.cfg.BackupDir,
+		Keep:      m.cfg.BackupKeep,
+	})
+	cancel()
+	if err != nil {
+		m.restartOldService(envVars)
+		err = fmt.Errorf("backup failed; update aborted: %w", err)
+		m.setState(StateFailed, "", err.Error())
+		return err
+	}
+	m.mu.Lock()
+	m.state.BackupPath = backupRes.Path
+	m.persistStateLocked()
+	m.mu.Unlock()
+
+	m.setState(StateInstalling, "Installing "+versionTag+" binary", "")
+	if err := m.installBinary(newBin); err != nil {
+		m.restartOldService(envVars)
+		err = fmt.Errorf("install binary failed: %w", err)
+		m.setState(StateFailed, "", err.Error())
+		return err
+	}
+
+	m.setState(StateStarting, "Starting service and checking readiness", "")
+	startCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	err = m.systemctl(startCtx, "start", m.cfg.ServiceName)
+	cancel()
+	if err != nil {
+		return m.rollback(ctx, envVars, fmt.Sprintf("start service: %v", err), err)
+	}
+	if err := m.waitReady(ctx, envVars); err != nil {
+		return m.rollback(ctx, envVars, fmt.Sprintf("readiness check failed: %v", err), err)
+	}
+
+	m.setState(StateCompleted, "Updated to "+versionTag, "")
+	return nil
+}
+
+func (m *Manager) restartOldService(envVars map[string]string) {
+	startCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_ = m.systemctl(startCtx, "start", m.cfg.ServiceName)
+	healthCtx, healthCancel := context.WithTimeout(context.Background(), m.cfg.HealthTimeout)
+	defer healthCancel()
+	_ = m.waitReady(healthCtx, envVars)
+}
+
+func (m *Manager) rollback(ctx context.Context, envVars map[string]string, reason string, cause error) error {
+	m.setState(StateRollingBack, "Rolling back previous binary: "+reason, "")
+	stopCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	_ = m.systemctl(stopCtx, "stop", m.cfg.ServiceName)
+	cancel()
+	if err := m.restorePreviousBinary(); err != nil {
+		msg := fmt.Sprintf("update failed (%s); rollback failed: %v. Database was not restored.", reason, err)
+		m.setState(StateFailed, "", msg)
+		return fmt.Errorf("%s: %w", msg, cause)
+	}
+	startCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	startErr := m.systemctl(startCtx, "start", m.cfg.ServiceName)
+	cancel()
+	if startErr != nil {
+		msg := fmt.Sprintf("update failed (%s); previous binary restored but service failed to start: %v. Database was not restored.", reason, startErr)
+		m.setState(StateFailed, "", msg)
+		return fmt.Errorf("%s: %w", msg, cause)
+	}
+	if err := m.waitReady(ctx, envVars); err != nil {
+		msg := fmt.Sprintf("update failed (%s); previous binary restored but readiness check failed: %v. Database was not restored.", reason, err)
+		m.setState(StateFailed, "", msg)
+		return fmt.Errorf("%s: %w", msg, cause)
+	}
+	m.setState(StateRolledBack, "Update failed and previous binary was restored. Database was not restored.", reason)
+	return fmt.Errorf("%s: %w", reason, cause)
+}
+
+func (m *Manager) systemctl(ctx context.Context, args ...string) error {
+	out, err := m.cfg.CommandRunner(ctx, "systemctl", args...)
+	if err != nil {
+		return fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (m *Manager) resolveLatest(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		fmt.Sprintf("%s/repos/%s/releases/latest", m.cfg.APIBaseURL, m.cfg.Repo), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "ai-routing-server-updater/"+version.Version)
+	resp, err := m.cfg.HTTPClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("resolve latest release: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("resolve latest release: github returned %d", resp.StatusCode)
+	}
+	var payload struct {
+		TagName string `json:"tag_name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+		return "", fmt.Errorf("decode latest release: %w", err)
+	}
+	tag := strings.TrimSpace(payload.TagName)
+	if !versionPattern.MatchString(tag) {
+		return "", fmt.Errorf("latest release has invalid tag %q", tag)
+	}
+	return tag, nil
+}
+
+func (m *Manager) downloadAndExtract(ctx context.Context, versionTag, workDir string) (string, error) {
+	archiveName := fmt.Sprintf("ai-routing-server_%s_%s.tar.gz", m.cfg.PlatformOS, m.cfg.PlatformArch)
+	baseURL := strings.TrimRight(m.cfg.DownloadBaseURL, "/")
+	if baseURL == "" {
+		baseURL = fmt.Sprintf("https://github.com/%s/releases/download/%s", m.cfg.Repo, url.PathEscape(versionTag))
+	}
+
+	archivePath := filepath.Join(workDir, archiveName)
+	if err := m.downloadFile(ctx, baseURL+"/"+url.PathEscape(archiveName), archivePath, 256<<20); err != nil {
+		return "", fmt.Errorf("download archive: %w", err)
+	}
+	checksumsPath := filepath.Join(workDir, "checksums.txt")
+	if err := m.downloadFile(ctx, baseURL+"/checksums.txt", checksumsPath, 4<<20); err != nil {
+		return "", fmt.Errorf("download checksums: %w", err)
+	}
+	expected, err := lookupChecksum(checksumsPath, archiveName)
+	if err != nil {
+		return "", err
+	}
+	actual, err := fileSHA256(archivePath)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(expected, actual) {
+		return "", fmt.Errorf("checksum verification failed for %s", archiveName)
+	}
+	binaryPath := filepath.Join(workDir, "ai-routing-server")
+	if err := extractBinary(archivePath, binaryPath); err != nil {
+		return "", err
+	}
+	return binaryPath, nil
+}
+
+func (m *Manager) downloadFile(ctx context.Context, fileURL, dest string, limit int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "ai-routing-server-updater/"+version.Version)
+	resp, err := m.cfg.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected HTTP %d", resp.StatusCode)
+	}
+	f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	n, err := io.Copy(f, io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return err
+	}
+	if n > limit {
+		return fmt.Errorf("download exceeds %d bytes", limit)
+	}
+	return f.Sync()
+}
+
+func lookupChecksum(checksumsPath, fileName string) (string, error) {
+	f, err := os.Open(checksumsPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		fields := strings.Fields(strings.TrimSpace(scanner.Text()))
+		if len(fields) >= 2 && fields[1] == fileName {
+			if len(fields[0]) != 64 {
+				return "", fmt.Errorf("invalid checksum format for %s", fileName)
+			}
+			if _, err := hex.DecodeString(fields[0]); err != nil {
+				return "", fmt.Errorf("invalid checksum value for %s", fileName)
+			}
+			return fields[0], nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("checksum for %s was not found in checksums.txt", fileName)
+}
+
+func extractBinary(archivePath, destPath string) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("open archive gzip: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("read archive: %w", err)
+		}
+		name := strings.TrimPrefix(filepath.Clean(hdr.Name), "./")
+		if name != "ai-routing-server" {
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			return fmt.Errorf("archive entry ai-routing-server is not a regular file")
+		}
+		out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, io.LimitReader(tr, 256<<20)); err != nil {
+			_ = out.Close()
+			return err
+		}
+		if err := out.Sync(); err != nil {
+			_ = out.Close()
+			return err
+		}
+		return out.Close()
+	}
+	return errors.New("archive does not contain ai-routing-server binary")
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (m *Manager) installBinary(newBin string) error {
+	prevPath := m.cfg.BinPath + ".prev"
+	if err := copyFile(m.cfg.BinPath, prevPath, 0755); err != nil {
+		return fmt.Errorf("backup current binary: %w", err)
+	}
+	tmpPath := m.cfg.BinPath + ".new"
+	if err := copyFile(newBin, tmpPath, 0755); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("stage new binary: %w", err)
+	}
+	if err := os.Rename(tmpPath, m.cfg.BinPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("swap binary: %w", err)
+	}
+	return nil
+}
+
+func (m *Manager) restorePreviousBinary() error {
+	prevPath := m.cfg.BinPath + ".prev"
+	if _, err := os.Stat(prevPath); err != nil {
+		return fmt.Errorf("previous binary backup not found: %w", err)
+	}
+	tmpPath := m.cfg.BinPath + ".rollback"
+	if err := copyFile(prevPath, tmpPath, 0755); err != nil {
+		return fmt.Errorf("stage rollback binary: %w", err)
+	}
+	if err := os.Rename(tmpPath, m.cfg.BinPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("restore previous binary: %w", err)
+	}
+	return nil
+}
+
+func copyFile(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Chmod(mode); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func (m *Manager) waitReady(ctx context.Context, envVars map[string]string) error {
+	url := healthCheckURL(envVars)
+	deadline := time.Now().Add(m.cfg.HealthTimeout)
+	client := &http.Client{Timeout: 3 * time.Second}
+	var lastErr error
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err == nil {
+			resp, reqErr := client.Do(req)
+			if reqErr == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					return nil
+				}
+				lastErr = fmt.Errorf("readyz returned HTTP %d", resp.StatusCode)
+			} else {
+				lastErr = reqErr
+			}
+		} else {
+			lastErr = err
+		}
+		if time.Now().After(deadline) {
+			if lastErr == nil {
+				lastErr = errors.New("readiness timeout")
+			}
+			return fmt.Errorf("%s did not become ready within %s: %w", url, m.cfg.HealthTimeout, lastErr)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// healthCheckURL derives the local /readyz URL from LISTEN_ADDR or PORT.
+func healthCheckURL(envVars map[string]string) string {
+	addr := strings.TrimSpace(envVars["LISTEN_ADDR"])
+	if addr == "" {
+		if port := strings.TrimSpace(envVars["PORT"]); port != "" {
+			addr = ":" + port
+		} else {
+			addr = ":8080"
+		}
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return "http://127.0.0.1:8080/readyz"
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/readyz"
+}
+
+// ParseEnvFile parses a KEY=VALUE systemd EnvironmentFile without executing it.
+func ParseEnvFile(path string) (map[string]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 {
+			if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
+				value = value[1 : len(value)-1]
+			}
+		}
+		if key != "" {
+			out[key] = value
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListenAndServe exposes the updater over a local Unix socket.
+func (m *Manager) ListenAndServe(ctx context.Context) error {
+	if err := os.MkdirAll(filepath.Dir(m.cfg.SocketPath), 0755); err != nil {
+		return fmt.Errorf("create socket dir: %w", err)
+	}
+	if _, err := os.Stat(m.cfg.SocketPath); err == nil {
+		if conn, dialErr := net.DialTimeout("unix", m.cfg.SocketPath, time.Second); dialErr == nil {
+			_ = conn.Close()
+			return fmt.Errorf("another updater is already listening on %s", m.cfg.SocketPath)
+		}
+		_ = os.Remove(m.cfg.SocketPath)
+	}
+	ln, err := net.Listen("unix", m.cfg.SocketPath)
+	if err != nil {
+		return fmt.Errorf("listen unix socket: %w", err)
+	}
+	defer func() {
+		_ = ln.Close()
+		_ = os.Remove(m.cfg.SocketPath)
+	}()
+	if err := os.Chmod(m.cfg.SocketPath, 0660); err != nil {
+		return fmt.Errorf("chmod updater socket: %w", err)
+	}
+	if grp, err := user.LookupGroup(m.cfg.SocketGroup); err == nil {
+		if gid, convErr := strconv.Atoi(grp.Gid); convErr == nil {
+			_ = os.Chown(m.cfg.SocketPath, -1, gid)
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	})
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		writeJSON(w, http.StatusOK, m.State())
+	})
+	mux.HandleFunc("/update", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		var req struct {
+			Version string `json:"version"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		st, err := m.Trigger(req.Version)
+		if errors.Is(err, ErrBusy) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "state": st})
+			return
+		}
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, st)
+	})
+
+	srv := &http.Server{Handler: mux}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+	err = srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

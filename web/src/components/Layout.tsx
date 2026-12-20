@@ -19,6 +19,7 @@ import {
   MessageSquare,
   Moon,
   Network,
+  RefreshCw,
   ScrollText,
   Settings,
   Shield,
@@ -197,6 +198,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: '/admin/settings', label: t('nav.systemGeneral'), icon: Settings, show: hasPermission('admin.settings') },
     { to: '/admin/settings?tab=currency', label: t('nav.systemCurrency'), icon: Activity, show: hasPermission('admin.settings') },
     { to: '/admin/settings?tab=smtp', label: t('nav.systemSMTP'), icon: Settings, show: hasPermission('admin.settings') },
+    { to: '/admin/settings?tab=update', label: t('nav.systemUpdate'), icon: RefreshCw, show: hasPermission('admin.settings') },
   ].filter((x) => x.show);
 
   const adminSections: NavSection[] = isAdmin

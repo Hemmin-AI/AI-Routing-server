@@ -24,6 +24,8 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/storage"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/updatecheck"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/updater"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -48,6 +50,14 @@ type AdminHandlers struct {
 	adminNetMgr *AdminNetworkManager
 	discovery   *discovery.Client
 	openRouter  *openrouter.Client
+	updateCheck *updatecheck.Checker
+	updater     *updater.Client
+}
+
+func (h *AdminHandlers) WithUpdate(checker *updatecheck.Checker, updaterClient *updater.Client) *AdminHandlers {
+	h.updateCheck = checker
+	h.updater = updaterClient
+	return h
 }
 
 func (h *AdminHandlers) WithPhase2(legalRepo *repository.LegalRepo, recorder *logging.Recorder, retention *logging.RetentionWorker) *AdminHandlers {

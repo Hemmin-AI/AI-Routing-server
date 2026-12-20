@@ -66,7 +66,10 @@ jobs:
       - name: Build server binary
         env:
           CGO_ENABLED: "0"
-        run: go build -trimpath -ldflags="-s -w" -o bin/ai-routing-server ./cmd/server
+        run: |
+          go build -trimpath \
+            -ldflags="-s -w -X github.com/Hemmin-AI/AI-Routing-server/internal/version.Version=dev -X github.com/Hemmin-AI/AI-Routing-server/internal/version.Commit=${GITHUB_SHA::7} -X github.com/Hemmin-AI/AI-Routing-server/internal/version.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -o bin/ai-routing-server ./cmd/server
 
       - name: Upload server binary
         uses: actions/upload-artifact@v4
@@ -117,5 +120,9 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=dev
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ github.run_started_at }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

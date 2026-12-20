@@ -22,7 +22,7 @@
 
 ## 원격 설치 (GitHub Releases)
 
-저장소를 클론하지 않고도 GitHub Release에 첨부된 사전 빌드 바이너리(linux/darwin, amd64/arm64)를 내려받아 설치할 수 있습니다. 설치 스크립트는 `checksums.txt`의 SHA-256 체크섬을 검증한 뒤 바이너리를 설치합니다.
+저장소를 클론하지 않고도 GitHub Release에 첨부된 사전 빌드 바이너리(linux/darwin, amd64/arm64)를 내려받아 설치할 수 있습니다. 설치 스크립트는 `checksums.txt`의 SHA-256 체크섬을 검증한 뒤 바이너리를 설치합니다. root Linux + systemd 환경에서는 로컬 PostgreSQL이 준비되지 않았으면 자동 설치하고 `airouter` 데이터베이스를 구성한 뒤 systemd 서비스(`ai-routing-server`, `ai-routing-updater`, 매일 백업 타이머)를 설치하고 서버를 시작합니다.
 
 **최신 릴리스 설치** (일반 사용자는 `~/.local/bin`, root는 `/usr/local/bin`)
 
@@ -42,17 +42,26 @@ curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/downlo
 curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --dir /opt/ai-routing-server/bin
 ```
 
-### systemd 서비스로 설치 (Linux, root)
+### 자동 systemd 설치 (Linux, root)
 
-PostgreSQL이 준비된 서버에서 다음처럼 실행하면 바이너리 설치와 함께 `airouter` 시스템 사용자, `/etc/ai-routing-server/ai-routing-server.env`, `/etc/systemd/system/ai-routing-server.service`, 로컬 `ai-routing-updater.service`를 생성하고 서비스를 활성화합니다. `MASTER_KEY`를 지정하지 않으면 안전한 랜덤 키를 자동 생성해 환경 파일에 기록합니다.
+root Linux + systemd 환경에서 `install.sh`를 실행하면 자동으로 다음을 수행합니다.
+
+1. PostgreSQL이 준비되지 않았으면 `apt-get`으로 로컬 PostgreSQL을 설치·기동합니다(대화형에서 거부하면 기존 `DATABASE_URL`을 입력받습니다).
+2. `airouter` 역할·데이터베이스를 생성/갱신하고 무작위 `DATABASE_URL`과 `MASTER_KEY`를 `/etc/ai-routing-server/ai-routing-server.env`(권한 `0600`)에 기록합니다.
+3. 터미널이 있으면 수신 포트를 묻습니다(기본 `8080`; 비대화형은 `8080` 또는 `PORT`/`LISTEN_ADDR` 사용). 이후 `airouter` 사용자, `ai-routing-server.service`, `ai-routing-updater.service`, `ai-routing-backup.timer`를 생성합니다.
+4. 서비스를 시작하고 `/readyz`가 정상이 될 때까지 기다린 뒤 공개 URL을 출력합니다. 브라우저로 해당 URL에 접속해 최초 계정을 가입하면 자동으로 관리자가 됩니다.
 
 ```bash
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh
+# 기존 DB를 사용하는 예:
 curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh \
-  | sudo env DATABASE_URL='postgres://airouter:airouter@127.0.0.1:5432/airouter?sslmode=disable' \
-      LISTEN_ADDR=':8080' sh -s -- --systemd
+  | sudo env DATABASE_URL='postgres://airouter:pass@127.0.0.1:5432/airouter?sslmode=disable' PORT=8080 sh
+# 바이너리만 설치(systemd/PostgreSQL 미구성):
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --no-systemd
 ```
 
 - 기존 환경 파일이 있으면 보존됩니다. 덮어쓰려면 `--force`를 추가하세요.
+- systemd 설치를 강제하려면 `--systemd`, 건너뛰려면 `--no-systemd`를 사용하세요.
 - `ADMIN_LISTEN_ADDR`, `SECURE_COOKIES`, `SHUTDOWN_TIMEOUT` 등 추가 환경 변수는 `sudo env VAR=value ...`로 전달하거나 설치 후 `/etc/ai-routing-server/ai-routing-server.env`를 직접 편집한 뒤 `systemctl restart ai-routing-server`로 반영할 수 있습니다.
 - 업데이트는 같은 설치 스크립트를 다시 실행하거나, 아래의 systemd 관리자 업데이트 기능을 사용할 수 있습니다.
 

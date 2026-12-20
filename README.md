@@ -88,6 +88,16 @@ Set `UPDATE_REQUIRE_SIGNATURE=true` to make the updater fail closed if no signin
   - Pre-update backup retention (1–50), update webhook/email notifications, and scheduled auto-apply (UTC `HH:MM`, at most once per day, disabled by default, systemd installs only) are configurable in the admin update settings. Webhooks receive a JSON POST and can trigger external CI/CD or platform deploy hooks.
   - Update checking only is available in container deployments. For Docker Compose image deployments, merge `docker-compose.ghcr.yml` and run `COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml scripts/docker-update.sh` on the Docker host (do not mount the Docker socket into the app); for Railway use a deploy hook or manual redeploy; for Kubernetes update the Deployment image through your GitOps/CD controller.
 
+### Update Rehearsal
+
+Before running an update on a production host, rehearse with the real signed release assets in a non-root sandbox (fake systemctl/pg_dump shims; no host service or database is touched):
+
+```bash
+TARGET_VERSION=v0.5.0 OLD_VERSION=v0.4.0 sh scripts/rehearsal-updater.sh
+```
+
+This downloads the real `ai-routing-server` and `ai-routing-updater` binaries, verifies the signed manifest, performs the update, then repeats the flow with a forced readiness failure to verify automatic rollback. On a staging systemd host, also verify `systemctl status ai-routing-server ai-routing-updater`, `journalctl -u ai-routing-updater`, backup files, admin update/rollback, and `restore-drill` against a copy of the database before using production.
+
 ## Backup and Restore
 
 Backups use `pg_dump`/`pg_restore` (PostgreSQL 16 client tools must be installed where the command runs).

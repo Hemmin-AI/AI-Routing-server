@@ -88,6 +88,16 @@ gh secret set RELEASE_SIGNING_KEY < release-signing-key.pem
   - 업데이트 전 백업 보관 개수(1~50), 웹훅·이메일 알림, 예약 자동 적용(UTC `HH:MM`, 하루 최대 1회, 기본 비활성, systemd 설치 전용)을 관리자 업데이트 설정에서 변경할 수 있습니다. 웹훅은 JSON POST를 보내므로 외부 CI/CD나 플랫폼 배포 훅을 트리거할 수 있습니다.
   - 컨테이너 배포에서는 업데이트 확인 알림만 제공됩니다. 이미지 기반 Docker Compose 배포는 `docker-compose.ghcr.yml`을 병합한 뒤 Docker 호스트에서 `COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml scripts/docker-update.sh`를 실행하고(Docker 소켓을 앱 컨테이너에 마운트하지 마세요), Railway는 배포 훅 또는 수동 재배포, Kubernetes는 GitOps/CD 컨트롤러로 Deployment 이미지를 갱신하세요.
 
+### 업데이트 리허설
+
+운영 호스트에 적용하기 전에 실제 서명된 릴리스 자산으로 비루트 샌드박스 리허설을 수행할 수 있습니다(가짜 systemctl/pg_dump shim 사용, 호스트 서비스·DB 미변경):
+
+```bash
+TARGET_VERSION=v0.5.0 OLD_VERSION=v0.4.0 sh scripts/rehearsal-updater.sh
+```
+
+실제 `ai-routing-server`·`ai-routing-updater` 바이너리를 내려받아 서명 manifest를 검증하고 업데이트를 수행한 뒤, 준비 상태 실패를 강제로 주입해 자동 롤백까지 검증합니다. staging systemd 호스트에서는 추가로 `systemctl status ai-routing-server ai-routing-updater`, `journalctl -u ai-routing-updater`, 백업 파일, 관리자 업데이트·롤백, DB 복사본 대상 `restore-drill`을 확인한 뒤 운영에 적용하세요.
+
 ## 백업 및 복구
 
 백업은 `pg_dump`/`pg_restore`를 사용합니다(명령을 실행하는 호스트에 PostgreSQL 16 클라이언트 도구 필요).

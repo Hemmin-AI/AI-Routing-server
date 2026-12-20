@@ -548,6 +548,8 @@ type RequestLog struct {
 	IsBYOK             bool       `json:"is_byok"`
 	BYOKKeyID          *uuid.UUID `json:"byok_key_id,omitempty"`
 	FallbackAttempts   int        `json:"fallback_attempts"`
+	SessionID          string     `json:"session_id,omitempty"`
+	SessionSource      string     `json:"session_source,omitempty"`
 	CreatedAt          time.Time  `json:"created_at"`
 }
 

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Activity, Eye, KeyRound, RotateCcw, Trash2 } from 'lucide-react';
+import { Activity, Eye, KeyRound, MessagesSquare, RotateCcw, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import {
   api,
   APIError,
   type APIKey,
+  type ConversationSessionDetail,
+  type SessionSummary,
   type StoredConversationPayload,
   type UserLogEntry,
   type UserUsageStats,
@@ -23,6 +25,8 @@ import { Button } from '@/components/ui/button';
 import { Alert } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ConversationBodyDialog } from '@/components/ConversationBodyDialog';
+import { ConversationTranscript } from '@/components/ConversationTranscript';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/EmptyState';
 
 const PAGE_SIZE = 50;
@@ -69,6 +73,18 @@ export function UsageLogsPage() {
   const [bodyLoading, setBodyLoading] = useState(false);
   const [bodyError, setBodyError] = useState('');
   const [bodyPayload, setBodyPayload] = useState<StoredConversationPayload | null>(null);
+  const [bodyLog, setBodyLog] = useState<UserLogEntry | null>(null);
+
+  const [viewMode, setViewMode] = useState<'requests' | 'sessions'>('requests');
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [sessionsTotal, setSessionsTotal] = useState(0);
+  const [sessionPage, setSessionPage] = useState(1);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const sessionsSeqRef = useRef(0);
+  const [sessionDetailOpen, setSessionDetailOpen] = useState(false);
+  const [sessionDetail, setSessionDetail] = useState<ConversationSessionDetail | null>(null);
+  const [sessionDetailLoading, setSessionDetailLoading] = useState(false);
+  const [sessionDetailError, setSessionDetailError] = useState('');
 
   useEffect(() => {
     api.myKeys().then((r) => setKeys(r.keys)).catch(() => {});
@@ -76,15 +92,11 @@ export function UsageLogsPage() {
 
   useEffect(() => {
     setPage(1);
+    setSessionPage(1);
   }, [keyFilter, modelFilter, protocolFilter, statusFilter, byokFilter, originFilter, rangePreset, customFrom, customTo]);
 
-  const loadLogs = useCallback(async () => {
-    const seq = ++loadSeqRef.current;
-    setError('');
-    const params = new URLSearchParams({
-      limit: String(PAGE_SIZE),
-      offset: String(Math.max(0, (page - 1) * PAGE_SIZE)),
-    });
+  const buildFilterParams = useCallback(() => {
+    const params = new URLSearchParams();
     const range = rangeBounds(rangePreset, customFrom, customTo);
     if (range.from) params.set('from', range.from);
     if (range.to) params.set('to', range.to);
@@ -94,6 +106,15 @@ export function UsageLogsPage() {
     if (statusFilter) params.set('status', statusFilter);
     if (byokFilter) params.set('is_byok', byokFilter);
     if (originFilter) params.set('origin', originFilter);
+    return params;
+  }, [keyFilter, modelFilter, protocolFilter, statusFilter, byokFilter, originFilter, rangePreset, customFrom, customTo]);
+
+  const loadLogs = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    setError('');
+    const params = buildFilterParams();
+    params.set('limit', String(PAGE_SIZE));
+    params.set('offset', String(Math.max(0, (page - 1) * PAGE_SIZE)));
 
     try {
       const res = await api.myLogs(params);
@@ -104,11 +125,52 @@ export function UsageLogsPage() {
       if (loadSeqRef.current !== seq) return;
       setError(err instanceof APIError ? err.message : 'Failed to load logs');
     }
-  }, [page, keyFilter, modelFilter, protocolFilter, statusFilter, byokFilter, originFilter, rangePreset, customFrom, customTo]);
+  }, [page, buildFilterParams]);
 
   useEffect(() => {
     loadLogs();
   }, [loadLogs]);
+
+  const loadSessions = useCallback(async () => {
+    const seq = ++sessionsSeqRef.current;
+    setSessionsLoading(true);
+    setError('');
+    const params = buildFilterParams();
+    params.set('limit', String(PAGE_SIZE));
+    params.set('offset', String(Math.max(0, (sessionPage - 1) * PAGE_SIZE)));
+    try {
+      const res = await api.myLogSessions(params);
+      if (sessionsSeqRef.current !== seq) return;
+      setSessions(res.sessions || []);
+      setSessionsTotal(res.total);
+    } catch (err) {
+      if (sessionsSeqRef.current !== seq) return;
+      setError(err instanceof APIError ? err.message : 'Failed to load sessions');
+    } finally {
+      if (sessionsSeqRef.current === seq) setSessionsLoading(false);
+    }
+  }, [sessionPage, buildFilterParams]);
+
+  useEffect(() => {
+    if (viewMode === 'sessions') {
+      void loadSessions();
+    }
+  }, [viewMode, loadSessions]);
+
+  const openSessionDetail = async (sessionId: string) => {
+    setSessionDetailOpen(true);
+    setSessionDetailLoading(true);
+    setSessionDetailError('');
+    setSessionDetail(null);
+    try {
+      const res = await api.myLogSessionDetail(sessionId);
+      setSessionDetail(res);
+    } catch (err) {
+      setSessionDetailError(err instanceof APIError ? err.message : 'Failed to load session');
+    } finally {
+      setSessionDetailLoading(false);
+    }
+  };
 
   const loadStats = useCallback(async () => {
     const seq = ++statsSeqRef.current;
@@ -133,14 +195,16 @@ export function UsageLogsPage() {
     loadStats();
   }, [loadStats]);
 
-  const openBody = async (id: string) => {
+  const openBody = async (id: string, entry?: UserLogEntry) => {
     setBodyOpen(true);
     setBodyLoading(true);
     setBodyError('');
     setBodyPayload(null);
+    setBodyLog(entry ?? null);
     try {
       const res = await api.myLogBody(id);
       setBodyPayload(res.body);
+      setBodyLog(res.log ?? entry ?? null);
     } catch (err) {
       setBodyError(err instanceof APIError ? err.message : 'Failed to load conversation body');
     } finally {
@@ -153,6 +217,7 @@ export function UsageLogsPage() {
     try {
       await api.softDeleteMyLog(id);
       await loadLogs();
+      await loadSessions();
       await loadStats();
     } catch (err) {
       setError(err instanceof APIError ? err.message : 'Delete failed');
@@ -271,6 +336,10 @@ export function UsageLogsPage() {
                 <div className="rounded-lg border p-3">
                   <div className="text-xs text-muted-foreground">{t('logs.statTokens')}</div>
                   <div className="mt-1 text-xl font-semibold">{formatTokens(stats.totals.total_tokens)}</div>
+                  <div className="mt-1 text-[11px] text-muted-foreground">
+                    {t('logs.cacheColumn')}: {formatTokens(stats.totals.cache_read_tokens || 0)} /{' '}
+                    {formatTokens(stats.totals.cache_write_tokens || 0)}
+                  </div>
                 </div>
                 <div className="rounded-lg border p-3">
                   <div className="text-xs text-muted-foreground">{t('logs.statCost')}</div>
@@ -369,9 +438,33 @@ export function UsageLogsPage() {
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <CardTitle>
-              {t('logs.requestLogsTab')} ({total})
-            </CardTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>
+                {viewMode === 'requests' ? t('logs.requestLogsTab') : t('logs.sessionListTitle')} (
+                {viewMode === 'requests' ? total : sessionsTotal})
+              </CardTitle>
+              <div className="flex items-center gap-1" role="group">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={viewMode === 'requests' ? 'default' : 'outline'}
+                  aria-pressed={viewMode === 'requests'}
+                  onClick={() => setViewMode('requests')}
+                >
+                  {t('logs.viewRequests')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={viewMode === 'sessions' ? 'default' : 'outline'}
+                  aria-pressed={viewMode === 'sessions'}
+                  onClick={() => setViewMode('sessions')}
+                >
+                  <MessagesSquare className="h-3.5 w-3.5" />
+                  {t('logs.viewSessions')}
+                </Button>
+              </div>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <Select
                 className="w-44"
@@ -449,6 +542,7 @@ export function UsageLogsPage() {
                 size="sm"
                 onClick={() => {
                   void loadLogs();
+                  if (viewMode === 'sessions') void loadSessions();
                   void loadStats();
                 }}
               >
@@ -458,7 +552,85 @@ export function UsageLogsPage() {
           </div>
         </CardHeader>
         <CardContent>
-          {logs.length === 0 ? (
+          {viewMode === 'sessions' ? (
+            sessions.length === 0 ? (
+              <EmptyState
+                icon={<MessagesSquare className="h-9 w-9" />}
+                title={t('logs.sessionListEmpty')}
+                description={t('logs.noLogs')}
+                action={
+                  hasActiveFilters ? (
+                    <Button variant="outline" size="sm" onClick={resetFilters}>
+                      {t('logs.resetFilters')}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('logs.sessionIdColumn')}</TableHead>
+                    <TableHead>{t('logs.sessionLastAt')}</TableHead>
+                    <TableHead>{t('logs.sessionRequests')}</TableHead>
+                    <TableHead>{t('logs.sessionModels')}</TableHead>
+                    <TableHead>{t('common.tokens')}</TableHead>
+                    <TableHead>{t('logs.cacheColumn')}</TableHead>
+                    <TableHead>{t('common.cost')}</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {sessions.map((sess) => (
+                    <TableRow
+                      key={sess.session_id}
+                      className="cursor-pointer"
+                      onClick={() => void openSessionDetail(sess.session_id)}
+                    >
+                      <TableCell className="text-xs">
+                        <div className="font-mono">{sess.session_id}</div>
+                        {sess.session_source && (
+                          <div className="text-[11px] text-muted-foreground">
+                            {t(`logs.sessionSource_${sess.session_source}`, { defaultValue: sess.session_source })}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-xs whitespace-nowrap">
+                        <div>{formatDateTime(sess.last_at)}</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {t('logs.sessionFirstAt')}: {formatDateTime(sess.first_at)}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs">{formatTokens(sess.requests)}</TableCell>
+                      <TableCell className="text-xs font-mono">
+                        {sess.models.slice(0, 2).join(', ')}
+                        {sess.models.length > 2 ? ` +${sess.models.length - 2}` : ''}
+                      </TableCell>
+                      <TableCell className="text-xs">{formatTokens(sess.total_tokens)}</TableCell>
+                      <TableCell className="text-xs">
+                        {formatTokens(sess.cache_read_tokens)} / {formatTokens(sess.cache_write_tokens)}
+                      </TableCell>
+                      <TableCell className="text-xs">{formatCost(sess.cost_nano_usd, display)}</TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void openSessionDetail(sess.session_id);
+                          }}
+                        >
+                          <MessagesSquare className="h-3.5 w-3.5" />
+                          {t('logs.sessionOpen')}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )
+          ) : logs.length === 0 ? (
             <EmptyState
               icon={<Activity className="h-9 w-9" />}
               title={t('logs.emptyUserTitle')}
@@ -484,6 +656,7 @@ export function UsageLogsPage() {
                   <TableHead>{t('logs.requestedModel')}</TableHead>
                   <TableHead>{t('logs.protocol')}</TableHead>
                   <TableHead>{t('common.tokens')} (in / out)</TableHead>
+                  <TableHead>{t('logs.cacheColumn')}</TableHead>
                   <TableHead>{t('common.cost')}</TableHead>
                   <TableHead>{t('logs.latency')}</TableHead>
                   <TableHead>{t('common.status')}</TableHead>
@@ -513,6 +686,17 @@ export function UsageLogsPage() {
                           BYOK
                         </Badge>
                       )}
+                      {l.session_id && (
+                        <button
+                          type="button"
+                          className="ml-1.5 inline-flex max-w-[140px] truncate rounded border px-1.5 py-0.5 align-middle font-sans text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                          title={`${t('logs.sessionId')}: ${l.session_id}`}
+                          onClick={() => void openSessionDetail(l.session_id!)}
+                        >
+                          {l.session_id.slice(0, 14)}
+                          {l.session_id.length > 14 ? '…' : ''}
+                        </button>
+                      )}
                     </TableCell>
                     <TableCell className="text-xs">{formatAdapterLabel(t, l.ingress_protocol)}</TableCell>
                     <TableCell className="text-xs">
@@ -520,6 +704,16 @@ export function UsageLogsPage() {
                       <span className="text-muted-foreground">
                         ({formatTokens(l.input_tokens)} / {formatTokens(l.output_tokens)})
                       </span>
+                    </TableCell>
+                    <TableCell className="text-xs whitespace-nowrap">
+                      {(l.cache_read_tokens || 0) + (l.cache_write_tokens || 0) > 0 ? (
+                        <>
+                          {formatTokens(l.cache_read_tokens || 0)}{' '}
+                          <span className="text-muted-foreground">/ {formatTokens(l.cache_write_tokens || 0)}</span>
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground">-</span>
+                      )}
                     </TableCell>
                     <TableCell className="text-xs font-medium">
                       {l.is_byok ? (
@@ -539,7 +733,7 @@ export function UsageLogsPage() {
                     <TableCell className="flex items-center gap-1.5">
                       {l.body_logged ? (
                         effectiveLogging?.self_view_allowed ? (
-                          <Button variant="outline" size="sm" onClick={() => openBody(l.id)}>
+                          <Button variant="outline" size="sm" onClick={() => openBody(l.id, l)}>
                             <Eye className="h-3.5 w-3.5" />
                             {t('logs.viewBody')}
                           </Button>
@@ -568,35 +762,142 @@ export function UsageLogsPage() {
               </TableBody>
             </Table>
           )}
-          {total > PAGE_SIZE && (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-muted-foreground">
-                {t('logs.pageInfo', { page, totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)) })}
-              </span>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  {t('common.previous')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={page >= Math.max(1, Math.ceil(total / PAGE_SIZE))}
-                  onClick={() => setPage((p) => p + 1)}
-                >
-                  {t('common.next')}
-                </Button>
-              </div>
-            </div>
+          {viewMode === 'sessions'
+            ? sessionsTotal > PAGE_SIZE && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-muted-foreground">
+                    {t('logs.pageInfo', { page: sessionPage, totalPages: Math.max(1, Math.ceil(sessionsTotal / PAGE_SIZE)) })}
+                  </span>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={sessionPage <= 1}
+                      onClick={() => setSessionPage((p) => Math.max(1, p - 1))}
+                    >
+                      {t('common.previous')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={sessionPage >= Math.max(1, Math.ceil(sessionsTotal / PAGE_SIZE))}
+                      onClick={() => setSessionPage((p) => p + 1)}
+                    >
+                      {t('common.next')}
+                    </Button>
+                  </div>
+                </div>
+              )
+            : total > PAGE_SIZE && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-muted-foreground">
+                    {t('logs.pageInfo', { page, totalPages: Math.max(1, Math.ceil(total / PAGE_SIZE)) })}
+                  </span>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={page <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    >
+                      {t('common.previous')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={page >= Math.max(1, Math.ceil(total / PAGE_SIZE))}
+                      onClick={() => setPage((p) => p + 1)}
+                    >
+                      {t('common.next')}
+                    </Button>
+                  </div>
+                </div>
+              )}
+          {viewMode === 'sessions' && sessionsLoading && sessions.length === 0 && (
+            <div className="text-sm text-muted-foreground py-4">{t('common.loading')}</div>
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={sessionDetailOpen} onOpenChange={setSessionDetailOpen}>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{t('logs.sessionDetailTitle')}</DialogTitle>
+            <DialogDescription className="font-mono break-all">
+              {sessionDetail?.session_id || ''}
+            </DialogDescription>
+          </DialogHeader>
+          {sessionDetailLoading && (
+            <div className="text-sm text-muted-foreground py-4">{t('common.loading')}</div>
+          )}
+          {sessionDetailError && <Alert variant="destructive">{sessionDetailError}</Alert>}
+          {sessionDetail && !sessionDetailLoading && (
+            <div className="space-y-4">
+              <div>
+                <div className="mb-1 text-xs font-semibold uppercase text-muted-foreground">
+                  {t('logs.sessionTranscript')}
+                </div>
+                <div className="mb-2 text-[11px] text-muted-foreground">{t('logs.sessionTranscriptNote')}</div>
+                <ConversationTranscript messages={sessionDetail.transcript} />
+              </div>
+              <div>
+                <div className="mb-1 text-xs font-semibold uppercase text-muted-foreground">
+                  {t('logs.sessionRequestsTitle')} ({sessionDetail.logs.length})
+                </div>
+                <div className="space-y-1.5">
+                  {sessionDetail.logs.map((l) => (
+                    <div
+                      key={l.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-mono font-medium truncate">{l.requested_model}</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {formatDateTime(l.created_at)} · {l.api_key_name || t('logs.originPlayground')}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <span className="text-muted-foreground">
+                          {formatTokens(l.total_tokens)} tok
+                        </span>
+                        <span className="text-muted-foreground">
+                          {t('logs.cacheColumn')}: {formatTokens(l.cache_read_tokens || 0)} /{' '}
+                          {formatTokens(l.cache_write_tokens || 0)}
+                        </span>
+                        <Badge variant={l.status === 'success' ? 'success' : 'destructive'}>
+                          {formatLogStatusLabel(t, l.status)}
+                        </Badge>
+                        {l.body_logged && effectiveLogging?.self_view_allowed && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => {
+                              setSessionDetailOpen(false);
+                              void openBody(l.id, l);
+                            }}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+          <div className="flex justify-end pt-2">
+            <Button variant="outline" onClick={() => setSessionDetailOpen(false)}>
+              {t('common.close')}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <ConversationBodyDialog
         open={bodyOpen}
@@ -604,6 +905,7 @@ export function UsageLogsPage() {
         body={bodyPayload}
         loading={bodyLoading}
         error={bodyError}
+        log={bodyLog}
       />
     </div>
   );

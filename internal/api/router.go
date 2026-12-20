@@ -113,6 +113,8 @@ func BuildMainRouter(d RouterDeps, mountAdmin bool) http.Handler {
 		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/usage", d.Me.Usage)
 		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/usage/stats", d.Me.UsageStats)
 		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/logs", d.Me.Logs)
+		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/logs/sessions", d.Me.LogSessions)
+		mr.With(d.MW.RequirePermission(domain.PermSelfUsage)).Get("/logs/sessions/{sessionId}", d.Me.LogSessionDetail)
 		mr.Get("/logs/{id}/body", d.Me.LogBody)
 		mr.Delete("/logs/{id}", d.Me.SoftDeleteLog)
 
@@ -318,6 +320,8 @@ func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs/accounts", d.Admin.LogAccounts)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs/accounts/{id}/keys", d.Admin.LogAccountKeys)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs", d.Admin.Logs)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs/sessions", d.Admin.LogSessions)
+		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs/sessions/{sessionId}", d.Admin.LogSessionDetail)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsBody, domain.PermAdminLogsScopedBody)).Get("/logs/{id}/body", d.Admin.AdminLogBody)
 		ar.With(d.MW.RequirePermission(domain.PermAdminLogsDelete)).Post("/logs/hard-delete", d.Admin.HardDeleteLogs)
 		ar.With(d.MW.RequirePermission(domain.PermAdminLogsExport)).Post("/logs/export", d.Admin.ExportLogs)

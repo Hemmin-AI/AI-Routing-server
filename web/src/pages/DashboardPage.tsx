@@ -22,6 +22,7 @@ interface UsagePayload {
   period_reserved_tokens?: number;
   period_reserved_usd?: number;
   topup_tokens: number;
+  topup_tokens_total?: number;
   topup_nano_usd: number;
   allowed_models: string[];
   shared_usage?: UsageTotals;
@@ -209,6 +210,15 @@ export function DashboardPage() {
     if (data.topup_tokens > 0) topupParts.push(`${formatTokens(data.topup_tokens)} ${t('common.tokens')}`);
   }
   const topupBalanceLabel = topupParts.join(' + ') || '0';
+  const topupTokensTotal = Math.max(0, data?.topup_tokens_total ?? 0);
+  const topupTokensRemaining = Math.max(0, data?.topup_tokens ?? 0);
+  const topupTokensPct =
+    topupTokensTotal > 0
+      ? Math.min(
+          100,
+          Math.max(0, Math.round((Math.min(topupTokensRemaining, topupTokensTotal) / topupTokensTotal) * 100)),
+        )
+      : 0;
   const unavailableReasons: string[] = [];
   if (data) {
     if (!hasAllowedModels) unavailableReasons.push(t('dashboard.noAllowedModelsNotice'));
@@ -470,10 +480,31 @@ export function DashboardPage() {
               <CardDescription>{t('dashboard.topupBalance')}</CardDescription>
               <CardTitle>{formatCost(data.topup_nano_usd, data.display)}</CardTitle>
             </CardHeader>
-            <CardContent className="text-xs text-muted-foreground space-y-1">
-              <div>
-                + {formatTokens(data.topup_tokens)} {t('common.tokens')}
-              </div>
+            <CardContent className="text-xs text-muted-foreground space-y-2">
+              {topupTokensTotal > 0 ? (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span>{t('dashboard.topupTokensRemaining')}</span>
+                    <span>{topupTokensPct}%</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                    <div
+                      className="h-full rounded-full bg-primary transition-all"
+                      style={{ width: `${topupTokensPct}%` }}
+                    />
+                  </div>
+                  <div>
+                    {t('dashboard.topupTokensRemainingValue', {
+                      remaining: formatTokens(topupTokensRemaining),
+                      total: formatTokens(topupTokensTotal),
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  + {formatTokens(data.topup_tokens)} {t('common.tokens')}
+                </div>
+              )}
               <div>{t('dashboard.topupBalanceHint')}</div>
             </CardContent>
           </Card>

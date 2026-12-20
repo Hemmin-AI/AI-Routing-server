@@ -89,6 +89,8 @@ export interface UsageStatsTotals {
   error: number;
   aborted: number;
   total_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
   cost_nano_usd: number;
 }
 
@@ -110,6 +112,34 @@ export interface UserUsageStats {
   totals: UsageStatsTotals;
   by_model: ModelUsageStat[];
   by_origin: OriginUsageStat[];
+}
+
+export interface SessionSummary {
+  session_id: string;
+  session_source?: string;
+  first_at: string;
+  last_at: string;
+  requests: number;
+  total_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_nano_usd: number;
+  models: string[];
+}
+
+export interface ConversationMessage {
+  role: string;
+  content?: unknown;
+  tool_calls?: unknown;
+  tool_call_id?: string;
+  name?: string;
+}
+
+export interface ConversationSessionDetail {
+  session_id: string;
+  logs: UserLogEntry[];
+  transcript: ConversationMessage[];
+  body_view_allowed: boolean;
 }
 
 export interface AdminOverviewTotals {
@@ -330,6 +360,8 @@ export interface UserLogEntry {
   usage_status: string;
   input_tokens: number;
   output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
   reasoning_tokens: number;
   total_tokens: number;
   cost_nano_usd: number;
@@ -337,6 +369,8 @@ export interface UserLogEntry {
   body_logged: boolean;
   body_masked: boolean;
   body_expired: boolean;
+  session_id?: string;
+  session_source?: string;
   created_at: string;
 }
 
@@ -884,6 +918,7 @@ export const api = {
       period_used_tokens: number;
       period_used_nano_usd: number;
       topup_tokens: number;
+      topup_tokens_total: number;
       topup_nano_usd: number;
       ledger: BalanceLedgerEntry[];
       allowed_models: string[];
@@ -895,7 +930,12 @@ export const api = {
     request<UserUsageStats>(`/me/usage/stats?${params.toString()}`),
   myLogs: (params: URLSearchParams) =>
     request<{ logs: UserLogEntry[]; total: number }>(`/me/logs?${params.toString()}`),
-  myLogBody: (id: string) => request<{ body: StoredConversationPayload }>(`/me/logs/${id}/body`),
+  myLogSessions: (params: URLSearchParams) =>
+    request<{ sessions: SessionSummary[]; total: number }>(`/me/logs/sessions?${params.toString()}`),
+  myLogSessionDetail: (sessionId: string) =>
+    request<ConversationSessionDetail>(`/me/logs/sessions/${encodeURIComponent(sessionId)}`),
+  myLogBody: (id: string) =>
+    request<{ log?: UserLogEntry; body: StoredConversationPayload }>(`/me/logs/${id}/body`),
   softDeleteMyLog: (id: string) => request<{ ok: boolean }>(`/me/logs/${id}`, { method: 'DELETE' }),
 
   adminSummary: (params?: URLSearchParams) =>
@@ -998,12 +1038,13 @@ export const api = {
     request<OpenRouterPricingApplyResult>('/admin/upstream-models/openrouter-pricing', { method: 'POST' }),
 
   myPlaygroundModels: () => request<{ models: PlaygroundModel[] }>('/me/playground/models'),
-  myPlaygroundChat: (body: unknown, signal?: AbortSignal) => {
+  myPlaygroundChat: (body: unknown, signal?: AbortSignal, sessionId?: string) => {
     const headers = new Headers({
       'Content-Type': 'application/json',
       Accept: 'text/event-stream, application/json',
     });
     if (csrfTokenMemory) headers.set('X-CSRF-Token', csrfTokenMemory);
+    if (sessionId) headers.set('X-Session-ID', sessionId);
     return fetch('/me/playground/chat', {
       method: 'POST',
       headers,
@@ -1083,6 +1124,14 @@ export const api = {
     request<{ keys: APIKey[] }>(`/admin/logs/accounts/${userId}/keys`),
   adminLogs: (params: URLSearchParams) =>
     request<{ logs: AdminLogEntry[]; total: number; scope_all: boolean }>(`/admin/logs?${params.toString()}`),
+  adminLogSessions: (params: URLSearchParams) =>
+    request<{ sessions: SessionSummary[]; total: number; scope_all: boolean }>(
+      `/admin/logs/sessions?${params.toString()}`,
+    ),
+  adminLogSessionDetail: (sessionId: string, params?: URLSearchParams) =>
+    request<ConversationSessionDetail & { scope_all: boolean }>(
+      `/admin/logs/sessions/${encodeURIComponent(sessionId)}${params && params.toString() ? `?${params.toString()}` : ''}`,
+    ),
   adminLogBody: (id: string) =>
     request<{ log: AdminLogEntry; body: StoredConversationPayload }>(`/admin/logs/${id}/body`),
   hardDeleteLogs: (body: { log_ids: string[]; reason: string }) =>

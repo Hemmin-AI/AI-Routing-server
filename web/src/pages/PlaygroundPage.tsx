@@ -184,6 +184,7 @@ export function PlaygroundPage() {
   const [maxTokens, setMaxTokens] = useState('');
   const [streamEnabled, setStreamEnabled] = useState(true);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const sessionIdRef = useRef<string>(newID());
   const [input, setInput] = useState(() => {
     try {
       return sessionStorage.getItem(draftKey) || '';
@@ -319,6 +320,7 @@ export function PlaygroundPage() {
     abortRef.current?.abort();
     setMessages([]);
     setError('');
+    sessionIdRef.current = newID();
   };
 
   const copyMessage = async (id: string, content: string) => {
@@ -496,7 +498,7 @@ export function PlaygroundPage() {
     const started = performance.now();
 
     try {
-      const resp = await api.myPlaygroundChat(body, controller.signal);
+      const resp = await api.myPlaygroundChat(body, controller.signal, sessionIdRef.current);
       const contentType = (resp.headers.get('content-type') || '').toLowerCase();
       if (!resp.ok) {
         const raw = await resp.text();

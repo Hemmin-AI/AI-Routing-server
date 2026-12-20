@@ -24,6 +24,81 @@ type exportedMessage struct {
 	Name       string `json:"name,omitempty"`
 }
 
+// ConversationMessage is the user-facing normalized chat message exposed by
+// the session transcript API.
+type ConversationMessage struct {
+	Role       string `json:"role"`
+	Content    any    `json:"content,omitempty"`
+	ToolCalls  any    `json:"tool_calls,omitempty"`
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	Name       string `json:"name,omitempty"`
+}
+
+// ExtractConversationMessages normalizes a stored conversation payload into a
+// protocol-independent role/content message list for transcript display.
+func ExtractConversationMessages(protocol, reqBody, respBody, canonJSON string) []ConversationMessage {
+	msgs := extractNormalizedMessages(protocol, reqBody, respBody, canonJSON)
+	out := make([]ConversationMessage, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, ConversationMessage{
+			Role:       m.Role,
+			Content:    m.Content,
+			ToolCalls:  m.ToolCalls,
+			ToolCallID: m.ToolCallID,
+			Name:       m.Name,
+		})
+	}
+	return out
+}
+
+func messageFingerprint(m ConversationMessage) string {
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+// MergeConversationTranscript appends only the new tail of next to transcript,
+// handling both stateless clients that resend full history and stateful clients
+// that send only the latest turn.
+func MergeConversationTranscript(transcript, next []ConversationMessage) []ConversationMessage {
+	if len(next) == 0 {
+		return transcript
+	}
+	if len(transcript) == 0 {
+		return append(transcript, next...)
+	}
+	maxOverlap := min(len(transcript), len(next))
+	for k := maxOverlap; k > 0; k-- {
+		matches := true
+		for i := 0; i < k; i++ {
+			if messageFingerprint(transcript[len(transcript)-k+i]) != messageFingerprint(next[i]) {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			if k == len(next) {
+				return transcript
+			}
+			return append(transcript, next[k:]...)
+		}
+	}
+	// No overlap: if next is a strict prefix of the already captured transcript
+	// (e.g. an out-of-order/older snapshot), ignore it.
+	if len(next) <= len(transcript) {
+		prefix := true
+		for i := range next {
+			if messageFingerprint(transcript[i]) != messageFingerprint(next[i]) {
+				prefix = false
+				break
+			}
+		}
+		if prefix {
+			return transcript
+		}
+	}
+	return append(transcript, next...)
+}
+
 // ExportJSONL writes matching recorded conversations as JSONL (standard SFT messages or full raw trace),
 // optionally re-applying the current masking ruleset before output.
 func ExportJSONL(

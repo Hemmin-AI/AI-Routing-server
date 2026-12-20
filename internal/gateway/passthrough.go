@@ -361,6 +361,8 @@ type preparedAttempt struct {
 	crossEmbedCanon       *CanonicalEmbeddingRequest
 	responsesInputItems   []any
 	responsesInstructions string
+	sessionID             string
+	sessionSource         string
 	httpErrStatus         int
 	httpErrType           string
 	httpErrCode           string
@@ -822,6 +824,7 @@ func (h *Handler) executeResolved(
 
 	started := time.Now()
 	reqID := uuid.NewString()
+	session := h.resolveSession(r, ingressProtocol, jsonBody, user.ID, key.ID).normalized()
 
 	var (
 		sharedReservation *billing.Reservation
@@ -859,6 +862,10 @@ func (h *Handler) executeResolved(
 		}
 
 		prep, ok := h.prepareAttempt(r, cand, user, ingressProtocol, requestedModel, actionOrPath, skipBilling, forceStream, bodyBytes)
+		if prep != nil {
+			prep.sessionID = session.ID
+			prep.sessionSource = session.Source
+		}
 		if !ok {
 			lastPrepErr = prep
 			// If this is a client payload error (like invalid JSON or unknown previous_response_id) or single candidate, stop immediately.
@@ -978,7 +985,7 @@ func (h *Handler) executeResolved(
 			return
 		}
 		if !skipBilling && !playground {
-			h.recordRequestLog(reqID, user.ID, key.ID, lastCandidate, ingressProtocol, requestedModel, forceStream, "error", http.StatusBadGateway, "upstream_unreachable", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
+			h.recordRequestLog(reqID, user.ID, key.ID, lastCandidate, ingressProtocol, requestedModel, forceStream, "error", http.StatusBadGateway, "upstream_unreachable", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts, session.ID, session.Source)
 		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_error", "Upstream provider request failed")
 		return
@@ -1075,11 +1082,11 @@ func (h *Handler) executeResolved(
 					if len(outItems) == 0 {
 						outItems = responsesOutputItemsFromCanonical(cRes)
 					}
-					h.saveResponseStateRaw(context.Background(), cRes.ID, user.ID, cfg, winningAttempt.passthroughCanon, cRes, winningAttempt.responsesInputItems, outItems, winningAttempt.responsesInstructions)
+					h.saveResponseStateRaw(context.Background(), cRes.ID, user.ID, cfg, winningAttempt.passthroughCanon, cRes, winningAttempt.responsesInputItems, outItems, winningAttempt.responsesInstructions, session.ID)
 				}
 			}
 		}
-		h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, true, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), capturedBuf.String(), "", fallbackAttempts)
+		h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, true, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), capturedBuf.String(), "", fallbackAttempts, session.ID, session.Source)
 		return
 	}
 
@@ -1089,7 +1096,7 @@ func (h *Handler) executeResolved(
 			_ = h.billingSvc.Settle(context.Background(), activeReservation, 0, 0, false)
 		}
 		if !skipBilling && !playground {
-			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts)
+			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts, session.ID, session.Source)
 		}
 		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_read_error", "Failed reading upstream response")
 		return
@@ -1110,7 +1117,7 @@ func (h *Handler) executeResolved(
 					if len(outItems) == 0 {
 						outItems = responsesOutputItemsFromCanonical(cRes)
 					}
-					h.saveResponseStateRaw(context.Background(), cRes.ID, user.ID, cfg, winningAttempt.passthroughCanon, cRes, winningAttempt.responsesInputItems, outItems, winningAttempt.responsesInstructions)
+					h.saveResponseStateRaw(context.Background(), cRes.ID, user.ID, cfg, winningAttempt.passthroughCanon, cRes, winningAttempt.responsesInputItems, outItems, winningAttempt.responsesInstructions, session.ID)
 				}
 			}
 		}
@@ -1118,7 +1125,7 @@ func (h *Handler) executeResolved(
 		status = "error"
 		errCode = fmt.Sprintf("upstream_http_%d", winningResp.StatusCode)
 	}
-	h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts)
+	h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts, session.ID, session.Source)
 }
 
 func (h *Handler) finalizeCall(
@@ -1142,6 +1149,8 @@ func (h *Handler) finalizeCall(
 	rawRespBody string,
 	canonicalJSON string,
 	fallbackAttempts int,
+	sessionID string,
+	sessionSource string,
 ) {
 	if skipBilling {
 		return
@@ -1193,6 +1202,7 @@ func (h *Handler) finalizeCall(
 		reqID, userID, keyID, target, ingressProtocol, requestedModel,
 		isStreaming, status, httpStatus, errCode, usageRes, costNanoUSD,
 		int(time.Since(started).Milliseconds()), meta, fallbackAttempts,
+		sessionID, sessionSource,
 	)
 }
 
@@ -1212,6 +1222,8 @@ func (h *Handler) recordRequestLog(
 	latencyMS int,
 	bodyMeta bodyRecordMeta,
 	fallbackAttempts int,
+	sessionID string,
+	sessionSource string,
 ) {
 	usageStatus := "unknown"
 	if usageRes.Known {
@@ -1262,6 +1274,8 @@ func (h *Handler) recordRequestLog(
 		IsBYOK:             target.IsBYOK,
 		BYOKKeyID:          target.BYOKKeyID,
 		FallbackAttempts:   fallbackAttempts,
+		SessionID:          sessionID,
+		SessionSource:      sessionSource,
 	})
 }
 

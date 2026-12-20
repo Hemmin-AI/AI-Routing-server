@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net/http"
@@ -381,4 +382,106 @@ func TestDowngradeBlocked(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("downgrade was not blocked: %+v", mgr.State())
+}
+
+func TestSignedManifestUpdateFlow(t *testing.T) {
+	archiveBytes, archiveSum := buildArchive(t, []byte("signed-new-binary"))
+	archiveName := "ai-routing-server_linux_amd64.tar.gz"
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatalf("marshal public key: %v", err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+
+	manifest := map[string]any{
+		"version":              "v0.2.0",
+		"commit":               "abc1234",
+		"channel":              "stable",
+		"minimum_upgrade_from": "v0.1.0",
+		"schema_version":       11,
+		"requires_migration":   true,
+		"requires_restart":     true,
+		"rollback_compatible":  true,
+		"assets": map[string]any{
+			archiveName: map[string]any{"sha256": archiveSum, "size": len(archiveBytes)},
+		},
+	}
+	manifestRaw, _ := json.Marshal(manifest)
+	sig := ed25519.Sign(priv, manifestRaw)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_, _ = w.Write(manifestRaw)
+		case "/manifest.json.sig":
+			_, _ = w.Write(sig)
+		case "/" + archiveName:
+			_, _ = w.Write(archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ready := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"ready"}`))
+	}))
+	defer ready.Close()
+
+	dir := t.TempDir()
+	binPath := filepath.Join(dir, "ai-routing-server")
+	if err := os.WriteFile(binPath, []byte("old-binary"), 0755); err != nil {
+		t.Fatalf("write old binary: %v", err)
+	}
+	envFile := filepath.Join(dir, "server.env")
+	envContent := "DATABASE_URL=postgres://user:pass@localhost/db\nLISTEN_ADDR=" + strings.TrimPrefix(ready.URL, "http://") + "\n"
+	if err := os.WriteFile(envFile, []byte(envContent), 0600); err != nil {
+		t.Fatalf("write env: %v", err)
+	}
+	mgr := NewManager(Config{
+		StateFile:           filepath.Join(dir, "state.json"),
+		BinPath:             binPath,
+		EnvFile:             envFile,
+		BackupDir:           filepath.Join(dir, "backups"),
+		HealthTimeout:       2 * time.Second,
+		DownloadBaseURL:     srv.URL,
+		PlatformOS:          "linux",
+		PlatformArch:        "amd64",
+		SigningPublicKeyB64: pubB64,
+		CommandRunner: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == binPath && len(args) > 0 && args[0] == "--version" {
+				return []byte("ai-routing-server v0.1.0\n"), nil
+			}
+			return []byte("ok"), nil
+		},
+		BackupFunc: func(ctx context.Context, databaseURL string, opts backup.BackupOptions) (backup.BackupResult, error) {
+			return backup.BackupResult{Path: filepath.Join(opts.Directory, "backup.dump")}, nil
+		},
+	})
+	if _, err := mgr.Trigger("v0.2.0"); err != nil {
+		t.Fatalf("Trigger: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st := mgr.State()
+		if !st.Running && st.State != StateDownloading {
+			if st.State != StateCompleted {
+				t.Fatalf("expected completed, got %+v", st)
+			}
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	st := mgr.State()
+	if st.State != StateCompleted || st.SchemaVersion != 11 || !st.CanRollback {
+		t.Fatalf("unexpected signed update state: %+v", st)
+	}
+	got, _ := os.ReadFile(binPath)
+	if string(got) != "signed-new-binary" {
+		t.Fatalf("unexpected binary: %q", string(got))
+	}
 }

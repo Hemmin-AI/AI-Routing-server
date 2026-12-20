@@ -5,16 +5,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/backup"
-	"github.com/Hemmin-AI/AI-Routing-server/internal/updatecheck"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/secretbackup"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/updater"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/version"
 )
@@ -35,6 +33,10 @@ func runEarlyCommand(args []string) (bool, error) {
 		return true, runRestoreDrillCommand(args[1:])
 	case "updater":
 		return true, runUpdaterCommand(args[1:])
+	case "backup-secrets":
+		return true, runBackupSecretsCommand(args[1:])
+	case "restore-secrets":
+		return true, runRestoreSecretsCommand(args[1:])
 	default:
 		return false, nil
 	}
@@ -129,46 +131,88 @@ func runRestoreDrillCommand(args []string) error {
 	return nil
 }
 
-func runUpdaterCommand(args []string) error {
-	fs := flag.NewFlagSet("updater", flag.ContinueOnError)
+func runBackupSecretsCommand(args []string) error {
+	fs := flag.NewFlagSet("backup-secrets", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	socketPath := fs.String("socket", envOr("UPDATER_SOCKET", updater.DefaultSocketPath), "Unix socket path")
-	stateFile := fs.String("state-file", envOr("UPDATER_STATE_FILE", "/var/lib/ai-routing-updater/state.json"), "Persistent updater state file")
-	binPath := fs.String("bin", envOr("UPDATER_BIN_PATH", "/usr/local/bin/ai-routing-server"), "Managed server binary path")
-	envFile := fs.String("env-file", envOr("UPDATER_ENV_FILE", envOr("ENV_FILE", "/etc/ai-routing-server/ai-routing-server.env")), "Server systemd environment file")
-	serviceName := fs.String("service", envOr("UPDATER_SERVICE_NAME", "ai-routing-server"), "Managed systemd service name")
-	backupDir := fs.String("backup-dir", envOr("UPDATER_BACKUP_DIR", "/var/lib/ai-routing-server/backups"), "Pre-update backup directory")
-	backupKeep := fs.Int("backup-keep", envInt("BACKUP_KEEP", 5), "Number of pre-update backups to retain")
-	healthTimeout := fs.Duration("health-timeout", envDuration("UPDATE_HEALTH_TIMEOUT", 60*time.Second), "Readiness check timeout after restart")
-	repo := fs.String("repo", envOr("UPDATE_REPO", updatecheck.DefaultRepo), "GitHub owner/repo for releases")
-	apiBase := fs.String("api-base-url", envOr("UPDATE_API_BASE_URL", updatecheck.DefaultAPIBase), "GitHub API base URL")
-	downloadBase := fs.String("download-base-url", envOr("UPDATE_DOWNLOAD_BASE_URL", ""), "Release asset base URL override (for mirrors/tests)")
+	envFile := fs.String("env-file", envOr("ENV_FILE", "/etc/ai-routing-server/ai-routing-server.env"), "Server environment file to encrypt")
+	outPath := fs.String("out", "", "Encrypted output file (e.g. /secure/ai-routing-server-secrets.enc)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	if os.Geteuid() != 0 && os.Getenv("UPDATER_ALLOW_NON_ROOT") != "1" {
-		return fmt.Errorf("updater must run as root (it replaces the binary and controls systemd)")
+	if strings.TrimSpace(*outPath) == "" {
+		return fmt.Errorf("--out is required")
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	manager := updater.NewManager(updater.Config{
-		SocketPath:      *socketPath,
-		StateFile:       *stateFile,
-		BinPath:         *binPath,
-		EnvFile:         *envFile,
-		ServiceName:     *serviceName,
-		BackupDir:       *backupDir,
-		BackupKeep:      *backupKeep,
-		HealthTimeout:   *healthTimeout,
-		Repo:            *repo,
-		APIBaseURL:      *apiBase,
-		DownloadBaseURL: *downloadBase,
-	})
-	log.Printf("AI-Routing-server updater listening on %s (service=%s, bin=%s)", *socketPath, *serviceName, *binPath)
-	return manager.ListenAndServe(ctx)
+	passphrase := os.Getenv("BACKUP_PASSPHRASE")
+	if len(passphrase) < 8 {
+		return fmt.Errorf("BACKUP_PASSPHRASE (at least 8 characters) is required")
+	}
+	plain, err := os.ReadFile(*envFile)
+	if err != nil {
+		return fmt.Errorf("read env file: %w", err)
+	}
+	enc, err := secretbackup.Encrypt(plain, passphrase)
+	if err != nil {
+		return err
+	}
+	tmp := *outPath + ".tmp"
+	if err := os.WriteFile(tmp, enc, 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, *outPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	fmt.Printf("Encrypted secrets backup written to %s (env file: %s)\n", *outPath, *envFile)
+	return nil
+}
+
+func runRestoreSecretsCommand(args []string) error {
+	fs := flag.NewFlagSet("restore-secrets", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	inPath := fs.String("in", "", "Encrypted secrets backup file")
+	outPath := fs.String("out", envOr("ENV_FILE", "/etc/ai-routing-server/ai-routing-server.env"), "Destination environment file")
+	confirm := fs.Bool("confirm", false, "Confirm overwriting the destination env file")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if strings.TrimSpace(*inPath) == "" || strings.TrimSpace(*outPath) == "" {
+		return fmt.Errorf("--in and --out are required")
+	}
+	if !*confirm {
+		return fmt.Errorf("restore-secrets overwrites %s; re-run with --confirm and stop the service first", *outPath)
+	}
+	passphrase := os.Getenv("BACKUP_PASSPHRASE")
+	if len(passphrase) < 8 {
+		return fmt.Errorf("BACKUP_PASSPHRASE (at least 8 characters) is required")
+	}
+	enc, err := os.ReadFile(*inPath)
+	if err != nil {
+		return fmt.Errorf("read secrets backup: %w", err)
+	}
+	plain, err := secretbackup.Decrypt(enc, passphrase)
+	if err != nil {
+		return err
+	}
+	tmp := *outPath + ".tmp"
+	if err := os.WriteFile(tmp, plain, 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, *outPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	fmt.Printf("Secrets restored to %s\n", *outPath)
+	return nil
+}
+
+func runUpdaterCommand(args []string) error {
+	return updater.RunCLI(args)
 }
 
 func envOr(key, fallback string) string {
@@ -182,15 +226,6 @@ func envInt(key string, fallback int) int {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			return n
-		}
-	}
-	return fallback
-}
-
-func envDuration(key string, fallback time.Duration) time.Duration {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		if d, err := time.ParseDuration(v); err == nil && d > 0 {
-			return d
 		}
 	}
 	return fallback

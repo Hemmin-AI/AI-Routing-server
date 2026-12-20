@@ -79,14 +79,14 @@ Set `UPDATE_REQUIRE_SIGNATURE=true` to make the updater fail closed if no signin
 
 - `ai-routing-server --version` and `/api/version` expose the build version, commit, and build date. `/readyz` verifies database connectivity, the required migration is applied, system settings load, and an AES-GCM cipher round-trip succeeds.
 - The server periodically checks GitHub Releases and shows results and release notes in the admin console under **System Settings → System Update**. Administrators can configure automatic checks, the check interval (1–168 hours), and the release channel (`stable` or `beta`) in the admin UI. Environment variables `UPDATE_CHECK_ENABLED`, `UPDATE_CHECK_INTERVAL`, `UPDATE_CHANNEL`, `UPDATE_REPO`, and `UPDATE_API_BASE_URL` override the stored settings when explicitly set.
-- On native systemd installs created by `install.sh --systemd`, an independent root-owned `ai-routing-updater` service is available over a local Unix socket. Administrators with the `admin.update` permission can apply an update, view recent update history, and roll back to the previous binary from the same admin page.
+- On native systemd installs created by `install.sh --systemd`, an independent root-owned `ai-routing-updater` service (separate `ai-routing-updater` binary) is available over a local Unix socket. Administrators with the `admin.update` permission can apply an update, view recent update history, and roll back to the previous binary from the same admin page.
   - Flow: download release → verify signed `manifest.json` (when the release embeds a signing public key), compatibility metadata, and archive SHA-256 → refuse downgrades unless `UPDATE_ALLOW_DOWNGRADE=true` and enforce `minimum_upgrade_from` → check free disk space (`UPDATE_MIN_FREE_MB`, default 256 MB) → stop the service and drain in-flight requests → create and verify a PostgreSQL backup with `pg_dump`/`pg_restore` → swap the binary → start the service → wait for `/readyz`.
   - `manifest.json` includes `channel`, `minimum_upgrade_from`, `schema_version`, `requires_migration`, `requires_restart`, `rollback_compatible`, and `security_update`. If a migration file contains `-- rollback-compatible: false`, automatic and manual binary rollback are disabled for that release.
   - Declaring `admin.update` for apply/rollback also requires re-entering the administrator password (step-up confirmation) and is recorded in the audit log.
   - During drain, `/readyz` reports `draining`, new `/v1/*`, `/v1beta/*`, and `/me/playground/chat` requests receive `503` with `Retry-After`, and already accepted requests finish up to `SHUTDOWN_TIMEOUT`. Startup reservation recovery only releases reservations older than 15 minutes, avoiding interference with overlapping instances.
   - If backup, install, startup, or readiness fails, the previous binary is restored automatically. The database is **not** restored automatically, to protect billing and usage records written after the backup. Manual rollback also restores only the binary.
   - Pre-update backup retention (1–50), update webhook/email notifications, and scheduled auto-apply (UTC `HH:MM`, at most once per day, disabled by default, systemd installs only) are configurable in the admin update settings. Webhooks receive a JSON POST and can trigger external CI/CD or platform deploy hooks.
-  - Update checking only is available in container deployments. For Docker Compose image deployments, run `scripts/docker-update.sh` on the Docker host (do not mount the Docker socket into the app); for Railway use a deploy hook or manual redeploy; for Kubernetes update the Deployment image through your GitOps/CD controller.
+  - Update checking only is available in container deployments. For Docker Compose image deployments, merge `docker-compose.ghcr.yml` and run `COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml scripts/docker-update.sh` on the Docker host (do not mount the Docker socket into the app); for Railway use a deploy hook or manual redeploy; for Kubernetes update the Deployment image through your GitOps/CD controller.
 
 ## Backup and Restore
 
@@ -109,7 +109,21 @@ Restore runs with `--clean --if-exists --single-transaction`. On systemd install
 DATABASE_URL='postgres://...' ai-routing-server restore-drill /var/backups/ai-routing-server/ai-routing-server_YYYYMMDDTHHMMSSZ.dump
 ```
 
-Keep `MASTER_KEY` and the environment file backed up separately in a secure location; losing `MASTER_KEY` makes encrypted provider keys, BYOK credentials, 2FA secrets, and stored bodies unrecoverable. Do not store plaintext `MASTER_KEY` alongside database backups.
+Back up the environment file and `MASTER_KEY` separately as a passphrase-encrypted file (AES-256-GCM + Argon2id). Store the passphrase outside the server/backup directory:
+
+```bash
+BACKUP_PASSPHRASE='a-long-passphrase' ai-routing-server backup-secrets \
+  --env-file /etc/ai-routing-server/ai-routing-server.env \
+  --out /secure/ai-routing-server-secrets.enc
+
+# Restore (stop the service first; --confirm overwrites the env file)
+sudo systemctl stop ai-routing-server
+BACKUP_PASSPHRASE='a-long-passphrase' ai-routing-server restore-secrets \
+  --in /secure/ai-routing-server-secrets.enc --out /etc/ai-routing-server/ai-routing-server.env --confirm
+sudo systemctl start ai-routing-server
+```
+
+Losing `MASTER_KEY` makes encrypted provider keys, BYOK credentials, 2FA secrets, and stored bodies unrecoverable. Do not store plaintext `MASTER_KEY` alongside database backups.
 
 ## Quick Start (Docker Compose)
 
@@ -158,7 +172,7 @@ make build
 
 GitHub Actions workflows (`.github/workflows/ci-cd.yml`) automatically run on pull requests and `main` pushes:
 
-- **CI**: Frontend (`web`) `npm ci` and production build, `go vet ./...`, full `go test -p 1 ./...` against an isolated PostgreSQL service container, single binary build and artifact upload
+- **CI**: Migration guardrails (`scripts/check-migrations.sh` rejects edits to released migrations and unreviewed destructive SQL), frontend (`web`) `npm ci` and production build, `go vet ./...`, full `go test -p 1 ./...` against an isolated PostgreSQL service container, single binary build and artifact upload
 - **CD (`main` push)**: After CI succeeds, build a container image with the multi-stage Dockerfile and push it to GHCR (`ghcr.io/<owner>/<repo>:latest`, `sha-<commit>`)
 - **Release (`v*` tag push)**: `.github/workflows/release.yml` attaches linux/darwin · amd64/arm64 binary archives, `install.sh`, and `checksums.txt` to a GitHub Release
 

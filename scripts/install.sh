@@ -7,6 +7,7 @@ set -eu
 
 REPO="${AIR_ROUTING_REPO:-Hemmin-AI/AI-Routing-server}"
 BIN_NAME="ai-routing-server"
+UPDATER_BIN_NAME="ai-routing-updater"
 SERVICE_NAME="ai-routing-server"
 VERSION="${VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-}"
@@ -189,6 +190,24 @@ chmod 0755 "$TMP_BIN"
 mv -f "$TMP_BIN" "$BIN_PATH"
 info "Installed ${BIN_NAME} to ${BIN_PATH}"
 
+UPDATER_EXEC=""
+if [ -f "${TMP_DIR}/${UPDATER_BIN_NAME}" ]; then
+  UPDATER_BIN_PATH="${INSTALL_DIR%/}/${UPDATER_BIN_NAME}"
+  UPDATER_TMP="${UPDATER_BIN_PATH}.tmp.$$"
+  if cp "${TMP_DIR}/${UPDATER_BIN_NAME}" "$UPDATER_TMP" 2>/dev/null; then
+    chmod 0755 "$UPDATER_TMP"
+    mv -f "$UPDATER_TMP" "$UPDATER_BIN_PATH"
+    UPDATER_EXEC="$UPDATER_BIN_PATH"
+    info "Installed ${UPDATER_BIN_NAME} to ${UPDATER_BIN_PATH}"
+  else
+    rm -f "$UPDATER_TMP"
+    warn "failed to install ${UPDATER_BIN_NAME}; falling back to '${BIN_NAME} updater'"
+  fi
+fi
+if [ -z "$UPDATER_EXEC" ]; then
+  UPDATER_EXEC="${BIN_PATH} updater"
+fi
+
 if [ "$USE_SYSTEMD" -eq 1 ]; then
   STATE_DIR="/var/lib/${SERVICE_NAME}"
   CONFIG_DIR=$(dirname "$ENV_FILE")
@@ -266,7 +285,7 @@ Before=${SERVICE_NAME}.service
 
 [Service]
 Type=simple
-ExecStart=${BIN_PATH} updater --bin ${BIN_PATH} --env-file ${ENV_FILE} --service ${SERVICE_NAME} --backup-dir ${STATE_DIR}/backups --state-file ${UPDATER_STATE_DIR}/state.json
+ExecStart=${UPDATER_EXEC} --bin ${BIN_PATH} --env-file ${ENV_FILE} --service ${SERVICE_NAME} --backup-dir ${STATE_DIR}/backups --state-file ${UPDATER_STATE_DIR}/state.json
 Restart=always
 RestartSec=5
 RuntimeDirectory=ai-routing-updater

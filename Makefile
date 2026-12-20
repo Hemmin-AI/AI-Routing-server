@@ -10,6 +10,7 @@ build-web:
 
 build: build-web
 	CGO_ENABLED=0 go build -trimpath -ldflags="$(VERSION_LDFLAGS)" -o bin/ai-routing-server ./cmd/server
+	CGO_ENABLED=0 go build -trimpath -ldflags="$(VERSION_LDFLAGS)" -o bin/ai-routing-updater ./cmd/updater
 
 test:
 	go test -v -p 1 ./...

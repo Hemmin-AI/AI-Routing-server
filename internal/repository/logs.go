@@ -177,6 +177,35 @@ func (r *LogRepo) ListUserLogs(ctx context.Context, sessionUserID uuid.UUID, f L
 	return items, total, rows.Err()
 }
 
+// GetUserLogByID returns one user-visible log metadata row scoped strictly to
+// sessionUserID, using the same field set as ListUserLogs (no upstream/provider
+// routing metadata).
+func (r *LogRepo) GetUserLogByID(ctx context.Context, logID, sessionUserID uuid.UUID) (UserLogDTO, error) {
+	var d UserLogDTO
+	err := r.pool.QueryRow(ctx, `
+		SELECT l.id, l.request_id, l.api_key_id, COALESCE(k.name, ''), COALESCE(k.key_prefix, ''),
+		       l.ingress_protocol, l.requested_model, l.context_1m, l.is_streaming, l.is_byok,
+		       l.status, l.http_status, l.usage_status,
+		       l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_write_tokens,
+		       l.reasoning_tokens, l.total_tokens, l.cost_nano_usd,
+		       l.latency_ms, l.body_logged, l.body_masked,
+		       (l.body_expired_at IS NOT NULL OR l.body_hard_deleted_at IS NOT NULL), l.created_at,
+		       l.session_id, l.session_source
+		FROM request_logs l
+		LEFT JOIN api_keys k ON k.id = l.api_key_id
+		WHERE l.id = $1 AND l.user_id = $2 AND l.user_deleted_at IS NULL
+	`, logID, sessionUserID).Scan(
+		&d.ID, &d.RequestID, &d.APIKeyID, &d.APIKeyName, &d.APIKeyPrefix,
+		&d.Ingress, &d.RequestedModel, &d.Context1M, &d.IsStreaming, &d.IsBYOK,
+		&d.Status, &d.HTTPStatus, &d.UsageStatus,
+		&d.InputTokens, &d.OutputTokens, &d.CacheReadTokens, &d.CacheWriteTokens,
+		&d.ReasoningTokens, &d.TotalTokens, &d.CostNanoUSD,
+		&d.LatencyMS, &d.BodyLogged, &d.BodyMasked, &d.BodyExpired, &d.CreatedAt,
+		&d.SessionID, &d.SessionSource,
+	)
+	return d, mapPGError(err)
+}
+
 func (r *LogRepo) GetUserLogForBody(ctx context.Context, logID, sessionUserID uuid.UUID) (domain.RequestLog, error) {
 	var d domain.RequestLog
 	err := r.pool.QueryRow(ctx, `

@@ -73,6 +73,7 @@ export function UsageLogsPage() {
   const [bodyLoading, setBodyLoading] = useState(false);
   const [bodyError, setBodyError] = useState('');
   const [bodyPayload, setBodyPayload] = useState<StoredConversationPayload | null>(null);
+  const [bodyLog, setBodyLog] = useState<UserLogEntry | null>(null);
 
   const [viewMode, setViewMode] = useState<'requests' | 'sessions'>('requests');
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -194,14 +195,16 @@ export function UsageLogsPage() {
     loadStats();
   }, [loadStats]);
 
-  const openBody = async (id: string) => {
+  const openBody = async (id: string, entry?: UserLogEntry) => {
     setBodyOpen(true);
     setBodyLoading(true);
     setBodyError('');
     setBodyPayload(null);
+    setBodyLog(entry ?? null);
     try {
       const res = await api.myLogBody(id);
       setBodyPayload(res.body);
+      setBodyLog(res.log ?? entry ?? null);
     } catch (err) {
       setBodyError(err instanceof APIError ? err.message : 'Failed to load conversation body');
     } finally {
@@ -730,7 +733,7 @@ export function UsageLogsPage() {
                     <TableCell className="flex items-center gap-1.5">
                       {l.body_logged ? (
                         effectiveLogging?.self_view_allowed ? (
-                          <Button variant="outline" size="sm" onClick={() => openBody(l.id)}>
+                          <Button variant="outline" size="sm" onClick={() => openBody(l.id, l)}>
                             <Eye className="h-3.5 w-3.5" />
                             {t('logs.viewBody')}
                           </Button>
@@ -875,7 +878,7 @@ export function UsageLogsPage() {
                             size="icon"
                             onClick={() => {
                               setSessionDetailOpen(false);
-                              void openBody(l.id);
+                              void openBody(l.id, l);
                             }}
                           >
                             <Eye className="h-3.5 w-3.5" />
@@ -902,6 +905,7 @@ export function UsageLogsPage() {
         body={bodyPayload}
         loading={bodyLoading}
         error={bodyError}
+        log={bodyLog}
       />
     </div>
   );

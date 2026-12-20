@@ -12,6 +12,7 @@
   - 클라이언트마다 세션 ID 규격이 다르므로 다음 우선순위로 판별한다: 요청 헤더(`X-Session-ID`, `X-Conversation-ID`, `X-Thread-ID`) → 요청 메타데이터(`metadata.session_id` 등, `prompt_cache_key`) → `previous_response_id` 연결 → 첫 system/user 메시지 지문 기반 추론 → 요청별 자동 생성.
   - 세션 상세 화면은 본문 기록이 허용된 요청만 이어 붙여 통합 대화 내용을 보여준다.
 - 요청별 토큰 표시에 **캐시 읽기/쓰기 토큰**(`cache_read_tokens`, `cache_write_tokens`)을 포함한다.
+- **본문 보기 상세 정보:** 저장된 대화 본문을 열면 생성 시각, 호출 경로, 요청 모델, 규격, 토큰(입력/출력/추론), 캐시 히트(읽기/쓰기), 추론 활성화 여부와 추론 단계(요청 본문의 `reasoning_effort`, `reasoning.effort`, Anthropic `thinking`, Gemini `thinkingConfig`에서 판별), 비용, 지연(ms), 상태를 함께 표시한다. 관리자 화면에서는 실제 라우팅 대상과 폴백 횟수도 표시한다.
 
 ## 화면 구조
 

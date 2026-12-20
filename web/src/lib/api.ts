@@ -933,7 +933,8 @@ export const api = {
     request<{ sessions: SessionSummary[]; total: number }>(`/me/logs/sessions?${params.toString()}`),
   myLogSessionDetail: (sessionId: string) =>
     request<ConversationSessionDetail>(`/me/logs/sessions/${encodeURIComponent(sessionId)}`),
-  myLogBody: (id: string) => request<{ body: StoredConversationPayload }>(`/me/logs/${id}/body`),
+  myLogBody: (id: string) =>
+    request<{ log?: UserLogEntry; body: StoredConversationPayload }>(`/me/logs/${id}/body`),
   softDeleteMyLog: (id: string) => request<{ ok: boolean }>(`/me/logs/${id}`, { method: 'DELETE' }),
 
   adminSummary: (params?: URLSearchParams) =>

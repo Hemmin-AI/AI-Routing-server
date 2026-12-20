@@ -980,9 +980,14 @@ func (h *MeHandlers) LogBody(w http.ResponseWriter, r *http.Request) {
 		mapDomainError(w, err)
 		return
 	}
+	logMeta, err := h.logs.GetUserLogByID(r.Context(), logID, user.ID)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
 	// Never expose backend egress protocol or routing info to users.
 	payload.EgressProtocol = ""
-	writeJSON(w, http.StatusOK, map[string]any{"body": payload})
+	writeJSON(w, http.StatusOK, map[string]any{"log": logMeta, "body": payload})
 }
 
 func (h *MeHandlers) SoftDeleteLog(w http.ResponseWriter, r *http.Request) {

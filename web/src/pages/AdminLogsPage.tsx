@@ -13,6 +13,7 @@ import {
   type SessionSummary,
   type StoredConversationPayload,
   type User,
+  type UserLogEntry,
 } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatCost } from '@/lib/currency';
@@ -94,6 +95,7 @@ export function AdminLogsPage() {
   const [bodyLoading, setBodyLoading] = useState(false);
   const [bodyError, setBodyError] = useState('');
   const [bodyPayload, setBodyPayload] = useState<StoredConversationPayload | null>(null);
+  const [bodyLog, setBodyLog] = useState<UserLogEntry | null>(null);
   const [detailLog, setDetailLog] = useState<AdminLogEntry | null>(null);
 
   const [viewMode, setViewMode] = useState<'requests' | 'sessions'>('requests');
@@ -384,14 +386,16 @@ export function AdminLogsPage() {
     }
   };
 
-  const openAdminBody = async (id: string) => {
+  const openAdminBody = async (id: string, entry?: UserLogEntry) => {
     setBodyOpen(true);
     setBodyLoading(true);
     setBodyError('');
     setBodyPayload(null);
+    setBodyLog(entry ?? null);
     try {
       const res = await api.adminLogBody(id);
       setBodyPayload(res.body);
+      setBodyLog(res.log ?? entry ?? null);
     } catch (err) {
       setBodyError(err instanceof APIError ? err.message : 'Failed to load conversation body');
     } finally {
@@ -1035,7 +1039,7 @@ export function AdminLogsPage() {
                                   size="sm"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    void openAdminBody(l.id);
+                                    void openAdminBody(l.id, l);
                                   }}
                                 >
                                   <Eye className="h-3.5 w-3.5" />
@@ -1177,9 +1181,9 @@ export function AdminLogsPage() {
                     variant="outline"
                     size="sm"
                     onClick={() => {
-                      const id = detailLog.id;
+                      const target = detailLog;
                       setDetailLog(null);
-                      void openAdminBody(id);
+                      void openAdminBody(target.id, target);
                     }}
                   >
                     <Eye className="h-3.5 w-3.5" />
@@ -1241,7 +1245,7 @@ export function AdminLogsPage() {
                             size="icon"
                             onClick={() => {
                               setSessionDetailOpen(false);
-                              void openAdminBody(l.id);
+                              void openAdminBody(l.id, l);
                             }}
                           >
                             <Eye className="h-3.5 w-3.5" />
@@ -1268,6 +1272,7 @@ export function AdminLogsPage() {
         body={bodyPayload}
         loading={bodyLoading}
         error={bodyError}
+        log={bodyLog}
       />
 
       {/* Hard Delete Confirmation Dialog */}

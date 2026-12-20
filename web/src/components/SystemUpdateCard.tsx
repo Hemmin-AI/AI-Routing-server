@@ -10,6 +10,10 @@ import { Badge } from '@/components/ui/badge';
 import { Alert } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { MarkdownView } from '@/components/MarkdownView';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 
 const ACTIVE_STATES = new Set([
   'downloading',
@@ -25,6 +29,7 @@ const PROGRESS_STATES = ['downloading', 'stopping', 'backing_up', 'installing', 
 export function SystemUpdateCard() {
   const { t } = useTranslation();
   const { hasPermission } = useAuth();
+  const canManageSettings = hasPermission('admin.settings');
   const [data, setData] = useState<SystemUpdateStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
@@ -32,6 +37,13 @@ export function SystemUpdateCard() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [rollbackConfirmOpen, setRollbackConfirmOpen] = useState(false);
+  const [rollingBack, setRollingBack] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [enabledDraft, setEnabledDraft] = useState(true);
+  const [intervalDraft, setIntervalDraft] = useState('24');
+  const [channelDraft, setChannelDraft] = useState('stable');
+  const [backupKeepDraft, setBackupKeepDraft] = useState('5');
 
   const canApply = hasPermission('admin.update');
   const updaterState = data?.updater.state.state || 'idle';
@@ -55,6 +67,14 @@ export function SystemUpdateCard() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!data) return;
+    setEnabledDraft(data.settings.enabled);
+    setIntervalDraft(String(data.settings.interval_hours));
+    setChannelDraft(data.settings.channel || 'stable');
+    setBackupKeepDraft(String(data.updater.state.backup_keep ?? 5));
+  }, [data?.settings.enabled, data?.settings.interval_hours, data?.settings.channel]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -100,6 +120,54 @@ export function SystemUpdateCard() {
       setConfirmOpen(false);
     } finally {
       setApplying(false);
+    }
+  };
+
+  const handleSaveSettings = async () => {
+    const hours = Number(intervalDraft);
+    if (!Number.isInteger(hours) || hours < 1 || hours > 168) {
+      setError(t('systemUpdate.intervalInvalid'));
+      return;
+    }
+    const backupKeep = Number(backupKeepDraft);
+    if (data?.updater.available && (!Number.isInteger(backupKeep) || backupKeep < 1 || backupKeep > 50)) {
+      setError(t('systemUpdate.backupKeepInvalid'));
+      return;
+    }
+    setSavingSettings(true);
+    setError('');
+    setNotice('');
+    try {
+      const body: { enabled: boolean; interval_hours: number; channel: string; backup_keep?: number } = {
+        enabled: enabledDraft,
+        interval_hours: hours,
+        channel: channelDraft,
+      };
+      if (data?.updater.available) body.backup_keep = backupKeep;
+      const res = await api.updateSystemUpdateSettings(body);
+      setData(res);
+      setNotice(t('systemUpdate.settingsSaved'));
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : t('systemUpdate.errorSettings'));
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleRollback = async () => {
+    setRollingBack(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.rollbackSystemUpdate({ confirm: true });
+      setData(res);
+      setRollbackConfirmOpen(false);
+      setNotice(t('systemUpdate.rollbackRequested'));
+    } catch (err) {
+      setError(err instanceof APIError ? err.message : t('systemUpdate.errorRollback'));
+      setRollbackConfirmOpen(false);
+    } finally {
+      setRollingBack(false);
     }
   };
 
@@ -213,6 +281,13 @@ export function SystemUpdateCard() {
             <div className="rounded-md border p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-sm font-medium">{t('systemUpdate.updaterStatus')}</div>
+                <div className="flex flex-wrap items-center gap-2">
+                {updater.available && state.can_rollback && canApply && !isActive && (
+                  <Button size="sm" variant="outline" onClick={() => setRollbackConfirmOpen(true)} disabled={rollingBack}>
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {t('systemUpdate.rollbackButton')}
+                  </Button>
+                )}
                 <Badge
                   variant={
                     state.state === 'completed'
@@ -228,6 +303,7 @@ export function SystemUpdateCard() {
                 >
                   {t(`systemUpdate.state_${state.state}`, { defaultValue: state.state })}
                 </Badge>
+                </div>
               </div>
               {state.target_version && (
                 <div className="text-xs text-muted-foreground">
@@ -291,6 +367,26 @@ export function SystemUpdateCard() {
             </div>
           )}
 
+          {(state.history?.length ?? 0) > 0 && (
+            <div className="rounded-md border p-3 space-y-2">
+              <div className="text-sm font-medium">{t('systemUpdate.historyTitle')}</div>
+              <div className="space-y-1.5">
+                {[...(state.history || [])].reverse().slice(0, 5).map((entry, idx) => (
+                  <div key={`${entry.at}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 text-xs border-b last:border-b-0 pb-1.5 last:pb-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={entry.state === 'completed' ? 'success' : entry.state === 'failed' ? 'destructive' : 'warning'}>
+                        {t(`systemUpdate.state_${entry.state}`, { defaultValue: entry.state })}
+                      </Badge>
+                      {entry.target_version && <span className="font-mono">{entry.target_version}</span>}
+                      <span className="text-muted-foreground">{entry.message || entry.error}</span>
+                    </div>
+                    <span className="text-muted-foreground">{formatDateTime(entry.at)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {update.release_notes && (
             <div className="rounded-md border p-3">
               <div className="mb-2 text-sm font-medium">{t('systemUpdate.releaseNotes')}</div>
@@ -312,6 +408,64 @@ export function SystemUpdateCard() {
         </CardContent>
       </Card>
 
+      {canManageSettings && (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('systemUpdate.updateSettingsTitle')}</CardTitle>
+            <CardDescription>{t('systemUpdate.updateSettingsDesc')}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex items-center justify-between gap-4 border rounded-md p-3">
+              <div>
+                <Label>{t('systemUpdate.autoCheck')}</Label>
+                <div className="text-xs text-muted-foreground mt-0.5">{t('systemUpdate.autoCheckDesc')}</div>
+              </div>
+              <Switch checked={enabledDraft} onCheckedChange={setEnabledDraft} />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="update-interval-hours">{t('systemUpdate.intervalHours')}</Label>
+                <Input
+                  id="update-interval-hours"
+                  type="number"
+                  min={1}
+                  max={168}
+                  value={intervalDraft}
+                  onChange={(e) => setIntervalDraft(e.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">{t('systemUpdate.intervalHoursHelp')}</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label>{t('systemUpdate.channel')}</Label>
+                <Select value={channelDraft} onChange={(e) => setChannelDraft(e.target.value)}>
+                  <option value="stable">{t('systemUpdate.channelStable')}</option>
+                  <option value="beta">{t('systemUpdate.channelBeta')}</option>
+                </Select>
+              </div>
+            </div>
+            {updater.available && (
+              <div className="space-y-1.5 max-w-xs">
+                <Label htmlFor="update-backup-keep">{t('systemUpdate.backupKeep')}</Label>
+                <Input
+                  id="update-backup-keep"
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={backupKeepDraft}
+                  onChange={(e) => setBackupKeepDraft(e.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">{t('systemUpdate.backupKeepHelp')}</p>
+              </div>
+            )}
+            <div className="flex justify-end">
+              <Button onClick={() => void handleSaveSettings()} disabled={savingSettings}>
+                {savingSettings ? t('common.loading') : t('systemUpdate.saveSettings')}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <DialogContent>
           <DialogHeader>
@@ -329,6 +483,26 @@ export function SystemUpdateCard() {
               </Button>
               <Button onClick={() => void handleApply()} disabled={applying}>
                 {applying ? t('systemUpdate.applying') : t('systemUpdate.confirmButton')}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={rollbackConfirmOpen} onOpenChange={setRollbackConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('systemUpdate.rollbackConfirmTitle')}</DialogTitle>
+            <DialogDescription>{t('systemUpdate.rollbackConfirmDesc')}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <Alert variant="warning">{t('systemUpdate.rollbackConfirmNote')}</Alert>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" onClick={() => setRollbackConfirmOpen(false)} disabled={rollingBack}>
+                {t('common.cancel')}
+              </Button>
+              <Button variant="destructive" onClick={() => void handleRollback()} disabled={rollingBack}>
+                {rollingBack ? t('systemUpdate.rollingBack') : t('systemUpdate.rollbackConfirmButton')}
               </Button>
             </div>
           </div>

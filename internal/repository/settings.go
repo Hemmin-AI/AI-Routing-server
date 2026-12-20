@@ -70,9 +70,12 @@ func (r *SettingsRepo) GetTyped(ctx context.Context) (domain.SystemSettings, err
 			AttrName:        "displayName",
 			AutoCreateUsers: true,
 		},
-		AdminNetworkMode:  domain.AdminNetworkSamePort,
-		AdminSeparateAddr: "",
-		AdminAllowedCIDRs: []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
+		AdminNetworkMode:         domain.AdminNetworkSamePort,
+		AdminSeparateAddr:        "",
+		AdminAllowedCIDRs:        []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
+		UpdateCheckEnabled:       true,
+		UpdateCheckIntervalHours: 24,
+		UpdateChannel:            "stable",
 	}
 
 	rows, err := r.pool.Query(ctx, "SELECT key, value_json FROM system_settings")
@@ -177,6 +180,12 @@ func (r *SettingsRepo) GetTyped(ctx context.Context) (domain.SystemSettings, err
 			if settings.AdminAllowedCIDRs == nil {
 				settings.AdminAllowedCIDRs = []string{}
 			}
+		case "update_check_enabled":
+			_ = json.Unmarshal(raw, &settings.UpdateCheckEnabled)
+		case "update_check_interval_hours":
+			_ = json.Unmarshal(raw, &settings.UpdateCheckIntervalHours)
+		case "update_channel":
+			_ = json.Unmarshal(raw, &settings.UpdateChannel)
 		}
 	}
 	if settings.ResponsesStateTTLHours <= 0 {
@@ -196,6 +205,12 @@ func (r *SettingsRepo) GetTyped(ctx context.Context) (domain.SystemSettings, err
 	}
 	if settings.AdminNetworkMode == "" {
 		settings.AdminNetworkMode = domain.AdminNetworkSamePort
+	}
+	if settings.UpdateCheckIntervalHours <= 0 {
+		settings.UpdateCheckIntervalHours = 24
+	}
+	if settings.UpdateChannel != "beta" {
+		settings.UpdateChannel = "stable"
 	}
 	return settings, rows.Err()
 }

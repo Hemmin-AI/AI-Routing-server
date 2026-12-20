@@ -58,20 +58,32 @@ curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/downlo
 
 ### Release Publishing
 
-When a tag matching `v*` is pushed, `.github/workflows/release.yml` automatically builds the frontend, builds binaries for 4 platforms, and creates a GitHub Release with `install.sh`, the archives, and `checksums.txt` attached.
+When a tag matching `v*` is pushed, `.github/workflows/release.yml` automatically builds the frontend, builds binaries for 4 platforms, and creates a GitHub Release with `install.sh`, the archives, `checksums.txt`, `manifest.json`, and (when signing is enabled) `manifest.json.sig` attached.
 
 ```bash
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
+Release signing is enabled by creating an Ed25519 key and storing the private key as the repository secret `RELEASE_SIGNING_KEY`. Release builds derive the public key and embed it into the binary; the updater then requires a valid `manifest.json` signature for future releases.
+
+```bash
+openssl genpkey -algorithm ED25519 -out release-signing-key.pem
+gh secret set RELEASE_SIGNING_KEY < release-signing-key.pem
+# Store release-signing-key.pem offline in a secure location; do not commit it.
+```
+
+Set `UPDATE_REQUIRE_SIGNATURE=true` to make the updater fail closed if no signing public key is embedded, or `UPDATE_SIGNING_PUBLIC_KEY` (base64-encoded PEM) to supply a key elsewhere. Releases built before signing was configured remain unsigned.
+
 ## System Updates
 
-- `ai-routing-server --version` and `/api/version` expose the build version, commit, and build date. `/readyz` verifies database connectivity and that the latest embedded migration is applied.
-- The server periodically checks the latest GitHub Release (`UPDATE_CHECK_ENABLED`, default `true`; `UPDATE_CHECK_INTERVAL`, default `24h`; `UPDATE_REPO`; `UPDATE_API_BASE_URL` for mirrors). Results and release notes appear in the admin console under **System Settings → System Update**.
-- On native systemd installs created by `install.sh --systemd`, an independent root-owned `ai-routing-updater` service is available over a local Unix socket. Administrators with the `admin.update` permission can apply an update from the same admin page.
-  - Flow: download release → verify `checksums.txt` SHA-256 → stop and drain the service → create and verify a PostgreSQL backup with `pg_dump`/`pg_restore` → swap the binary → start the service → wait for `/readyz`.
-  - If backup, install, startup, or readiness fails, the previous binary is restored automatically. The database is **not** restored automatically, to protect billing and usage records written after the backup.
+- `ai-routing-server --version` and `/api/version` expose the build version, commit, and build date. `/readyz` verifies database connectivity, the required migration is applied, system settings load, and an AES-GCM cipher round-trip succeeds.
+- The server periodically checks GitHub Releases and shows results and release notes in the admin console under **System Settings → System Update**. Administrators can configure automatic checks, the check interval (1–168 hours), and the release channel (`stable` or `beta`) in the admin UI. Environment variables `UPDATE_CHECK_ENABLED`, `UPDATE_CHECK_INTERVAL`, `UPDATE_CHANNEL`, `UPDATE_REPO`, and `UPDATE_API_BASE_URL` override the stored settings when explicitly set.
+- On native systemd installs created by `install.sh --systemd`, an independent root-owned `ai-routing-updater` service is available over a local Unix socket. Administrators with the `admin.update` permission can apply an update, view recent update history, and roll back to the previous binary from the same admin page.
+  - Flow: download release → verify signed `manifest.json` (when the release embeds a signing public key) and archive SHA-256 → stop the service and drain in-flight requests → create and verify a PostgreSQL backup with `pg_dump`/`pg_restore` → swap the binary → start the service → wait for `/readyz`.
+  - During drain, `/readyz` reports `draining`, new `/v1/*`, `/v1beta/*`, and `/me/playground/chat` requests receive `503` with `Retry-After`, and already accepted requests finish up to `SHUTDOWN_TIMEOUT`. Startup reservation recovery only releases reservations older than 15 minutes, avoiding interference with overlapping instances.
+  - If backup, install, startup, or readiness fails, the previous binary is restored automatically. The database is **not** restored automatically, to protect billing and usage records written after the backup. Manual rollback also restores only the binary.
+  - Pre-update backup retention (1–50) is configurable in the admin update settings.
   - Update checking only is available in container deployments; Docker, Railway, and similar platforms should be updated by redeploying the new image/release.
 
 ## Backup and Restore

@@ -27,6 +27,7 @@ type Config struct {
 	Enabled        bool
 	Repo           string
 	Interval       time.Duration
+	Channel        string
 	APIBaseURL     string
 	CurrentVersion string
 	HTTPClient     *http.Client
@@ -36,6 +37,7 @@ type Config struct {
 type Status struct {
 	Enabled         bool   `json:"enabled"`
 	Repo            string `json:"repo"`
+	Channel         string `json:"channel"`
 	CurrentVersion  string `json:"current_version"`
 	LatestVersion   string `json:"latest_version"`
 	UpdateAvailable bool   `json:"update_available"`
@@ -50,10 +52,11 @@ type Status struct {
 
 // Checker fetches and caches the latest GitHub Release metadata.
 type Checker struct {
-	cfg    Config
 	client *http.Client
+	wake   chan struct{}
 
 	mu     sync.Mutex
+	cfg    Config
 	status Status
 }
 
@@ -61,6 +64,7 @@ type Checker struct {
 //
 // UPDATE_CHECK_ENABLED   default true
 // UPDATE_CHECK_INTERVAL  default 24h (Go duration string)
+// UPDATE_CHANNEL         stable (default) or beta
 // UPDATE_REPO            default Hemmin-AI/AI-Routing-server
 // UPDATE_API_BASE_URL    default https://api.github.com (mirrors/tests)
 func ConfigFromEnv() Config {
@@ -78,6 +82,11 @@ func ConfigFromEnv() Config {
 		}
 	}
 
+	channel := strings.ToLower(strings.TrimSpace(os.Getenv("UPDATE_CHANNEL")))
+	if channel != "beta" {
+		channel = "stable"
+	}
+
 	repo := strings.TrimSpace(os.Getenv("UPDATE_REPO"))
 	if repo == "" {
 		repo = DefaultRepo
@@ -91,6 +100,7 @@ func ConfigFromEnv() Config {
 		Enabled:        enabled,
 		Repo:           repo,
 		Interval:       interval,
+		Channel:        channel,
 		APIBaseURL:     apiBase,
 		CurrentVersion: version.Version,
 	}
@@ -103,6 +113,9 @@ func New(cfg Config) *Checker {
 	}
 	if cfg.Interval <= 0 {
 		cfg.Interval = 24 * time.Hour
+	}
+	if cfg.Channel != "beta" {
+		cfg.Channel = "stable"
 	}
 	if cfg.APIBaseURL == "" {
 		cfg.APIBaseURL = DefaultAPIBase
@@ -117,35 +130,71 @@ func New(cfg Config) *Checker {
 	}
 
 	return &Checker{
-		cfg:    cfg,
 		client: client,
+		wake:   make(chan struct{}, 1),
+		cfg:    cfg,
 		status: Status{
 			Enabled:         cfg.Enabled,
 			Repo:            cfg.Repo,
+			Channel:         cfg.Channel,
 			CurrentVersion:  cfg.CurrentVersion,
 			IntervalSeconds: int64(cfg.Interval.Seconds()),
 		},
 	}
 }
 
+// Configure updates the checker settings at runtime and wakes the background loop.
+func (c *Checker) Configure(enabled bool, interval time.Duration, channel string) {
+	if interval <= 0 {
+		interval = 24 * time.Hour
+	}
+	channel = strings.ToLower(strings.TrimSpace(channel))
+	if channel != "beta" {
+		channel = "stable"
+	}
+	c.mu.Lock()
+	c.cfg.Enabled = enabled
+	c.cfg.Interval = interval
+	c.cfg.Channel = channel
+	c.status.Enabled = enabled
+	c.status.Channel = channel
+	c.status.IntervalSeconds = int64(interval.Seconds())
+	c.mu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
 // Start runs the initial check and periodic checks until ctx is cancelled.
 func (c *Checker) Start(ctx context.Context) {
-	if !c.cfg.Enabled {
-		return
-	}
 	go func() {
-		_, _ = c.CheckNow(ctx)
-		ticker := time.NewTicker(c.cfg.Interval)
-		defer ticker.Stop()
 		for {
+			cfg := c.snapshotConfig()
+			if cfg.Enabled {
+				_, _ = c.CheckNow(ctx)
+			}
+			interval := cfg.Interval
+			if interval <= 0 {
+				interval = 24 * time.Hour
+			}
+			timer := time.NewTimer(interval)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-ticker.C:
-				_, _ = c.CheckNow(ctx)
+			case <-c.wake:
+				timer.Stop()
+			case <-timer.C:
 			}
 		}
 	}()
+}
+
+func (c *Checker) snapshotConfig() Config {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cfg
 }
 
 // Status returns the cached check result.
@@ -167,20 +216,22 @@ type releasePayload struct {
 
 // CheckNow queries GitHub Releases and updates the cached status.
 func (c *Checker) CheckNow(ctx context.Context) (Status, error) {
-	if !c.cfg.Enabled {
+	cfg := c.snapshotConfig()
+	if !cfg.Enabled {
 		return c.Status(), nil
 	}
 
 	checkedAt := time.Now().UTC().Format(time.RFC3339)
 	next := Status{
 		Enabled:         true,
-		Repo:            c.cfg.Repo,
-		CurrentVersion:  c.cfg.CurrentVersion,
+		Repo:            cfg.Repo,
+		Channel:         cfg.Channel,
+		CurrentVersion:  cfg.CurrentVersion,
 		CheckedAt:       checkedAt,
-		IntervalSeconds: int64(c.cfg.Interval.Seconds()),
+		IntervalSeconds: int64(cfg.Interval.Seconds()),
 	}
 
-	release, err := c.fetchLatest(ctx)
+	release, err := c.fetchLatest(ctx, cfg)
 	if err != nil {
 		next.Error = err.Error()
 		c.mu.Lock()
@@ -194,7 +245,7 @@ func (c *Checker) CheckNow(ctx context.Context) (Status, error) {
 	next.ReleaseName = release.Name
 	next.ReleaseNotes = release.Body
 	next.PublishedAt = release.PublishedAt
-	next.UpdateAvailable = IsNewer(next.LatestVersion, c.cfg.CurrentVersion)
+	next.UpdateAvailable = IsNewer(next.LatestVersion, cfg.CurrentVersion)
 
 	c.mu.Lock()
 	c.status = next
@@ -202,14 +253,27 @@ func (c *Checker) CheckNow(ctx context.Context) (Status, error) {
 	return next, nil
 }
 
-func (c *Checker) fetchLatest(ctx context.Context) (releasePayload, error) {
-	url := fmt.Sprintf("%s/repos/%s/releases/latest", c.cfg.APIBaseURL, c.cfg.Repo)
+func (c *Checker) fetchLatest(ctx context.Context, cfg Config) (releasePayload, error) {
+	if cfg.Channel == "beta" {
+		releases, err := c.fetchReleaseList(ctx, cfg)
+		if err != nil {
+			return releasePayload{}, err
+		}
+		for _, release := range releases {
+			if !release.Draft && strings.TrimSpace(release.TagName) != "" {
+				return release, nil
+			}
+		}
+		return releasePayload{}, errors.New("no publishable release found")
+	}
+
+	url := fmt.Sprintf("%s/repos/%s/releases/latest", cfg.APIBaseURL, cfg.Repo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return releasePayload{}, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "ai-routing-server/"+c.cfg.CurrentVersion)
+	req.Header.Set("User-Agent", "ai-routing-server/"+cfg.CurrentVersion)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -234,6 +298,35 @@ func (c *Checker) fetchLatest(ctx context.Context) (releasePayload, error) {
 		return releasePayload{}, errors.New("latest release is missing or not a stable tag")
 	}
 	return release, nil
+}
+
+func (c *Checker) fetchReleaseList(ctx context.Context, cfg Config) ([]releasePayload, error) {
+	url := fmt.Sprintf("%s/repos/%s/releases?per_page=20", cfg.APIBaseURL, cfg.Repo)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "ai-routing-server/"+cfg.CurrentVersion)
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("update check request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		msg := strings.TrimSpace(string(body))
+		if msg != "" {
+			return nil, fmt.Errorf("github releases API returned %d: %s", resp.StatusCode, msg)
+		}
+		return nil, fmt.Errorf("github releases API returned %d", resp.StatusCode)
+	}
+	var releases []releasePayload
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&releases); err != nil {
+		return nil, fmt.Errorf("decode github releases: %w", err)
+	}
+	return releases, nil
 }
 
 // IsNewer reports whether latest is a newer semantic version than current.

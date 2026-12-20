@@ -5,8 +5,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -156,6 +161,32 @@ func TestUpdateFlowSuccessAndRollback(t *testing.T) {
 	if len(calls) < 2 || !strings.Contains(calls[0], "stop") || !strings.Contains(calls[1], "start") {
 		t.Fatalf("unexpected systemctl calls: %v", calls)
 	}
+	st := mgr.State()
+	if !st.CanRollback || len(st.History) == 0 {
+		t.Fatalf("expected rollback capability and history after update, got %+v", st)
+	}
+
+	if _, err := mgr.TriggerRollback(); err != nil {
+		t.Fatalf("TriggerRollback: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st = mgr.State()
+		if !st.Running && st.State == StateRolledBack {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st.State != StateRolledBack {
+		t.Fatalf("expected rolled_back after manual rollback, got %+v", st)
+	}
+	got, _ = os.ReadFile(binPath)
+	if string(got) != "old-binary" {
+		t.Fatalf("expected old binary restored after manual rollback, got %q", string(got))
+	}
+	if len(st.History) < 2 {
+		t.Fatalf("expected history entries for update and rollback, got %+v", st.History)
+	}
 }
 
 func TestUpdateFlowRollbackOnUnhealthy(t *testing.T) {
@@ -265,9 +296,41 @@ func TestUnixSocketClient(t *testing.T) {
 	if st.State != StateIdle {
 		t.Fatalf("expected idle state, got %+v", st)
 	}
+	st, err = client.SetBackupKeep(ctx, 3)
+	if err != nil {
+		t.Fatalf("SetBackupKeep: %v", err)
+	}
+	if st.BackupKeep != 3 {
+		t.Fatalf("expected backup_keep=3, got %+v", st)
+	}
 	// Verify error response for invalid version.
 	if _, err := client.Trigger(ctx, "../bad"); err == nil {
 		t.Fatal("expected invalid version error")
 	}
 	cancel()
+}
+
+func TestVerifyReleaseManifest(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatalf("marshal public key: %v", err)
+	}
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	pubB64 := base64.StdEncoding.EncodeToString(pubPEM)
+	manifest := []byte(`{"version":"v0.2.0","assets":{}}`)
+	sig := ed25519.Sign(priv, manifest)
+
+	if err := VerifyReleaseManifest(manifest, sig, pubB64); err != nil {
+		t.Fatalf("valid signature rejected: %v", err)
+	}
+	if err := VerifyReleaseManifest(append(append([]byte{}, manifest...), ' '), sig, pubB64); err == nil {
+		t.Fatal("tampered manifest accepted")
+	}
+	if err := VerifyReleaseManifest(manifest, ed25519.Sign(priv, []byte("other")), pubB64); err == nil {
+		t.Fatal("wrong signature accepted")
+	}
 }

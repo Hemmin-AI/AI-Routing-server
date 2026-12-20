@@ -73,14 +73,18 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           mkdir -p dist
           VERSION="${GITHUB_REF_NAME}"
           COMMIT="${GITHUB_SHA::7}"
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          go build -trimpath \
-            -ldflags="-s -w -X github.com/Hemmin-AI/AI-Routing-server/internal/version.Version=${VERSION} -X github.com/Hemmin-AI/AI-Routing-server/internal/version.Commit=${COMMIT} -X github.com/Hemmin-AI/AI-Routing-server/internal/version.BuildDate=${BUILD_DATE}" \
-            -o dist/ai-routing-server ./cmd/server
+          LDFLAGS="-s -w -X github.com/Hemmin-AI/AI-Routing-server/internal/version.Version=${VERSION} -X github.com/Hemmin-AI/AI-Routing-server/internal/version.Commit=${COMMIT} -X github.com/Hemmin-AI/AI-Routing-server/internal/version.BuildDate=${BUILD_DATE}"
+          if [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
+            PUBKEY_B64="$(printf '%s\n' "${RELEASE_SIGNING_KEY}" | openssl pkey -pubout 2>/dev/null | base64 -w0)"
+            LDFLAGS="${LDFLAGS} -X github.com/Hemmin-AI/AI-Routing-server/internal/updater.ReleaseSigningPublicKeyB64=${PUBKEY_B64}"
+          fi
+          go build -trimpath -ldflags="${LDFLAGS}" -o dist/ai-routing-server ./cmd/server
           tar -czf "ai-routing-server_${GOOS}_${GOARCH}.tar.gz" -C dist ai-routing-server
 
       - name: Upload archive
@@ -108,6 +112,9 @@ jobs:
           merge-multiple: true
 
       - name: Prepare release assets
+        env:
+          VERSION: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
         run: |
           mkdir -p release
           cp scripts/install.sh release/install.sh
@@ -115,6 +122,34 @@ jobs:
           cd release
           sha256sum ai-routing-server_*.tar.gz install.sh > checksums.txt
           cat checksums.txt
+          cd ..
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          assets = {}
+          for path in sorted(pathlib.Path("release").glob("ai-routing-server_*.tar.gz")):
+              data = path.read_bytes()
+              assets[path.name] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+          manifest = {
+              "version": os.environ["VERSION"],
+              "commit": os.environ["COMMIT"],
+              "assets": assets,
+          }
+          pathlib.Path("release/manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          cat release/manifest.json
+
+      - name: Sign release manifest
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "${RELEASE_SIGNING_KEY:-}" ]; then
+            echo "RELEASE_SIGNING_KEY is not configured; publishing an unsigned manifest."
+            exit 0
+          fi
+          printf '%s\n' "${RELEASE_SIGNING_KEY}" > "${RUNNER_TEMP}/release-signing-key.pem"
+          openssl pkeyutl -sign -inkey "${RUNNER_TEMP}/release-signing-key.pem" -rawin -in release/manifest.json -out release/manifest.json.sig
+          rm -f "${RUNNER_TEMP}/release-signing-key.pem"
+          ls -l release/manifest.json release/manifest.json.sig
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

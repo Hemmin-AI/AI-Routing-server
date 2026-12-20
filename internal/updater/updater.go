@@ -9,9 +9,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -54,23 +58,40 @@ const (
 	StateFailed      = "failed"
 )
 
+// ReleaseSigningPublicKeyB64 is an optional base64-encoded PEM public key
+// injected at build time when release manifest signing is enabled.
+var ReleaseSigningPublicKeyB64 = ""
+
 var (
 	ErrBusy        = errors.New("an update is already in progress")
 	ErrUnavailable = errors.New("updater is not available")
 	versionPattern = regexp.MustCompile(`^v[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`)
 )
 
+// HistoryEntry records a completed update or rollback outcome.
+type HistoryEntry struct {
+	State         string `json:"state"`
+	TargetVersion string `json:"target_version,omitempty"`
+	Message       string `json:"message,omitempty"`
+	Error         string `json:"error,omitempty"`
+	BackupPath    string `json:"backup_path,omitempty"`
+	At            string `json:"at"`
+}
+
 // State is persisted across updater restarts and exposed to the admin UI.
 type State struct {
-	State           string `json:"state"`
-	Running         bool   `json:"running"`
-	TargetVersion   string `json:"target_version,omitempty"`
-	PreviousVersion string `json:"previous_version,omitempty"`
-	Message         string `json:"message,omitempty"`
-	Error           string `json:"error,omitempty"`
-	BackupPath      string `json:"backup_path,omitempty"`
-	StartedAt       string `json:"started_at,omitempty"`
-	UpdatedAt       string `json:"updated_at,omitempty"`
+	State           string         `json:"state"`
+	Running         bool           `json:"running"`
+	CanRollback     bool           `json:"can_rollback"`
+	TargetVersion   string         `json:"target_version,omitempty"`
+	PreviousVersion string         `json:"previous_version,omitempty"`
+	Message         string         `json:"message,omitempty"`
+	Error           string         `json:"error,omitempty"`
+	BackupPath      string         `json:"backup_path,omitempty"`
+	StartedAt       string         `json:"started_at,omitempty"`
+	UpdatedAt       string         `json:"updated_at,omitempty"`
+	BackupKeep      int            `json:"backup_keep,omitempty"`
+	History         []HistoryEntry `json:"history,omitempty"`
 }
 
 // Availability combines socket reachability with the updater's latest state.
@@ -85,24 +106,26 @@ type CommandRunner func(ctx context.Context, name string, args ...string) ([]byt
 
 // Config configures the root updater manager.
 type Config struct {
-	SocketPath      string
-	SocketGroup     string
-	StateFile       string
-	BinPath         string
-	EnvFile         string
-	ServiceName     string
-	BackupDir       string
-	BackupKeep      int
-	HealthTimeout   time.Duration
-	Repo            string
-	APIBaseURL      string
-	DownloadBaseURL string
-	PlatformOS      string
-	PlatformArch    string
-	HTTPClient      *http.Client
-	CommandRunner   CommandRunner
-	BackupFunc      func(ctx context.Context, databaseURL string, opts backup.BackupOptions) (backup.BackupResult, error)
-	Now             func() time.Time
+	SocketPath          string
+	SocketGroup         string
+	StateFile           string
+	BinPath             string
+	EnvFile             string
+	ServiceName         string
+	BackupDir           string
+	BackupKeep          int
+	HealthTimeout       time.Duration
+	Repo                string
+	APIBaseURL          string
+	DownloadBaseURL     string
+	PlatformOS          string
+	PlatformArch        string
+	HTTPClient          *http.Client
+	CommandRunner       CommandRunner
+	BackupFunc          func(ctx context.Context, databaseURL string, opts backup.BackupOptions) (backup.BackupResult, error)
+	Now                 func() time.Time
+	SigningPublicKeyB64 string
+	RequireSignature    bool
 }
 
 // Manager owns the updater state machine and local HTTP server.
@@ -168,12 +191,28 @@ func NewManager(cfg Config) *Manager {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.SigningPublicKeyB64 == "" {
+		cfg.SigningPublicKeyB64 = strings.TrimSpace(os.Getenv("UPDATE_SIGNING_PUBLIC_KEY"))
+	}
+	if cfg.SigningPublicKeyB64 == "" {
+		cfg.SigningPublicKeyB64 = strings.TrimSpace(ReleaseSigningPublicKeyB64)
+	}
+	if raw := strings.TrimSpace(os.Getenv("UPDATE_REQUIRE_SIGNATURE")); raw != "" {
+		if parsed, err := strconv.ParseBool(raw); err == nil {
+			cfg.RequireSignature = cfg.RequireSignature || parsed
+		}
+	}
 
 	m := &Manager{
 		cfg:   cfg,
-		state: State{State: StateIdle},
+		state: State{State: StateIdle, BackupKeep: cfg.BackupKeep},
 	}
 	m.loadState()
+	if m.state.BackupKeep > 0 && m.state.BackupKeep <= 50 {
+		m.cfg.BackupKeep = m.state.BackupKeep
+	} else {
+		m.state.BackupKeep = m.cfg.BackupKeep
+	}
 	return m
 }
 
@@ -232,16 +271,58 @@ func (m *Manager) State() State {
 	defer m.mu.Unlock()
 	st := m.state
 	st.Running = m.running
+	st.CanRollback = !m.running && st.State == StateCompleted && fileExists(m.cfg.BinPath+".prev")
 	return st
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func isTerminalState(state string) bool {
+	return state == StateCompleted || state == StateRolledBack || state == StateFailed
+}
+
+// SetBackupKeep updates how many pre-update backups are retained and persists it.
+func (m *Manager) SetBackupKeep(keep int) (State, error) {
+	if keep < 1 || keep > 50 {
+		return State{}, fmt.Errorf("backup_keep must be between 1 and 50")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cfg.BackupKeep = keep
+	m.state.BackupKeep = keep
+	m.state.UpdatedAt = m.nowString()
+	m.persistStateLocked()
+	st := m.state
+	st.Running = m.running
+	st.CanRollback = !m.running && st.State == StateCompleted && fileExists(m.cfg.BinPath+".prev")
+	return st, nil
 }
 
 func (m *Manager) setState(state, message, errMsg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	prev := m.state.State
 	m.state.State = state
 	m.state.Message = message
 	m.state.Error = errMsg
 	m.state.UpdatedAt = m.nowString()
+	if isTerminalState(state) && prev != state {
+		entry := HistoryEntry{
+			State:         state,
+			TargetVersion: m.state.TargetVersion,
+			Message:       message,
+			Error:         errMsg,
+			BackupPath:    m.state.BackupPath,
+			At:            m.state.UpdatedAt,
+		}
+		m.state.History = append(m.state.History, entry)
+		if len(m.state.History) > 10 {
+			m.state.History = m.state.History[len(m.state.History)-10:]
+		}
+	}
 	m.persistStateLocked()
 }
 
@@ -264,6 +345,7 @@ func (m *Manager) Trigger(versionTag string) (State, error) {
 	}
 	m.running = true
 	now := m.nowString()
+	history := m.state.History
 	m.state = State{
 		State:         StateDownloading,
 		Running:       true,
@@ -271,6 +353,8 @@ func (m *Manager) Trigger(versionTag string) (State, error) {
 		Message:       "Preparing update " + target,
 		StartedAt:     now,
 		UpdatedAt:     now,
+		BackupKeep:    m.cfg.BackupKeep,
+		History:       history,
 	}
 	m.persistStateLocked()
 	st := m.state
@@ -289,6 +373,86 @@ func (m *Manager) Trigger(versionTag string) (State, error) {
 		m.mu.Unlock()
 	}()
 	return st, nil
+}
+
+// TriggerRollback starts an asynchronous rollback to the previous binary.
+func (m *Manager) TriggerRollback() (State, error) {
+	m.mu.Lock()
+	if m.running {
+		st := m.state
+		st.Running = true
+		m.mu.Unlock()
+		return st, ErrBusy
+	}
+	if !fileExists(m.cfg.BinPath + ".prev") {
+		m.mu.Unlock()
+		return State{}, errors.New("previous binary backup is not available")
+	}
+	m.running = true
+	now := m.nowString()
+	history := m.state.History
+	prevVersion := m.state.TargetVersion
+	m.state = State{
+		State:           StateRollingBack,
+		Running:         true,
+		PreviousVersion: prevVersion,
+		Message:         "Rolling back to previous binary",
+		StartedAt:       now,
+		UpdatedAt:       now,
+		BackupKeep:      m.cfg.BackupKeep,
+		History:         history,
+	}
+	m.persistStateLocked()
+	st := m.state
+	m.mu.Unlock()
+
+	go func() {
+		err := m.runManualRollback(context.Background())
+		m.mu.Lock()
+		m.running = false
+		if err != nil && !isTerminalState(m.state.State) {
+			m.state.State = StateFailed
+			m.state.Error = err.Error()
+			m.state.UpdatedAt = m.nowString()
+			m.persistStateLocked()
+		}
+		m.mu.Unlock()
+	}()
+	return st, nil
+}
+
+func (m *Manager) runManualRollback(ctx context.Context) error {
+	envVars, err := ParseEnvFile(m.cfg.EnvFile)
+	if err != nil {
+		m.setState(StateFailed, "", fmt.Sprintf("read environment file: %v", err))
+		return err
+	}
+	m.setState(StateRollingBack, "Stopping service for rollback", "")
+	stopCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	err = m.systemctl(stopCtx, "stop", m.cfg.ServiceName)
+	cancel()
+	if err != nil {
+		m.setState(StateFailed, "", fmt.Sprintf("stop service: %v", err))
+		return err
+	}
+	if err := m.restorePreviousBinary(); err != nil {
+		m.setState(StateFailed, "", fmt.Sprintf("restore previous binary: %v", err))
+		return err
+	}
+	m.setState(StateStarting, "Starting service on the previous binary", "")
+	startCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	err = m.systemctl(startCtx, "start", m.cfg.ServiceName)
+	cancel()
+	if err != nil {
+		m.setState(StateFailed, "", fmt.Sprintf("start service after rollback: %v", err))
+		return err
+	}
+	if err := m.waitReady(ctx, envVars); err != nil {
+		m.setState(StateFailed, "", fmt.Sprintf("readiness check failed after rollback: %v", err))
+		return err
+	}
+	m.setState(StateRolledBack, "Manual rollback completed. Database was not restored.", "")
+	return nil
 }
 
 func (m *Manager) runUpdate(ctx context.Context, target string) error {
@@ -462,19 +626,61 @@ func (m *Manager) downloadAndExtract(ctx context.Context, versionTag, workDir st
 		baseURL = fmt.Sprintf("https://github.com/%s/releases/download/%s", m.cfg.Repo, url.PathEscape(versionTag))
 	}
 
+	publicKeyB64 := strings.TrimSpace(m.cfg.SigningPublicKeyB64)
+	if m.cfg.RequireSignature && publicKeyB64 == "" {
+		return "", errors.New("release signature is required but no signing public key is configured")
+	}
+
+	var expected, actual string
+	var err error
+	if publicKeyB64 != "" {
+		manifestPath := filepath.Join(workDir, "manifest.json")
+		sigPath := filepath.Join(workDir, "manifest.json.sig")
+		if err := m.downloadFile(ctx, baseURL+"/manifest.json", manifestPath, 4<<20); err != nil {
+			return "", fmt.Errorf("download release manifest: %w", err)
+		}
+		if err := m.downloadFile(ctx, baseURL+"/manifest.json.sig", sigPath, 1<<20); err != nil {
+			return "", fmt.Errorf("download manifest signature: %w", err)
+		}
+		manifestRaw, err := os.ReadFile(manifestPath)
+		if err != nil {
+			return "", err
+		}
+		sigRaw, err := os.ReadFile(sigPath)
+		if err != nil {
+			return "", err
+		}
+		if err := VerifyReleaseManifest(manifestRaw, sigRaw, publicKeyB64); err != nil {
+			return "", fmt.Errorf("release manifest signature verification failed: %w", err)
+		}
+		var manifest ReleaseManifest
+		if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+			return "", fmt.Errorf("decode release manifest: %w", err)
+		}
+		if manifest.Version != "" && versionTag != "latest" && manifest.Version != versionTag {
+			return "", fmt.Errorf("manifest version %q does not match target %q", manifest.Version, versionTag)
+		}
+		asset, ok := manifest.Assets[archiveName]
+		if !ok {
+			return "", fmt.Errorf("manifest does not list %s", archiveName)
+		}
+		expected = asset.SHA256
+	} else {
+		checksumsPath := filepath.Join(workDir, "checksums.txt")
+		if err := m.downloadFile(ctx, baseURL+"/checksums.txt", checksumsPath, 4<<20); err != nil {
+			return "", fmt.Errorf("download checksums: %w", err)
+		}
+		expected, err = lookupChecksum(checksumsPath, archiveName)
+		if err != nil {
+			return "", err
+		}
+	}
+
 	archivePath := filepath.Join(workDir, archiveName)
 	if err := m.downloadFile(ctx, baseURL+"/"+url.PathEscape(archiveName), archivePath, 256<<20); err != nil {
 		return "", fmt.Errorf("download archive: %w", err)
 	}
-	checksumsPath := filepath.Join(workDir, "checksums.txt")
-	if err := m.downloadFile(ctx, baseURL+"/checksums.txt", checksumsPath, 4<<20); err != nil {
-		return "", fmt.Errorf("download checksums: %w", err)
-	}
-	expected, err := lookupChecksum(checksumsPath, archiveName)
-	if err != nil {
-		return "", err
-	}
-	actual, err := fileSHA256(archivePath)
+	actual, err = fileSHA256(archivePath)
 	if err != nil {
 		return "", err
 	}
@@ -486,6 +692,70 @@ func (m *Manager) downloadAndExtract(ctx context.Context, versionTag, workDir st
 		return "", err
 	}
 	return binaryPath, nil
+}
+
+// ReleaseManifest is the signed metadata file published with each release.
+type ReleaseManifest struct {
+	Version string                   `json:"version"`
+	Commit  string                   `json:"commit"`
+	Assets  map[string]ManifestAsset `json:"assets"`
+}
+
+// ManifestAsset describes a release archive.
+type ManifestAsset struct {
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+// VerifyReleaseManifest checks an Ed25519 signature over manifest.json.
+func VerifyReleaseManifest(manifest, signature []byte, publicKeyB64 string) error {
+	pub, err := parseEd25519PublicKey(publicKeyB64)
+	if err != nil {
+		return err
+	}
+	sig, err := decodeSignature(signature)
+	if err != nil {
+		return err
+	}
+	if !ed25519.Verify(pub, manifest, sig) {
+		return errors.New("invalid manifest signature")
+	}
+	return nil
+}
+
+func parseEd25519PublicKey(publicKeyB64 string) (ed25519.PublicKey, error) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(publicKeyB64))
+	if err != nil {
+		return nil, fmt.Errorf("decode signing public key: %w", err)
+	}
+	if len(raw) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(raw), nil
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return nil, errors.New("signing public key is not PEM or raw base64")
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parse signing public key: %w", err)
+	}
+	edKey, ok := key.(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("signing public key is not Ed25519")
+	}
+	return edKey, nil
+}
+
+func decodeSignature(signature []byte) ([]byte, error) {
+	trimmed := bytes.TrimSpace(signature)
+	if len(trimmed) == ed25519.SignatureSize {
+		return trimmed, nil
+	}
+	decoded, err := base64.StdEncoding.DecodeString(string(trimmed))
+	if err != nil || len(decoded) != ed25519.SignatureSize {
+		return nil, errors.New("invalid signature encoding")
+	}
+	return decoded, nil
 }
 
 func (m *Manager) downloadFile(ctx context.Context, fileURL, dest string, limit int64) error {
@@ -801,6 +1071,47 @@ func (m *Manager) ListenAndServe(ctx context.Context) error {
 			return
 		}
 		st, err := m.Trigger(req.Version)
+		if errors.Is(err, ErrBusy) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "state": st})
+			return
+		}
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, st)
+	})
+
+	mux.HandleFunc("/settings", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut && r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		var req struct {
+			BackupKeep *int `json:"backup_keep"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		if req.BackupKeep == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "backup_keep is required"})
+			return
+		}
+		st, err := m.SetBackupKeep(*req.BackupKeep)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	})
+
+	mux.HandleFunc("/rollback", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			return
+		}
+		st, err := m.TriggerRollback()
 		if errors.Is(err, ErrBusy) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "state": st})
 			return

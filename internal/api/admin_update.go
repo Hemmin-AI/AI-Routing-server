@@ -13,10 +13,17 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/version"
 )
 
+type updateSettingsResponse struct {
+	Enabled       bool   `json:"enabled"`
+	IntervalHours int    `json:"interval_hours"`
+	Channel       string `json:"channel"`
+}
+
 type systemUpdateResponse struct {
-	Version version.Info         `json:"version"`
-	Update  updatecheck.Status   `json:"update"`
-	Updater updater.Availability `json:"updater"`
+	Version  version.Info           `json:"version"`
+	Update   updatecheck.Status     `json:"update"`
+	Updater  updater.Availability   `json:"updater"`
+	Settings updateSettingsResponse `json:"settings"`
 }
 
 func (h *AdminHandlers) systemUpdateResponse(r *http.Request) systemUpdateResponse {
@@ -36,15 +43,120 @@ func (h *AdminHandlers) systemUpdateResponse(r *http.Request) systemUpdateRespon
 			State:     updater.State{State: updater.StateIdle},
 		}
 	}
+	intervalHours := int(updateStatus.IntervalSeconds / 3600)
+	if intervalHours < 1 {
+		intervalHours = 24
+	}
+	channel := updateStatus.Channel
+	if channel == "" {
+		channel = "stable"
+	}
 	return systemUpdateResponse{
 		Version: version.Current(),
 		Update:  updateStatus,
 		Updater: avail,
+		Settings: updateSettingsResponse{
+			Enabled:       updateStatus.Enabled,
+			IntervalHours: intervalHours,
+			Channel:       channel,
+		},
 	}
 }
 
 // GetSystemUpdate returns build metadata, the cached release check, and updater availability.
 func (h *AdminHandlers) GetSystemUpdate(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, h.systemUpdateResponse(r))
+}
+
+// UpdateSystemUpdateSettings persists update checker settings and applies them live.
+func (h *AdminHandlers) UpdateSystemUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	actor, ok := UserFromContext(r.Context())
+	var req struct {
+		Enabled       *bool   `json:"enabled"`
+		IntervalHours *int    `json:"interval_hours"`
+		Channel       *string `json:"channel"`
+		BackupKeep    *int    `json:"backup_keep"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+	updates := map[string]any{}
+	if req.Enabled != nil {
+		updates["update_check_enabled"] = *req.Enabled
+	}
+	if req.IntervalHours != nil {
+		if *req.IntervalHours < 1 || *req.IntervalHours > 168 {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "interval_hours must be between 1 and 168")
+			return
+		}
+		updates["update_check_interval_hours"] = *req.IntervalHours
+	}
+	if req.Channel != nil {
+		channel := strings.ToLower(strings.TrimSpace(*req.Channel))
+		if channel != "stable" && channel != "beta" {
+			writeJSONError(w, http.StatusBadRequest, "validation_error", "channel must be 'stable' or 'beta'")
+			return
+		}
+		updates["update_channel"] = channel
+	}
+	if req.BackupKeep != nil && (*req.BackupKeep < 1 || *req.BackupKeep > 50) {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "backup_keep must be between 1 and 50")
+		return
+	}
+	if len(updates) == 0 && req.BackupKeep == nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "no update settings provided")
+		return
+	}
+	if req.BackupKeep != nil {
+		if h.updater == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "updater_unavailable", "Local updater service is not configured")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		_, err := h.updater.SetBackupKeep(ctx, *req.BackupKeep)
+		cancel()
+		if err != nil {
+			if errors.Is(err, updater.ErrUnavailable) {
+				writeJSONError(w, http.StatusServiceUnavailable, "updater_unavailable", "Local updater service is not reachable on this deployment")
+				return
+			}
+			writeJSONError(w, http.StatusBadRequest, "update_settings_failed", err.Error())
+			return
+		}
+	}
+	if h.settings != nil {
+		if err := h.settings.SetMany(r.Context(), updates); err != nil {
+			mapDomainError(w, err)
+			return
+		}
+	}
+	if h.updateCheck != nil {
+		current := h.updateCheck.Status()
+		enabled := current.Enabled
+		interval := time.Duration(current.IntervalSeconds) * time.Second
+		channel := current.Channel
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+		if req.IntervalHours != nil {
+			interval = time.Duration(*req.IntervalHours) * time.Hour
+		}
+		if req.Channel != nil {
+			channel = strings.ToLower(strings.TrimSpace(*req.Channel))
+		}
+		h.updateCheck.Configure(enabled, interval, channel)
+	}
+	if ok && h.logs != nil {
+		details := map[string]any{}
+		for k, v := range updates {
+			details[k] = v
+		}
+		if req.BackupKeep != nil {
+			details["backup_keep"] = *req.BackupKeep
+		}
+		_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "system.update_settings", "system_settings", "updater", details)
+	}
 	writeJSON(w, http.StatusOK, h.systemUpdateResponse(r))
 }
 
@@ -107,11 +219,48 @@ func (h *AdminHandlers) ApplySystemUpdate(w http.ResponseWriter, r *http.Request
 			"current_version": version.Version,
 		})
 	}
-	writeJSON(w, http.StatusAccepted, systemUpdateResponse{
-		Version: version.Current(),
-		Update:  h.updateCheckStatus(),
-		Updater: updater.Availability{Available: true, State: st},
-	})
+	writeJSON(w, http.StatusAccepted, h.systemUpdateResponseWithState(updater.Availability{Available: true, State: st}))
+}
+
+// RollbackSystemUpdate asks the local updater to restore the previous binary.
+func (h *AdminHandlers) RollbackSystemUpdate(w http.ResponseWriter, r *http.Request) {
+	actor, ok := UserFromContext(r.Context())
+	var req struct {
+		Confirm bool `json:"confirm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+	if !req.Confirm {
+		writeJSONError(w, http.StatusBadRequest, "confirmation_required", "Set confirm=true to roll back the server binary")
+		return
+	}
+	if h.updater == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "updater_unavailable", "Updater is not configured")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	st, err := h.updater.Rollback(ctx)
+	if err != nil {
+		if errors.Is(err, updater.ErrUnavailable) {
+			writeJSONError(w, http.StatusServiceUnavailable, "updater_unavailable", "Local updater service is not reachable on this deployment")
+			return
+		}
+		if errors.Is(err, updater.ErrBusy) {
+			writeJSONError(w, http.StatusConflict, "update_in_progress", "An update or rollback is already in progress")
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, "rollback_failed", err.Error())
+		return
+	}
+	if ok && h.logs != nil {
+		_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "system.update.rollback", "updater", "manual", map[string]any{
+			"current_version": version.Version,
+		})
+	}
+	writeJSON(w, http.StatusAccepted, h.systemUpdateResponseWithState(updater.Availability{Available: true, State: st}))
 }
 
 func (h *AdminHandlers) updateCheckStatus() updatecheck.Status {
@@ -119,4 +268,26 @@ func (h *AdminHandlers) updateCheckStatus() updatecheck.Status {
 		return updatecheck.Status{Enabled: false, CurrentVersion: version.Version}
 	}
 	return h.updateCheck.Status()
+}
+
+func (h *AdminHandlers) systemUpdateResponseWithState(avail updater.Availability) systemUpdateResponse {
+	updateStatus := h.updateCheckStatus()
+	intervalHours := int(updateStatus.IntervalSeconds / 3600)
+	if intervalHours < 1 {
+		intervalHours = 24
+	}
+	channel := updateStatus.Channel
+	if channel == "" {
+		channel = "stable"
+	}
+	return systemUpdateResponse{
+		Version: version.Current(),
+		Update:  updateStatus,
+		Updater: avail,
+		Settings: updateSettingsResponse{
+			Enabled:       updateStatus.Enabled,
+			IntervalHours: intervalHours,
+			Channel:       channel,
+		},
+	}
 }

@@ -158,8 +158,14 @@ func TestUpdateFlowSuccessAndRollback(t *testing.T) {
 	if string(got) != "new-binary" {
 		t.Fatalf("expected new binary installed, got %q", string(got))
 	}
-	if len(calls) < 2 || !strings.Contains(calls[0], "stop") || !strings.Contains(calls[1], "start") {
-		t.Fatalf("unexpected systemctl calls: %v", calls)
+	var sc []string
+	for _, call := range calls {
+		if strings.HasPrefix(call, "systemctl ") {
+			sc = append(sc, call)
+		}
+	}
+	if len(sc) < 2 || !strings.Contains(sc[0], "stop") || !strings.Contains(sc[1], "start") {
+		t.Fatalf("unexpected systemctl calls: %v", sc)
 	}
 	st := mgr.State()
 	if !st.CanRollback || len(st.History) == 0 {
@@ -333,4 +339,46 @@ func TestVerifyReleaseManifest(t *testing.T) {
 	if err := VerifyReleaseManifest(manifest, ed25519.Sign(priv, []byte("other")), pubB64); err == nil {
 		t.Fatal("wrong signature accepted")
 	}
+}
+
+func TestDowngradeBlocked(t *testing.T) {
+	dir := t.TempDir()
+	binPath := filepath.Join(dir, "ai-routing-server")
+	if err := os.WriteFile(binPath, []byte("old-binary"), 0755); err != nil {
+		t.Fatalf("write binary: %v", err)
+	}
+	envFile := filepath.Join(dir, "server.env")
+	if err := os.WriteFile(envFile, []byte("DATABASE_URL=postgres://x\n"), 0600); err != nil {
+		t.Fatalf("write env: %v", err)
+	}
+	mgr := NewManager(Config{
+		StateFile:       filepath.Join(dir, "state.json"),
+		BinPath:         binPath,
+		EnvFile:         envFile,
+		BackupDir:       filepath.Join(dir, "backups"),
+		DownloadBaseURL: "http://127.0.0.1:1",
+		PlatformOS:      "linux",
+		PlatformArch:    "amd64",
+		CommandRunner: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == binPath {
+				return []byte("ai-routing-server v0.5.0\n"), nil
+			}
+			return []byte("ok"), nil
+		},
+	})
+	if _, err := mgr.Trigger("v0.4.0"); err != nil {
+		t.Fatalf("Trigger: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st := mgr.State()
+		if !st.Running && st.State == StateFailed {
+			if !strings.Contains(st.Error, "downgrade") {
+				t.Fatalf("unexpected error: %+v", st)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("downgrade was not blocked: %+v", mgr.State())
 }

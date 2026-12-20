@@ -181,12 +181,18 @@ func main() {
 	} else {
 		log.Printf("WARNING: load update settings: %v", err)
 	}
-	updateChecker.Start(ctx)
 	updaterSocket := strings.TrimSpace(os.Getenv("UPDATER_SOCKET"))
 	if updaterSocket == "" {
 		updaterSocket = updater.DefaultSocketPath
 	}
 	updaterClient := updater.NewClient(updaterSocket)
+	updateChecker.SetNotifier(func(st updatecheck.Status) {
+		notifyCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		notifyUpdateAvailable(notifyCtx, settingsRepo, authSvc, userRepo, st)
+	})
+	updateChecker.Start(ctx)
+	go runScheduledUpdateLoop(ctx, settingsRepo, updateChecker, updaterClient)
 	adminHandlers := api.NewAdminHandlers(settingsRepo, providerRepo, groupRepo, userRepo, keyRepo, billingSvc, billingRepo, logRepo, refresher, cipher).
 		WithPhase2(legalRepo, bodyRecorder, retentionWorker).
 		WithUpdate(updateChecker, updaterClient)

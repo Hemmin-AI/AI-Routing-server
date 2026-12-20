@@ -619,6 +619,10 @@ export interface UpdateSettings {
   enabled: boolean;
   interval_hours: number;
   channel: string;
+  notify_webhook_url: string;
+  notify_email_enabled: boolean;
+  auto_apply_enabled: boolean;
+  auto_apply_time: string;
 }
 
 export interface SystemUpdateStatus {
@@ -905,12 +909,12 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
-  applySystemUpdate: (body: { version: string; confirm: boolean }) =>
+  applySystemUpdate: (body: { version: string; confirm: boolean; password: string }) =>
     request<SystemUpdateStatus>('/admin/system/update/apply', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  rollbackSystemUpdate: (body: { confirm: boolean }) =>
+  rollbackSystemUpdate: (body: { confirm: boolean; password: string }) =>
     request<SystemUpdateStatus>('/admin/system/update/rollback', {
       method: 'POST',
       body: JSON.stringify(body),

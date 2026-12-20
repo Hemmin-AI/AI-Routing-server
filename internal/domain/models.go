@@ -233,6 +233,12 @@ type SystemSettings struct {
 	UpdateCheckEnabled        bool       `json:"update_check_enabled"`
 	UpdateCheckIntervalHours  int        `json:"update_check_interval_hours"`
 	UpdateChannel             string     `json:"update_channel"`
+	UpdateNotifyWebhookURL    string     `json:"update_notify_webhook_url"`
+	UpdateNotifyEmailEnabled  bool       `json:"update_notify_email_enabled"`
+	UpdateAutoApplyEnabled    bool       `json:"update_auto_apply_enabled"`
+	UpdateAutoApplyTime       string     `json:"update_auto_apply_time"`
+	UpdateLastNotifiedVersion string     `json:"-"`
+	UpdateLastAutoApplyDate   string     `json:"-"`
 }
 
 type PolicyGroup struct {

@@ -692,3 +692,28 @@ func (r *UserRepo) ResetTOTPByEmail(ctx context.Context, email string) (domain.U
 	}
 	return r.GetWithGroupByID(ctx, u.ID)
 }
+
+// ListUpdateAdminEmails returns active user emails that hold admin.update or wildcard permission.
+func (r *UserRepo) ListUpdateAdminEmails(ctx context.Context) ([]string, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT DISTINCT u.email
+		FROM users u
+		JOIN policy_groups g ON g.id = u.policy_group_id
+		WHERE u.is_active = true
+		  AND (g.permissions @> '["*"]'::jsonb OR g.permissions @> '["admin.update"]'::jsonb)
+		ORDER BY u.email ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var emails []string
+	for rows.Next() {
+		var email string
+		if err := rows.Scan(&email); err != nil {
+			return nil, err
+		}
+		emails = append(emails, email)
+	}
+	return emails, rows.Err()
+}

@@ -31,6 +31,8 @@ func runEarlyCommand(args []string) (bool, error) {
 		return true, runBackupCommand(args[1:])
 	case "restore":
 		return true, runRestoreCommand(args[1:])
+	case "restore-drill":
+		return true, runRestoreDrillCommand(args[1:])
 	case "updater":
 		return true, runUpdaterCommand(args[1:])
 	default:
@@ -105,6 +107,25 @@ func runRestoreCommand(args []string) error {
 		return err
 	}
 	fmt.Printf("Restore completed from %s\n", file)
+	return nil
+}
+
+func runRestoreDrillCommand(args []string) error {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("usage: ai-routing-server restore-drill <backup.dump>")
+	}
+	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dbURL == "" {
+		return fmt.Errorf("DATABASE_URL is required")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	res, err := backup.Drill(ctx, dbURL, args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Restore drill succeeded using temporary database %s (%d applied migrations); temporary database dropped.\n",
+		res.TemporaryDatabase, res.AppliedMigrations)
 	return nil
 }
 

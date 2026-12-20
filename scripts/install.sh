@@ -278,6 +278,39 @@ WantedBy=multi-user.target
 UNIT
   chmod 0644 "$UPDATER_UNIT_PATH"
 
+  BACKUP_SERVICE="ai-routing-backup"
+  BACKUP_SERVICE_PATH="/etc/systemd/system/${BACKUP_SERVICE}.service"
+  BACKUP_TIMER_PATH="/etc/systemd/system/${BACKUP_SERVICE}.timer"
+  cat > "$BACKUP_SERVICE_PATH" <<UNIT
+[Unit]
+Description=AI-Routing-server Scheduled Backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=${ENV_FILE}
+ExecStart=${BIN_PATH} backup --dir ${STATE_DIR}/backups --keep 7
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=${STATE_DIR}
+UNIT
+  cat > "$BACKUP_TIMER_PATH" <<UNIT
+[Unit]
+Description=Daily AI-Routing-server Backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+RandomizedDelaySec=15m
+Unit=${BACKUP_SERVICE}.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+  chmod 0644 "$BACKUP_SERVICE_PATH" "$BACKUP_TIMER_PATH"
+
   UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
   cat > "$UNIT_PATH" <<UNIT
 [Unit]
@@ -308,10 +341,13 @@ UNIT
   systemctl daemon-reload
   systemctl enable "$UPDATER_SERVICE" >/dev/null
   systemctl restart "$UPDATER_SERVICE"
+  systemctl enable "$BACKUP_SERVICE.timer" >/dev/null
+  systemctl start "$BACKUP_SERVICE.timer"
   systemctl enable "$SERVICE_NAME" >/dev/null
   systemctl restart "$SERVICE_NAME"
-  info "systemd services '${SERVICE_NAME}' and '${UPDATER_SERVICE}' enabled and started"
+  info "systemd services '${SERVICE_NAME}', '${UPDATER_SERVICE}' and backup timer '${BACKUP_SERVICE}.timer' enabled and started"
   info "Status: systemctl status ${SERVICE_NAME} | Logs: journalctl -u ${SERVICE_NAME} -f"
+  info "Scheduled backups: systemctl list-timers ${BACKUP_SERVICE}.timer | Logs: journalctl -u ${BACKUP_SERVICE}.service"
   info "Edit ${ENV_FILE}, then run: systemctl restart ${SERVICE_NAME}"
 else
   case ":${PATH:-}:" in

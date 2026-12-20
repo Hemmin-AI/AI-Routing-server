@@ -1,0 +1,7 @@
+# Usage:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml docker compose pull server
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml docker compose up -d --no-build --no-deps server
+# Or run scripts/docker-update.sh with COMPOSE_FILE set to the two files above.
+services:
+  server:
+    image: ghcr.io/hemmin-ai/ai-routing-server:latest

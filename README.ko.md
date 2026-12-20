@@ -79,14 +79,14 @@ gh secret set RELEASE_SIGNING_KEY < release-signing-key.pem
 
 - `ai-routing-server --version`과 `/api/version`에서 빌드 버전·커밋·빌드 시각을 확인할 수 있습니다. `/readyz`는 DB 연결, 필수 마이그레이션 적용, 시스템 설정 로딩, AES-GCM 암호화 왕복 검사를 수행합니다.
 - 서버는 주기적으로 GitHub Release를 확인하며 결과와 릴리스 변경 사항은 관리자 콘솔 **시스템 설정 → 시스템 업데이트**에 표시됩니다. 관리자 화면에서 자동 확인 여부, 확인 주기(1~168시간), 릴리스 채널(`stable`/`beta`)을 설정할 수 있습니다. 환경 변수 `UPDATE_CHECK_ENABLED`, `UPDATE_CHECK_INTERVAL`, `UPDATE_CHANNEL`, `UPDATE_REPO`, `UPDATE_API_BASE_URL`을 명시하면 저장된 설정보다 우선합니다.
-- `install.sh --systemd`로 설치한 native systemd 환경에는 root 소유의 독립 `ai-routing-updater` 서비스가 로컬 Unix 소켓으로 실행됩니다. `admin.update` 권한을 가진 관리자는 같은 화면에서 업데이트 적용, 최근 업데이트 기록 확인, 이전 바이너리로 수동 롤백을 할 수 있습니다.
+- `install.sh --systemd`로 설치한 native systemd 환경에는 root 소유의 독립 `ai-routing-updater` 서비스(별도 `ai-routing-updater` 바이너리)가 로컬 Unix 소켓으로 실행됩니다. `admin.update` 권한을 가진 관리자는 같은 화면에서 업데이트 적용, 최근 업데이트 기록 확인, 이전 바이너리로 수동 롤백을 할 수 있습니다.
   - 순서: 릴리스 다운로드 → 서명된 `manifest.json`(릴리스에 공개키가 내장된 경우)·호환성 메타데이터·아카이브 SHA-256 검증 → 다운그레이드 차단(`UPDATE_ALLOW_DOWNGRADE=true`로만 허용) 및 `minimum_upgrade_from` 검사 → 디스크 여유 공간 확인(`UPDATE_MIN_FREE_MB`, 기본 256MB) → 서비스 중지·요청 드레인 → `pg_dump`/`pg_restore`로 PostgreSQL 백업 및 검증 → 바이너리 교체 → 서비스 시작 → `/readyz` 확인.
   - `manifest.json`에는 `channel`, `minimum_upgrade_from`, `schema_version`, `requires_migration`, `requires_restart`, `rollback_compatible`, `security_update`가 포함됩니다. 마이그레이션 파일에 `-- rollback-compatible: false`가 있으면 해당 릴리스는 자동·수동 바이너리 롤백이 비활성화됩니다.
   - 업데이트 적용·롤백(`admin.update`) 시 관리자 비밀번호를 다시 입력해야 하며 감사 로그에 기록됩니다.
   - 드레인 중에는 `/readyz`가 `draining`을 반환하고, 신규 `/v1/*`·`/v1beta/*`·`/me/playground/chat` 요청은 `Retry-After`와 함께 `503`을 받으며, 이미 접수된 요청은 `SHUTDOWN_TIMEOUT`까지 완료됩니다. 기동 시 예약 복구는 15분보다 오래된 예약만 해제해 중첩 인스턴스에 영향을 주지 않습니다.
   - 백업·설치·기동·준비 상태 확인 중 실패하면 이전 바이너리로 자동 복구합니다. 백업 이후 발생한 과금·사용량 기록을 보호하기 위해 **데이터베이스는 자동 복원하지 않으며**, 수동 롤백도 바이너리만 복원합니다.
   - 업데이트 전 백업 보관 개수(1~50), 웹훅·이메일 알림, 예약 자동 적용(UTC `HH:MM`, 하루 최대 1회, 기본 비활성, systemd 설치 전용)을 관리자 업데이트 설정에서 변경할 수 있습니다. 웹훅은 JSON POST를 보내므로 외부 CI/CD나 플랫폼 배포 훅을 트리거할 수 있습니다.
-  - 컨테이너 배포에서는 업데이트 확인 알림만 제공됩니다. 이미지 기반 Docker Compose 배포는 Docker 호스트에서 `scripts/docker-update.sh`를 실행하고(Docker 소켓을 앱 컨테이너에 마운트하지 마세요), Railway는 배포 훅 또는 수동 재배포, Kubernetes는 GitOps/CD 컨트롤러로 Deployment 이미지를 갱신하세요.
+  - 컨테이너 배포에서는 업데이트 확인 알림만 제공됩니다. 이미지 기반 Docker Compose 배포는 `docker-compose.ghcr.yml`을 병합한 뒤 Docker 호스트에서 `COMPOSE_FILE=docker-compose.yml:docker-compose.ghcr.yml scripts/docker-update.sh`를 실행하고(Docker 소켓을 앱 컨테이너에 마운트하지 마세요), Railway는 배포 훅 또는 수동 재배포, Kubernetes는 GitOps/CD 컨트롤러로 Deployment 이미지를 갱신하세요.
 
 ## 백업 및 복구
 
@@ -109,7 +109,21 @@ sudo systemctl start ai-routing-server
 DATABASE_URL='postgres://...' ai-routing-server restore-drill /var/backups/ai-routing-server/ai-routing-server_YYYYMMDDTHHMMSSZ.dump
 ```
 
-`MASTER_KEY`와 환경 파일은 별도의 안전한 위치에 백업하세요. `MASTER_KEY`를 잃으면 암호화된 프로바이더 키, BYOK 인증 정보, 2FA 비밀키, 저장된 본문을 복호화할 수 없습니다. DB 백업과 같은 디렉터리에 평문 `MASTER_KEY`를 보관하지 마세요.
+환경 파일과 `MASTER_KEY`는 패스프레이즈로 암호화된 별도 파일(AES-256-GCM + Argon2id)로 백업하세요. 패스프레이즈는 서버·백업 디렉터리 밖에 보관해야 합니다.
+
+```bash
+BACKUP_PASSPHRASE='a-long-passphrase' ai-routing-server backup-secrets \
+  --env-file /etc/ai-routing-server/ai-routing-server.env \
+  --out /secure/ai-routing-server-secrets.enc
+
+# 복구 (먼저 서비스 중지, --confirm 시 환경 파일 덮어쓰기)
+sudo systemctl stop ai-routing-server
+BACKUP_PASSPHRASE='a-long-passphrase' ai-routing-server restore-secrets \
+  --in /secure/ai-routing-server-secrets.enc --out /etc/ai-routing-server/ai-routing-server.env --confirm
+sudo systemctl start ai-routing-server
+```
+
+`MASTER_KEY`를 잃으면 암호화된 프로바이더 키, BYOK 인증 정보, 2FA 비밀키, 저장된 본문을 복호화할 수 없습니다. DB 백업과 같은 디렉터리에 평문 `MASTER_KEY`를 보관하지 마세요.
 
 ## 빠른 시작 (Docker Compose)
 
@@ -158,7 +172,7 @@ make build
 
 GitHub Actions 워크플로(`.github/workflows/ci-cd.yml`)가 PR 생성 및 `main` 푸시 시 다음을 자동으로 수행합니다.
 
-- **CI**: 프론트엔드(`web`) `npm ci`·프로덕션 빌드, `go vet ./...`, 격리된 PostgreSQL 서비스 컨테이너를 사용한 전체 `go test -p 1 ./...`, 단일 바이너리 빌드 및 아티팩트 업로드
+- **CI**: 마이그레이션 가드레일(`scripts/check-migrations.sh`가 배포된 마이그레이션 수정 및 검토되지 않은 파괴적 SQL 차단), 프론트엔드(`web`) `npm ci`·프로덕션 빌드, `go vet ./...`, 격리된 PostgreSQL 서비스 컨테이너를 사용한 전체 `go test -p 1 ./...`, 단일 바이너리 빌드 및 아티팩트 업로드
 - **CD (`main` 푸시)**: CI 성공 후 Dockerfile 멀티스테이지 빌드로 컨테이너 이미지를 생성해 GHCR(`ghcr.io/<owner>/<repo>:latest`, `sha-<commit>`)에 푸시
 - **Release (`v*` 태그 푸시)**: `.github/workflows/release.yml`이 linux/darwin·amd64/arm64 바이너리 아카이브, `install.sh`, `checksums.txt`를 GitHub Release에 첨부
 

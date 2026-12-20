@@ -749,6 +749,7 @@ func (m *Manager) downloadAndExtract(ctx context.Context, versionTag, workDir st
 			return "", nil, fmt.Errorf("manifest does not list %s", archiveName)
 		}
 		expected = asset.SHA256
+		manifestOut = &manifest
 	} else {
 		checksumsPath := filepath.Join(workDir, "checksums.txt")
 		if err := m.downloadFile(ctx, baseURL+"/checksums.txt", checksumsPath, 4<<20); err != nil {

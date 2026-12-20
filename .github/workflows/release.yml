@@ -85,7 +85,8 @@ jobs:
             LDFLAGS="${LDFLAGS} -X github.com/Hemmin-AI/AI-Routing-server/internal/updater.ReleaseSigningPublicKeyB64=${PUBKEY_B64}"
           fi
           go build -trimpath -ldflags="${LDFLAGS}" -o dist/ai-routing-server ./cmd/server
-          tar -czf "ai-routing-server_${GOOS}_${GOARCH}.tar.gz" -C dist ai-routing-server
+          go build -trimpath -ldflags="${LDFLAGS}" -o dist/ai-routing-updater ./cmd/updater
+          tar -czf "ai-routing-server_${GOOS}_${GOARCH}.tar.gz" -C dist ai-routing-server ai-routing-updater
 
       - name: Upload archive
         uses: actions/upload-artifact@v4

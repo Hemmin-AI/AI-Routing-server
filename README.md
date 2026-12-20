@@ -22,7 +22,7 @@ Railway automatically detects the root `Dockerfile`. The server listens on `:$PO
 
 ## Remote Install (GitHub Releases)
 
-You can install prebuilt binaries (linux/darwin, amd64/arm64) attached to GitHub Releases without cloning the repository. The installer verifies the SHA-256 checksum from `checksums.txt` before installing.
+You can install prebuilt binaries (linux/darwin, amd64/arm64) attached to GitHub Releases without cloning the repository. The installer verifies the SHA-256 checksum from `checksums.txt` before installing. On a root Linux host with systemd, it automatically configures local PostgreSQL if needed, provisions the `airouter` database, installs the systemd services (`ai-routing-server`, `ai-routing-updater`, daily backup timer), and starts the server.
 
 **Install the latest release** (non-root users: `~/.local/bin`, root: `/usr/local/bin`)
 
@@ -42,17 +42,26 @@ curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/downlo
 curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --dir /opt/ai-routing-server/bin
 ```
 
-### Install as a systemd service (Linux, root)
+### Automatic systemd setup (Linux, root)
 
-On a server with PostgreSQL ready, the following installs the binary and creates the `airouter` system user, `/etc/ai-routing-server/ai-routing-server.env`, `/etc/systemd/system/ai-routing-server.service`, and the local `ai-routing-updater.service`, then enables and starts them. If `MASTER_KEY` is not provided, a secure random key is generated and written to the environment file.
+When run as root on Linux with systemd, `install.sh` automatically:
+
+1. Installs and starts local PostgreSQL via `apt-get` when PostgreSQL is not ready (or asks for an existing `DATABASE_URL` when interactive and declined).
+2. Creates/updates the `airouter` role and database and writes a generated `DATABASE_URL` plus `MASTER_KEY` to `/etc/ai-routing-server/ai-routing-server.env` (mode `0600`).
+3. Asks for the listen port when a terminal is available (default `8080`; non-interactive installs use `8080` or `PORT`/`LISTEN_ADDR`), then creates `airouter` user, `ai-routing-server.service`, `ai-routing-updater.service`, and `ai-routing-backup.timer`.
+4. Starts the services, waits for `/readyz`, and prints the public URL. Open that URL and sign up for the first account — it automatically becomes the administrator.
 
 ```bash
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh
+# Existing database example:
 curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh \
-  | sudo env DATABASE_URL='postgres://airouter:airouter@127.0.0.1:5432/airouter?sslmode=disable' \
-      LISTEN_ADDR=':8080' sh -s -- --systemd
+  | sudo env DATABASE_URL='postgres://airouter:pass@127.0.0.1:5432/airouter?sslmode=disable' PORT=8080 sh
+# Binary-only install (no systemd/PostgreSQL setup):
+curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --no-systemd
 ```
 
 - An existing environment file is preserved. Add `--force` to overwrite it.
+- Force systemd setup with `--systemd`; skip it with `--no-systemd`.
 - Additional environment variables such as `ADMIN_LISTEN_ADDR`, `SECURE_COOKIES`, and `SHUTDOWN_TIMEOUT` can be passed with `sudo env VAR=value ...`, or edited in `/etc/ai-routing-server/ai-routing-server.env` after installation and applied with `systemctl restart ai-routing-server`.
 - To update, run the same install script again, or use the admin UI update flow on systemd installs described below.
 

@@ -12,12 +12,54 @@ SERVICE_NAME="ai-routing-server"
 VERSION="${VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-}"
 ENV_FILE="${ENV_FILE:-/etc/ai-routing-server/ai-routing-server.env}"
-USE_SYSTEMD=0
+USE_SYSTEMD=auto
 FORCE=0
 
 info() { printf '==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+TTY_OK=0
+if (exec </dev/tty) 2>/dev/null; then TTY_OK=1; fi
+
+ask_value() {
+  prompt="$1"
+  default="$2"
+  if [ "$TTY_OK" -eq 1 ]; then
+    printf '%s' "$prompt" >/dev/tty
+    IFS= read -r answer </dev/tty || answer=""
+    [ -n "$answer" ] || answer="$default"
+    printf '%s' "$answer"
+  else
+    printf '%s' "$default"
+  fi
+}
+
+ask_yes_no() {
+  prompt="$1"
+  default="$2"
+  if [ "$TTY_OK" -eq 1 ]; then
+    printf '%s' "$prompt" >/dev/tty
+    IFS= read -r answer </dev/tty || answer=""
+    [ -n "$answer" ] || answer="$default"
+    case "$answer" in
+      [Yy]*) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  case "$default" in
+    [Yy]*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+random_hex() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 24 | tr -d '\n'
+  else
+    od -An -N24 -tx1 /dev/urandom | tr -d ' \n'
+  fi
+}
 
 usage() {
   cat <<'USAGE'
@@ -27,14 +69,15 @@ Options:
   --version <tag|latest>   Release tag to install (default: latest, e.g. v1.0.0)
   --dir <path>             Binary install directory (default: /usr/local/bin as root,
                            otherwise $HOME/.local/bin)
-  --systemd                Install/update a systemd service (requires root)
+  --systemd                Force systemd service setup (root; default: automatic on systemd hosts)
+  --no-systemd             Install binaries only (skip systemd/PostgreSQL setup)
   --force                  Overwrite an existing systemd environment file
   -h, --help               Show this help
 
 Environment variables:
   VERSION                  Same as --version
   INSTALL_DIR              Same as --dir
-  DATABASE_URL             Required with --systemd when creating the env file
+  DATABASE_URL             Existing PostgreSQL URL (when omitted, local PostgreSQL is provisioned)
   MASTER_KEY               Optional with --systemd (generated when omitted)
   LISTEN_ADDR              Listen address written to env file (default: :8080)
   ADMIN_LISTEN_ADDR        Optional admin listener address
@@ -46,13 +89,16 @@ Environment variables:
   UPDATE_REQUIRE_SIGNATURE Require signed release manifest (true/false)
   UPDATE_SIGNING_PUBLIC_KEY Optional base64 PEM Ed25519 public key override
   ENV_FILE                 Systemd environment file path
+  PORT                     Listen port (default: 8080; prompted when interactive)
   AIR_ROUTING_REPO         GitHub owner/repo override
   AIR_ROUTING_DOWNLOAD_BASE_URL  Mirrors/download base URL override
 
 Examples:
   curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh
   curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh -s -- --version v0.1.0
-  curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sudo env DATABASE_URL='postgres://user:pass@localhost:5432/airouter?sslmode=disable' sh -s -- --systemd
+  curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/download/install.sh | sh
+  # On a root systemd host this installs PostgreSQL if needed, provisions the database,
+  # asks for the port (when interactive), installs systemd services, and starts the server.
 USAGE
 }
 
@@ -78,6 +124,10 @@ while [ $# -gt 0 ]; do
       ;;
     --systemd)
       USE_SYSTEMD=1
+      shift
+      ;;
+    --no-systemd)
+      USE_SYSTEMD=0
       shift
       ;;
     --force)
@@ -117,6 +167,14 @@ if [ -z "$INSTALL_DIR" ]; then
     INSTALL_DIR="/usr/local/bin"
   else
     INSTALL_DIR="${HOME:-/tmp}/.local/bin"
+  fi
+fi
+
+if [ "$USE_SYSTEMD" = "auto" ]; then
+  if [ "$OS" = "linux" ] && [ "$(id -u)" -eq 0 ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    USE_SYSTEMD=1
+  else
+    USE_SYSTEMD=0
   fi
 fi
 
@@ -224,7 +282,82 @@ if [ "$USE_SYSTEMD" -eq 1 ]; then
   chown "$SERVICE_USER:$SERVICE_USER" "$STATE_DIR" 2>/dev/null || true
 
   if [ ! -f "$ENV_FILE" ] || [ "$FORCE" -eq 1 ]; then
-    [ -n "${DATABASE_URL:-}" ] || die "DATABASE_URL is required to create ${ENV_FILE}; pass DATABASE_URL=postgres://..."
+    if [ -z "${DATABASE_URL:-}" ]; then
+      if ! command -v pg_isready >/dev/null 2>&1 || ! pg_isready -q -h 127.0.0.1 -p 5432 2>/dev/null; then
+        if ask_yes_no "PostgreSQL is not ready on this host. Install and start local PostgreSQL automatically? [Y/n]: " Y; then
+          command -v apt-get >/dev/null 2>&1 || die "apt-get not found; install PostgreSQL manually and pass DATABASE_URL=postgres://..."
+          info "Installing PostgreSQL..."
+          DEBIAN_FRONTEND=noninteractive apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql postgresql-client >/dev/null
+          if command -v systemctl >/dev/null 2>&1; then
+            systemctl enable --now postgresql >/dev/null 2>&1 || true
+          fi
+          i=0
+          while [ "$i" -lt 30 ]; do
+            pg_isready -q -h 127.0.0.1 -p 5432 2>/dev/null && break
+            sleep 1
+            i=$((i + 1))
+          done
+          pg_isready -q -h 127.0.0.1 -p 5432 2>/dev/null || die "PostgreSQL did not become ready after installation"
+        else
+          if [ "$TTY_OK" -eq 1 ]; then
+            DATABASE_URL=$(ask_value "DATABASE_URL (postgres://user:pass@host:5432/db): " "")
+          fi
+          [ -n "${DATABASE_URL:-}" ] || die "DATABASE_URL is required when local PostgreSQL setup is skipped"
+        fi
+      fi
+
+      if [ -z "${DATABASE_URL:-}" ]; then
+        if command -v runuser >/dev/null 2>&1 && id -u postgres >/dev/null 2>&1 && command -v psql >/dev/null 2>&1; then
+          DB_PASS=$(random_hex)
+          info "Configuring local PostgreSQL database 'airouter'..."
+          if [ "$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='airouter'" 2>/dev/null)" != "1" ]; then
+            runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q -c "CREATE ROLE airouter LOGIN PASSWORD '${DB_PASS}';"
+          else
+            runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q -c "ALTER ROLE airouter WITH LOGIN PASSWORD '${DB_PASS}';"
+          fi
+          if [ "$(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname='airouter'" 2>/dev/null)" != "1" ]; then
+            runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q -c "CREATE DATABASE airouter OWNER airouter;"
+          fi
+          DATABASE_URL="postgres://airouter:${DB_PASS}@127.0.0.1:5432/airouter?sslmode=disable"
+          if ! PGPASSWORD="$DB_PASS" psql -h 127.0.0.1 -U airouter -d airouter -tAc "SELECT 1" >/dev/null 2>&1; then
+            warn "local PostgreSQL password login test failed; check pg_hba.conf and DATABASE_URL"
+          fi
+        else
+          if [ "$TTY_OK" -eq 1 ]; then
+            DATABASE_URL=$(ask_value "DATABASE_URL (postgres://user:pass@host:5432/db): " "")
+          fi
+          [ -n "${DATABASE_URL:-}" ] || die "runuser/postgres user is unavailable; pass DATABASE_URL=postgres://..."
+        fi
+      fi
+    fi
+
+    if [ -z "${LISTEN_ADDR:-}" ]; then
+      if [ -z "${PORT:-}" ]; then
+        while :; do
+          PORT=$(ask_value "Listen port [8080]: " "8080")
+          case "$PORT" in
+            ''|*[!0-9]*) warn "invalid port: $PORT" ;;
+            *)
+              if [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ]; then
+                break
+              fi
+              warn "invalid port: $PORT"
+              ;;
+          esac
+          [ "$TTY_OK" -eq 1 ] || die "invalid PORT: $PORT"
+        done
+      fi
+      case "$PORT" in
+        ''|*[!0-9]*) die "invalid PORT: $PORT" ;;
+      esac
+      if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+        die "PORT must be between 1 and 65535"
+      fi
+      LISTEN_ADDR=":${PORT}"
+    fi
+    PORT="${LISTEN_ADDR##*:}"
+
     if [ -z "${MASTER_KEY:-}" ]; then
       if command -v openssl >/dev/null 2>&1; then
         MASTER_KEY=$(openssl rand -base64 32 | tr -d '\n')
@@ -367,6 +500,41 @@ UNIT
   info "systemd services '${SERVICE_NAME}', '${UPDATER_SERVICE}' and backup timer '${BACKUP_SERVICE}.timer' enabled and started"
   info "Status: systemctl status ${SERVICE_NAME} | Logs: journalctl -u ${SERVICE_NAME} -f"
   info "Scheduled backups: systemctl list-timers ${BACKUP_SERVICE}.timer | Logs: journalctl -u ${BACKUP_SERVICE}.service"
+
+  ENV_LISTEN=$(grep '^LISTEN_ADDR=' "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '"' || true)
+  [ -n "$ENV_LISTEN" ] || ENV_LISTEN=":8080"
+  LISTEN_PORT="${ENV_LISTEN##*:}"
+  HEALTH_HOST_PART="${ENV_LISTEN%:*}"
+  HEALTH_HOST_PART="${HEALTH_HOST_PART#[}"
+  HEALTH_HOST_PART="${HEALTH_HOST_PART%]}"
+  case "$HEALTH_HOST_PART" in
+    ''|0.0.0.0|::|'*'|127.0.0.1|localhost) HEALTH_HOST="127.0.0.1" ;;
+    *) HEALTH_HOST="$HEALTH_HOST_PART" ;;
+  esac
+  READY=0
+  i=0
+  while [ "$i" -lt 30 ]; do
+    if curl -fsS --max-time 2 "http://${HEALTH_HOST}:${LISTEN_PORT}/readyz" >/dev/null 2>&1; then
+      READY=1
+      break
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  if [ "$READY" -ne 1 ]; then
+    journalctl -u "$SERVICE_NAME" -n 30 --no-pager >&2 2>/dev/null || true
+    die "service did not become ready within 30s; check journalctl -u ${SERVICE_NAME}"
+  fi
+  EXTERNAL_IP=$(curl -fsS --max-time 3 https://api.ipify.org 2>/dev/null || true)
+  [ -n "$EXTERNAL_IP" ] || EXTERNAL_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+  [ -n "$EXTERNAL_IP" ] || EXTERNAL_IP="localhost"
+  URL_SCHEME="http"
+  if [ "${SECURE_COOKIES:-false}" = "true" ] || grep -q '^SECURE_COOKIES=true' "$ENV_FILE" 2>/dev/null; then
+    URL_SCHEME="https"
+  fi
+  info "AI-Routing-server is running at ${URL_SCHEME}://${EXTERNAL_IP}:${LISTEN_PORT}"
+  info "Open the URL in a browser and sign up for the first account; it automatically becomes the administrator."
+  info "Config: ${ENV_FILE} | Status: systemctl status ${SERVICE_NAME}"
   info "Edit ${ENV_FILE}, then run: systemctl restart ${SERVICE_NAME}"
 else
   case ":${PATH:-}:" in

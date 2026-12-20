@@ -701,6 +701,11 @@ func (h *MeHandlers) Usage(w http.ResponseWriter, r *http.Request) {
 		mapDomainError(w, err)
 		return
 	}
+	topupTokensTotal, err := h.billingRepo.SumLedgerTokens(r.Context(), user.ID)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
 	var modelNames []string
 	if h.resolver != nil {
 		modelNames, err = h.resolver.ListAllowedModelsForUser(r.Context(), user, nil)
@@ -734,6 +739,7 @@ func (h *MeHandlers) Usage(w http.ResponseWriter, r *http.Request) {
 		"period_reserved_tokens":         periodUsage.ReservedTokens,
 		"period_reserved_usd":            periodUsage.ReservedNanoUSD,
 		"topup_tokens":                   bal.TopupTokens,
+		"topup_tokens_total":             topupTokensTotal,
 		"topup_nano_usd":                 bal.TopupNanoUSD,
 		"ledger":                         ledger,
 		"allowed_models":                 modelNames,

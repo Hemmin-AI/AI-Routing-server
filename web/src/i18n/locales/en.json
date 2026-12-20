@@ -268,6 +268,8 @@
     "unlimitedQuotaHint": "This policy group can be used without a request quota limit.",
     "quotaNotAssignedHint": "No base quota is assigned. You can use top-up balance or BYOK.",
     "topupBalanceHint": "You can keep using the service with your top-up balance after the base quota is exhausted.",
+    "topupTokensRemaining": "Top-up tokens remaining",
+    "topupTokensRemainingValue": "{{remaining}} / {{total}} tokens left",
     "thisMonthRequests": "Requests this month",
     "requestCount": "{{count}} requests",
     "successRateLabel": "Success rate",

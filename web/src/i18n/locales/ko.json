@@ -268,6 +268,8 @@
     "unlimitedQuotaHint": "이 정책 그룹은 요청 수 제한 없이 사용할 수 있습니다.",
     "quotaNotAssignedHint": "기본 할당량이 배정되지 않았습니다. 충전 잔액 또는 BYOK를 이용할 수 있습니다.",
     "topupBalanceHint": "기본 할당량 소진 후에도 충전 잔액으로 계속 이용할 수 있습니다.",
+    "topupTokensRemaining": "충전 토큰 잔여",
+    "topupTokensRemainingValue": "{{remaining}} / {{total}} 토큰 남음",
     "thisMonthRequests": "이번 달 요청",
     "requestCount": "{{count}}건",
     "successRateLabel": "성공률",

@@ -32,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/backup"
@@ -83,6 +84,8 @@ type State struct {
 	State           string         `json:"state"`
 	Running         bool           `json:"running"`
 	CanRollback     bool           `json:"can_rollback"`
+	RollbackBlocked bool           `json:"rollback_blocked,omitempty"`
+	SchemaVersion   int            `json:"schema_version,omitempty"`
 	TargetVersion   string         `json:"target_version,omitempty"`
 	PreviousVersion string         `json:"previous_version,omitempty"`
 	Message         string         `json:"message,omitempty"`
@@ -126,6 +129,8 @@ type Config struct {
 	Now                 func() time.Time
 	SigningPublicKeyB64 string
 	RequireSignature    bool
+	AllowDowngrade      bool
+	MinFreeBytes        int64
 }
 
 // Manager owns the updater state machine and local HTTP server.
@@ -202,6 +207,19 @@ func NewManager(cfg Config) *Manager {
 			cfg.RequireSignature = cfg.RequireSignature || parsed
 		}
 	}
+	if raw := strings.TrimSpace(os.Getenv("UPDATE_ALLOW_DOWNGRADE")); raw != "" {
+		if parsed, err := strconv.ParseBool(raw); err == nil {
+			cfg.AllowDowngrade = cfg.AllowDowngrade || parsed
+		}
+	}
+	if cfg.MinFreeBytes <= 0 {
+		cfg.MinFreeBytes = 256 << 20
+		if raw := strings.TrimSpace(os.Getenv("UPDATE_MIN_FREE_MB")); raw != "" {
+			if mb, err := strconv.ParseInt(raw, 10, 64); err == nil && mb >= 0 {
+				cfg.MinFreeBytes = mb << 20
+			}
+		}
+	}
 
 	m := &Manager{
 		cfg:   cfg,
@@ -271,7 +289,7 @@ func (m *Manager) State() State {
 	defer m.mu.Unlock()
 	st := m.state
 	st.Running = m.running
-	st.CanRollback = !m.running && st.State == StateCompleted && fileExists(m.cfg.BinPath+".prev")
+	st.CanRollback = !m.running && st.State == StateCompleted && !st.RollbackBlocked && fileExists(m.cfg.BinPath+".prev")
 	return st
 }
 
@@ -297,7 +315,7 @@ func (m *Manager) SetBackupKeep(keep int) (State, error) {
 	m.persistStateLocked()
 	st := m.state
 	st.Running = m.running
-	st.CanRollback = !m.running && st.State == StateCompleted && fileExists(m.cfg.BinPath+".prev")
+	st.CanRollback = !m.running && st.State == StateCompleted && !st.RollbackBlocked && fileExists(m.cfg.BinPath+".prev")
 	return st, nil
 }
 
@@ -388,6 +406,10 @@ func (m *Manager) TriggerRollback() (State, error) {
 		m.mu.Unlock()
 		return State{}, errors.New("previous binary backup is not available")
 	}
+	if m.state.RollbackBlocked {
+		m.mu.Unlock()
+		return State{}, errors.New("the last update was marked as not rollback-compatible")
+	}
 	m.running = true
 	now := m.nowString()
 	history := m.state.History
@@ -471,6 +493,13 @@ func (m *Manager) runUpdate(ctx context.Context, target string) error {
 		m.mu.Unlock()
 	}
 
+	installedVersion := m.installedVersion(ctx)
+	if cmp, ok := updatecheck.CompareVersions(versionTag, installedVersion); ok && cmp < 0 && !m.cfg.AllowDowngrade {
+		err := fmt.Errorf("downgrade from %s to %s is refused (set UPDATE_ALLOW_DOWNGRADE=true to override)", installedVersion, versionTag)
+		m.setState(StateFailed, "", err.Error())
+		return err
+	}
+
 	envVars, err := ParseEnvFile(m.cfg.EnvFile)
 	if err != nil {
 		m.setState(StateFailed, "", fmt.Sprintf("read environment file: %v", err))
@@ -489,9 +518,31 @@ func (m *Manager) runUpdate(ctx context.Context, target string) error {
 		return err
 	}
 	defer os.RemoveAll(workDir)
-	newBin, err := m.downloadAndExtract(ctx, versionTag, workDir)
+	newBin, manifest, err := m.downloadAndExtract(ctx, versionTag, workDir)
 	if err != nil {
 		m.setState(StateFailed, "", fmt.Sprintf("download failed: %v", err))
+		return err
+	}
+	if manifest != nil {
+		if manifest.MinimumUpgradeFrom != "" {
+			if cmp, ok := updatecheck.CompareVersions(installedVersion, manifest.MinimumUpgradeFrom); ok && cmp < 0 {
+				err := fmt.Errorf("installed version %s is older than minimum upgrade source %s", installedVersion, manifest.MinimumUpgradeFrom)
+				m.setState(StateFailed, "", err.Error())
+				return err
+			}
+		}
+		m.mu.Lock()
+		m.state.SchemaVersion = manifest.SchemaVersion
+		m.state.RollbackBlocked = !manifest.IsRollbackCompatible()
+		m.persistStateLocked()
+		m.mu.Unlock()
+	}
+	if err := ensureFreeSpace(filepath.Dir(m.cfg.BinPath), m.cfg.MinFreeBytes); err != nil {
+		m.setState(StateFailed, "", fmt.Sprintf("insufficient disk space for binary directory: %v", err))
+		return err
+	}
+	if err := ensureFreeSpace(m.cfg.BackupDir, m.cfg.MinFreeBytes); err != nil {
+		m.setState(StateFailed, "", fmt.Sprintf("insufficient disk space for backup directory: %v", err))
 		return err
 	}
 
@@ -619,7 +670,39 @@ func (m *Manager) resolveLatest(ctx context.Context) (string, error) {
 	return tag, nil
 }
 
-func (m *Manager) downloadAndExtract(ctx context.Context, versionTag, workDir string) (string, error) {
+func (m *Manager) installedVersion(ctx context.Context) string {
+	versionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := m.cfg.CommandRunner(versionCtx, m.cfg.BinPath, "--version")
+	if err != nil {
+		return version.Version
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) >= 2 {
+		return fields[1]
+	}
+	return version.Version
+}
+
+func ensureFreeSpace(dir string, required int64) error {
+	if required <= 0 {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("prepare directory %s: %w", dir, err)
+	}
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(dir, &stat); err != nil {
+		return fmt.Errorf("statfs %s: %w", dir, err)
+	}
+	free := int64(stat.Bavail) * int64(stat.Bsize)
+	if free < required {
+		return fmt.Errorf("free space %d bytes is below required %d bytes in %s", free, required, dir)
+	}
+	return nil
+}
+
+func (m *Manager) downloadAndExtract(ctx context.Context, versionTag, workDir string) (string, *ReleaseManifest, error) {
 	archiveName := fmt.Sprintf("ai-routing-server_%s_%s.tar.gz", m.cfg.PlatformOS, m.cfg.PlatformArch)
 	baseURL := strings.TrimRight(m.cfg.DownloadBaseURL, "/")
 	if baseURL == "" {
@@ -628,77 +711,93 @@ func (m *Manager) downloadAndExtract(ctx context.Context, versionTag, workDir st
 
 	publicKeyB64 := strings.TrimSpace(m.cfg.SigningPublicKeyB64)
 	if m.cfg.RequireSignature && publicKeyB64 == "" {
-		return "", errors.New("release signature is required but no signing public key is configured")
+		return "", nil, errors.New("release signature is required but no signing public key is configured")
 	}
 
 	var expected, actual string
+	var manifestOut *ReleaseManifest
 	var err error
 	if publicKeyB64 != "" {
 		manifestPath := filepath.Join(workDir, "manifest.json")
 		sigPath := filepath.Join(workDir, "manifest.json.sig")
 		if err := m.downloadFile(ctx, baseURL+"/manifest.json", manifestPath, 4<<20); err != nil {
-			return "", fmt.Errorf("download release manifest: %w", err)
+			return "", nil, fmt.Errorf("download release manifest: %w", err)
 		}
 		if err := m.downloadFile(ctx, baseURL+"/manifest.json.sig", sigPath, 1<<20); err != nil {
-			return "", fmt.Errorf("download manifest signature: %w", err)
+			return "", nil, fmt.Errorf("download manifest signature: %w", err)
 		}
 		manifestRaw, err := os.ReadFile(manifestPath)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		sigRaw, err := os.ReadFile(sigPath)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if err := VerifyReleaseManifest(manifestRaw, sigRaw, publicKeyB64); err != nil {
-			return "", fmt.Errorf("release manifest signature verification failed: %w", err)
+			return "", nil, fmt.Errorf("release manifest signature verification failed: %w", err)
 		}
 		var manifest ReleaseManifest
 		if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
-			return "", fmt.Errorf("decode release manifest: %w", err)
+			return "", nil, fmt.Errorf("decode release manifest: %w", err)
 		}
 		if manifest.Version != "" && versionTag != "latest" && manifest.Version != versionTag {
-			return "", fmt.Errorf("manifest version %q does not match target %q", manifest.Version, versionTag)
+			return "", nil, fmt.Errorf("manifest version %q does not match target %q", manifest.Version, versionTag)
 		}
 		asset, ok := manifest.Assets[archiveName]
 		if !ok {
-			return "", fmt.Errorf("manifest does not list %s", archiveName)
+			return "", nil, fmt.Errorf("manifest does not list %s", archiveName)
 		}
 		expected = asset.SHA256
 	} else {
 		checksumsPath := filepath.Join(workDir, "checksums.txt")
 		if err := m.downloadFile(ctx, baseURL+"/checksums.txt", checksumsPath, 4<<20); err != nil {
-			return "", fmt.Errorf("download checksums: %w", err)
+			return "", nil, fmt.Errorf("download checksums: %w", err)
 		}
 		expected, err = lookupChecksum(checksumsPath, archiveName)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 
 	archivePath := filepath.Join(workDir, archiveName)
 	if err := m.downloadFile(ctx, baseURL+"/"+url.PathEscape(archiveName), archivePath, 256<<20); err != nil {
-		return "", fmt.Errorf("download archive: %w", err)
+		return "", nil, fmt.Errorf("download archive: %w", err)
 	}
 	actual, err = fileSHA256(archivePath)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !strings.EqualFold(expected, actual) {
-		return "", fmt.Errorf("checksum verification failed for %s", archiveName)
+		return "", nil, fmt.Errorf("checksum verification failed for %s", archiveName)
 	}
 	binaryPath := filepath.Join(workDir, "ai-routing-server")
 	if err := extractBinary(archivePath, binaryPath); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return binaryPath, nil
+	return binaryPath, manifestOut, nil
 }
 
 // ReleaseManifest is the signed metadata file published with each release.
 type ReleaseManifest struct {
-	Version string                   `json:"version"`
-	Commit  string                   `json:"commit"`
-	Assets  map[string]ManifestAsset `json:"assets"`
+	Version            string                   `json:"version"`
+	Commit             string                   `json:"commit"`
+	Channel            string                   `json:"channel,omitempty"`
+	MinimumUpgradeFrom string                   `json:"minimum_upgrade_from,omitempty"`
+	SchemaVersion      int                      `json:"schema_version,omitempty"`
+	RequiresMigration  bool                     `json:"requires_migration,omitempty"`
+	RequiresRestart    bool                     `json:"requires_restart,omitempty"`
+	RollbackCompatible *bool                    `json:"rollback_compatible,omitempty"`
+	SecurityUpdate     bool                     `json:"security_update,omitempty"`
+	Assets             map[string]ManifestAsset `json:"assets"`
+}
+
+// IsRollbackCompatible defaults to true when the manifest omits the field.
+func (m *ReleaseManifest) IsRollbackCompatible() bool {
+	if m == nil || m.RollbackCompatible == nil {
+		return true
+	}
+	return *m.RollbackCompatible
 }
 
 // ManifestAsset describes a release archive.
@@ -747,15 +846,18 @@ func parseEd25519PublicKey(publicKeyB64 string) (ed25519.PublicKey, error) {
 }
 
 func decodeSignature(signature []byte) ([]byte, error) {
+	if len(signature) == ed25519.SignatureSize {
+		return signature, nil
+	}
 	trimmed := bytes.TrimSpace(signature)
+	decoded, err := base64.StdEncoding.DecodeString(string(trimmed))
+	if err == nil && len(decoded) == ed25519.SignatureSize {
+		return decoded, nil
+	}
 	if len(trimmed) == ed25519.SignatureSize {
 		return trimmed, nil
 	}
-	decoded, err := base64.StdEncoding.DecodeString(string(trimmed))
-	if err != nil || len(decoded) != ed25519.SignatureSize {
-		return nil, errors.New("invalid signature encoding")
-	}
-	return decoded, nil
+	return nil, errors.New("invalid signature encoding")
 }
 
 func (m *Manager) downloadFile(ctx context.Context, fileURL, dest string, limit int64) error {

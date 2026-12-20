@@ -1057,7 +1057,19 @@
     "intervalInvalid": "확인 주기는 1~168 사이의 정수 시간이어야 합니다.",
     "backupKeep": "업데이트 전 백업 보관 개수",
     "backupKeepHelp": "업데이트 전 생성하는 백업을 최근 몇 개까지 보관할지 지정합니다(1~50).",
-    "backupKeepInvalid": "백업 보관 개수는 1~50 사이의 정수여야 합니다."
+    "backupKeepInvalid": "백업 보관 개수는 1~50 사이의 정수여야 합니다.",
+    "reauthPassword": "관리자 비밀번호 확인",
+    "reauthHelp": "바이너리 교체 또는 롤백을 승인하려면 비밀번호를 다시 입력하세요.",
+    "webhookUrl": "웹훅 알림 URL",
+    "webhookHelp": "선택 사항: 새 버전 발견 시 JSON POST를 보내는 Slack/Discord/범용 HTTP 웹훅 URL입니다.",
+    "notifyEmail": "이메일 알림",
+    "notifyEmailDesc": "설정된 SMTP 서버로 admin.update 권한을 가진 활성 관리자에게 업데이트 알림 메일을 보냅니다.",
+    "autoApply": "예약 자동 적용",
+    "autoApplyDesc": "로컬 업데이터가 예약된 UTC 시각에 최신 릴리스를 자동 적용합니다(systemd 설치 전용).",
+    "autoApplyTime": "자동 적용 시각 (UTC)",
+    "autoApplyTimeHelp": "UTC 기준 HH:MM 형식이며, 업데이트가 있을 때 하루 최대 한 번 실행합니다.",
+    "webhookInvalid": "웹훅 URL은 http:// 또는 https://로 시작해야 합니다.",
+    "autoApplyTimeInvalid": "자동 적용 시각은 HH:MM(UTC) 형식이어야 합니다."
   },
   "checklist": {
     "progress": "{{done}} / {{total}} 완료",

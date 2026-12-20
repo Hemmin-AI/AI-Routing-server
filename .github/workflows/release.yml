@@ -103,6 +103,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Download archives
         uses: actions/download-artifact@v4
@@ -124,14 +126,46 @@ jobs:
           cat checksums.txt
           cd ..
           python3 - <<'PY'
-          import hashlib, json, os, pathlib
+          import hashlib, json, os, pathlib, re, subprocess
           assets = {}
           for path in sorted(pathlib.Path("release").glob("ai-routing-server_*.tar.gz")):
               data = path.read_bytes()
               assets[path.name] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+          version = os.environ["VERSION"]
+          migrations = sorted(pathlib.Path("internal/migrations").glob("*.sql"))
+          schema_version = 0
+          for path in migrations:
+              m = re.match(r"^(\d+)_", path.name)
+              if m:
+                  schema_version = max(schema_version, int(m.group(1)))
+          rollback_compatible = True
+          for path in migrations:
+              if "-- rollback-compatible: false" in path.read_text(errors="ignore"):
+                  rollback_compatible = False
+          prev_tag = ""
+          try:
+              prev_tag = subprocess.check_output(
+                  ["git", "describe", "--tags", "--abbrev=0", "HEAD^"], text=True, stderr=subprocess.DEVNULL
+              ).strip()
+          except Exception:
+              pass
+          requires_migration = True
+          if prev_tag:
+              diff = subprocess.run(
+                  ["git", "diff", "--name-only", f"{prev_tag}..HEAD", "--", "internal/migrations"],
+                  capture_output=True, text=True,
+              ).stdout.strip()
+              requires_migration = bool(diff)
           manifest = {
-              "version": os.environ["VERSION"],
+              "version": version,
               "commit": os.environ["COMMIT"],
+              "channel": "beta" if "-" in version else "stable",
+              "minimum_upgrade_from": prev_tag or "v0.1.0",
+              "schema_version": schema_version,
+              "requires_migration": requires_migration,
+              "requires_restart": True,
+              "rollback_compatible": rollback_compatible,
+              "security_update": False,
               "assets": assets,
           }
           pathlib.Path("release/manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

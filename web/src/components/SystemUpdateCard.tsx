@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Circle, RefreshCw, RotateCcw, ShieldAlert, UploadCloud } from 'lucide-react';
-import { api, APIError, type SystemUpdateStatus } from '@/lib/api';
+import { api, APIError, type SystemUpdateStatus, type UpdateSettings } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatDateTime } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -39,11 +39,17 @@ export function SystemUpdateCard() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [rollbackConfirmOpen, setRollbackConfirmOpen] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
+  const [applyPassword, setApplyPassword] = useState('');
+  const [rollbackPassword, setRollbackPassword] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [enabledDraft, setEnabledDraft] = useState(true);
   const [intervalDraft, setIntervalDraft] = useState('24');
   const [channelDraft, setChannelDraft] = useState('stable');
   const [backupKeepDraft, setBackupKeepDraft] = useState('5');
+  const [webhookDraft, setWebhookDraft] = useState('');
+  const [notifyEmailDraft, setNotifyEmailDraft] = useState(false);
+  const [autoApplyDraft, setAutoApplyDraft] = useState(false);
+  const [autoApplyTimeDraft, setAutoApplyTimeDraft] = useState('03:00');
 
   const canApply = hasPermission('admin.update');
   const updaterState = data?.updater.state.state || 'idle';
@@ -74,7 +80,11 @@ export function SystemUpdateCard() {
     setIntervalDraft(String(data.settings.interval_hours));
     setChannelDraft(data.settings.channel || 'stable');
     setBackupKeepDraft(String(data.updater.state.backup_keep ?? 5));
-  }, [data?.settings.enabled, data?.settings.interval_hours, data?.settings.channel]);
+    setWebhookDraft(data.settings.notify_webhook_url || '');
+    setNotifyEmailDraft(Boolean(data.settings.notify_email_enabled));
+    setAutoApplyDraft(Boolean(data.settings.auto_apply_enabled));
+    setAutoApplyTimeDraft(data.settings.auto_apply_time || '03:00');
+  }, [data?.settings.enabled, data?.settings.interval_hours, data?.settings.channel, data?.settings.notify_webhook_url, data?.settings.notify_email_enabled, data?.settings.auto_apply_enabled, data?.settings.auto_apply_time, data?.updater.available, data?.updater.state.backup_keep]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -111,9 +121,10 @@ export function SystemUpdateCard() {
     setNotice('');
     try {
       const target = data.update.latest_version || 'latest';
-      const res = await api.applySystemUpdate({ version: target, confirm: true });
+      const res = await api.applySystemUpdate({ version: target, confirm: true, password: applyPassword });
       setData(res);
       setConfirmOpen(false);
+      setApplyPassword('');
       setNotice(t('systemUpdate.updateRequested'));
     } catch (err) {
       setError(err instanceof APIError ? err.message : t('systemUpdate.errorApply'));
@@ -134,14 +145,26 @@ export function SystemUpdateCard() {
       setError(t('systemUpdate.backupKeepInvalid'));
       return;
     }
+    if (webhookDraft.trim() && !/^https?:\/\//i.test(webhookDraft.trim())) {
+      setError(t('systemUpdate.webhookInvalid'));
+      return;
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(autoApplyTimeDraft.trim())) {
+      setError(t('systemUpdate.autoApplyTimeInvalid'));
+      return;
+    }
     setSavingSettings(true);
     setError('');
     setNotice('');
     try {
-      const body: { enabled: boolean; interval_hours: number; channel: string; backup_keep?: number } = {
+      const body: Partial<UpdateSettings> & { backup_keep?: number } = {
         enabled: enabledDraft,
         interval_hours: hours,
         channel: channelDraft,
+        notify_webhook_url: webhookDraft.trim(),
+        notify_email_enabled: notifyEmailDraft,
+        auto_apply_enabled: autoApplyDraft,
+        auto_apply_time: autoApplyTimeDraft.trim(),
       };
       if (data?.updater.available) body.backup_keep = backupKeep;
       const res = await api.updateSystemUpdateSettings(body);
@@ -159,9 +182,10 @@ export function SystemUpdateCard() {
     setError('');
     setNotice('');
     try {
-      const res = await api.rollbackSystemUpdate({ confirm: true });
+      const res = await api.rollbackSystemUpdate({ confirm: true, password: rollbackPassword });
       setData(res);
       setRollbackConfirmOpen(false);
+      setRollbackPassword('');
       setNotice(t('systemUpdate.rollbackRequested'));
     } catch (err) {
       setError(err instanceof APIError ? err.message : t('systemUpdate.errorRollback'));
@@ -443,20 +467,59 @@ export function SystemUpdateCard() {
                 </Select>
               </div>
             </div>
-            {updater.available && (
-              <div className="space-y-1.5 max-w-xs">
-                <Label htmlFor="update-backup-keep">{t('systemUpdate.backupKeep')}</Label>
-                <Input
-                  id="update-backup-keep"
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={backupKeepDraft}
-                  onChange={(e) => setBackupKeepDraft(e.target.value)}
-                />
-                <p className="text-xs text-muted-foreground">{t('systemUpdate.backupKeepHelp')}</p>
+            <div className="space-y-1.5">
+              <Label htmlFor="update-webhook-url">{t('systemUpdate.webhookUrl')}</Label>
+              <Input
+                id="update-webhook-url"
+                value={webhookDraft}
+                onChange={(e) => setWebhookDraft(e.target.value)}
+                placeholder="https://hooks.slack.com/services/..."
+              />
+              <p className="text-xs text-muted-foreground">{t('systemUpdate.webhookHelp')}</p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex items-center justify-between gap-4 border rounded-md p-3">
+                <div>
+                  <Label>{t('systemUpdate.notifyEmail')}</Label>
+                  <div className="text-xs text-muted-foreground mt-0.5">{t('systemUpdate.notifyEmailDesc')}</div>
+                </div>
+                <Switch checked={notifyEmailDraft} onCheckedChange={setNotifyEmailDraft} />
               </div>
-            )}
+              <div className="flex items-center justify-between gap-4 border rounded-md p-3">
+                <div>
+                  <Label>{t('systemUpdate.autoApply')}</Label>
+                  <div className="text-xs text-muted-foreground mt-0.5">{t('systemUpdate.autoApplyDesc')}</div>
+                </div>
+                <Switch checked={autoApplyDraft} onCheckedChange={setAutoApplyDraft} />
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5 max-w-xs">
+                <Label htmlFor="update-auto-apply-time">{t('systemUpdate.autoApplyTime')}</Label>
+                <Input
+                  id="update-auto-apply-time"
+                  type="time"
+                  value={autoApplyTimeDraft}
+                  onChange={(e) => setAutoApplyTimeDraft(e.target.value)}
+                  disabled={!autoApplyDraft}
+                />
+                <p className="text-xs text-muted-foreground">{t('systemUpdate.autoApplyTimeHelp')}</p>
+              </div>
+              {updater.available && (
+                <div className="space-y-1.5 max-w-xs">
+                  <Label htmlFor="update-backup-keep">{t('systemUpdate.backupKeep')}</Label>
+                  <Input
+                    id="update-backup-keep"
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={backupKeepDraft}
+                    onChange={(e) => setBackupKeepDraft(e.target.value)}
+                  />
+                  <p className="text-xs text-muted-foreground">{t('systemUpdate.backupKeepHelp')}</p>
+                </div>
+              )}
+            </div>
             <div className="flex justify-end">
               <Button onClick={() => void handleSaveSettings()} disabled={savingSettings}>
                 {savingSettings ? t('common.loading') : t('systemUpdate.saveSettings')}
@@ -477,11 +540,22 @@ export function SystemUpdateCard() {
           <div className="space-y-3 text-sm">
             <Alert variant="warning">{t('systemUpdate.confirmBackupNote')}</Alert>
             <Alert variant="destructive">{t('systemUpdate.confirmNoDbRestore')}</Alert>
+            <div className="space-y-1.5">
+              <Label htmlFor="update-confirm-password">{t('systemUpdate.reauthPassword')}</Label>
+              <Input
+                id="update-confirm-password"
+                type="password"
+                autoComplete="current-password"
+                value={applyPassword}
+                onChange={(e) => setApplyPassword(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">{t('systemUpdate.reauthHelp')}</p>
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setConfirmOpen(false)} disabled={applying}>
                 {t('common.cancel')}
               </Button>
-              <Button onClick={() => void handleApply()} disabled={applying}>
+              <Button onClick={() => void handleApply()} disabled={applying || !applyPassword.trim()}>
                 {applying ? t('systemUpdate.applying') : t('systemUpdate.confirmButton')}
               </Button>
             </div>
@@ -497,11 +571,22 @@ export function SystemUpdateCard() {
           </DialogHeader>
           <div className="space-y-3 text-sm">
             <Alert variant="warning">{t('systemUpdate.rollbackConfirmNote')}</Alert>
+            <div className="space-y-1.5">
+              <Label htmlFor="rollback-confirm-password">{t('systemUpdate.reauthPassword')}</Label>
+              <Input
+                id="rollback-confirm-password"
+                type="password"
+                autoComplete="current-password"
+                value={rollbackPassword}
+                onChange={(e) => setRollbackPassword(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">{t('systemUpdate.reauthHelp')}</p>
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setRollbackConfirmOpen(false)} disabled={rollingBack}>
                 {t('common.cancel')}
               </Button>
-              <Button variant="destructive" onClick={() => void handleRollback()} disabled={rollingBack}>
+              <Button variant="destructive" onClick={() => void handleRollback()} disabled={rollingBack || !rollbackPassword.trim()}>
                 {rollingBack ? t('systemUpdate.rollingBack') : t('systemUpdate.rollbackConfirmButton')}
               </Button>
             </div>

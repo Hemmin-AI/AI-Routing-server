@@ -1057,7 +1057,19 @@
     "intervalInvalid": "Check interval must be a whole number between 1 and 168 hours.",
     "backupKeep": "Pre-update Backup Retention",
     "backupKeepHelp": "Number of pre-update backups to keep (1–50).",
-    "backupKeepInvalid": "Backup retention must be a whole number between 1 and 50."
+    "backupKeepInvalid": "Backup retention must be a whole number between 1 and 50.",
+    "reauthPassword": "Confirm your administrator password",
+    "reauthHelp": "Required again to approve binary replacement or rollback.",
+    "webhookUrl": "Webhook Notification URL",
+    "webhookHelp": "Optional Slack/Discord/generic HTTP webhook; receives a JSON POST when a new version is found.",
+    "notifyEmail": "Email Notification",
+    "notifyEmailDesc": "Send update notices to active administrators with admin.update using the configured SMTP server.",
+    "autoApply": "Scheduled Auto-Apply",
+    "autoApplyDesc": "Automatically apply the latest release on the local updater at the scheduled UTC time (systemd installs only).",
+    "autoApplyTime": "Auto-Apply Time (UTC)",
+    "autoApplyTimeHelp": "HH:MM in UTC; runs at most once per day when an update is available.",
+    "webhookInvalid": "Webhook URL must start with http:// or https://.",
+    "autoApplyTimeInvalid": "Auto-apply time must be HH:MM (UTC)."
   },
   "checklist": {
     "progress": "{{done}} / {{total}} done",

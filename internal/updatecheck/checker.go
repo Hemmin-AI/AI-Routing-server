@@ -31,6 +31,7 @@ type Config struct {
 	APIBaseURL     string
 	CurrentVersion string
 	HTTPClient     *http.Client
+	Notifier       func(Status)
 }
 
 // Status is the cached result of the latest update check.
@@ -52,8 +53,9 @@ type Status struct {
 
 // Checker fetches and caches the latest GitHub Release metadata.
 type Checker struct {
-	client *http.Client
-	wake   chan struct{}
+	client   *http.Client
+	wake     chan struct{}
+	notifier func(Status)
 
 	mu     sync.Mutex
 	cfg    Config
@@ -130,9 +132,10 @@ func New(cfg Config) *Checker {
 	}
 
 	return &Checker{
-		client: client,
-		wake:   make(chan struct{}, 1),
-		cfg:    cfg,
+		client:   client,
+		wake:     make(chan struct{}, 1),
+		notifier: cfg.Notifier,
+		cfg:      cfg,
 		status: Status{
 			Enabled:         cfg.Enabled,
 			Repo:            cfg.Repo,
@@ -141,6 +144,13 @@ func New(cfg Config) *Checker {
 			IntervalSeconds: int64(cfg.Interval.Seconds()),
 		},
 	}
+}
+
+// SetNotifier registers a callback invoked after a check finds an available update.
+func (c *Checker) SetNotifier(fn func(Status)) {
+	c.mu.Lock()
+	c.notifier = fn
+	c.mu.Unlock()
 }
 
 // Configure updates the checker settings at runtime and wakes the background loop.
@@ -249,7 +259,11 @@ func (c *Checker) CheckNow(ctx context.Context) (Status, error) {
 
 	c.mu.Lock()
 	c.status = next
+	notifier := c.notifier
 	c.mu.Unlock()
+	if next.UpdateAvailable && notifier != nil {
+		notifier(next)
+	}
 	return next, nil
 }
 
@@ -327,6 +341,20 @@ func (c *Checker) fetchReleaseList(ctx context.Context, cfg Config) ([]releasePa
 		return nil, fmt.Errorf("decode github releases: %w", err)
 	}
 	return releases, nil
+}
+
+// CompareVersions compares two semantic versions, returning -1, 0, or 1.
+// The bool is false when either version cannot be parsed as semver.
+func CompareVersions(a, b string) (int, bool) {
+	av, ok := parseSemver(a)
+	if !ok {
+		return 0, false
+	}
+	bv, ok := parseSemver(b)
+	if !ok {
+		return 0, false
+	}
+	return compareSemver(av, bv), true
 }
 
 // IsNewer reports whether latest is a newer semantic version than current.

@@ -76,6 +76,7 @@ func (r *SettingsRepo) GetTyped(ctx context.Context) (domain.SystemSettings, err
 		UpdateCheckEnabled:       true,
 		UpdateCheckIntervalHours: 24,
 		UpdateChannel:            "stable",
+		UpdateAutoApplyTime:      "03:00",
 	}
 
 	rows, err := r.pool.Query(ctx, "SELECT key, value_json FROM system_settings")
@@ -186,6 +187,18 @@ func (r *SettingsRepo) GetTyped(ctx context.Context) (domain.SystemSettings, err
 			_ = json.Unmarshal(raw, &settings.UpdateCheckIntervalHours)
 		case "update_channel":
 			_ = json.Unmarshal(raw, &settings.UpdateChannel)
+		case "update_notify_webhook_url":
+			_ = json.Unmarshal(raw, &settings.UpdateNotifyWebhookURL)
+		case "update_notify_email_enabled":
+			_ = json.Unmarshal(raw, &settings.UpdateNotifyEmailEnabled)
+		case "update_auto_apply_enabled":
+			_ = json.Unmarshal(raw, &settings.UpdateAutoApplyEnabled)
+		case "update_auto_apply_time":
+			_ = json.Unmarshal(raw, &settings.UpdateAutoApplyTime)
+		case "update_last_notified_version":
+			_ = json.Unmarshal(raw, &settings.UpdateLastNotifiedVersion)
+		case "update_last_auto_apply_date":
+			_ = json.Unmarshal(raw, &settings.UpdateLastAutoApplyDate)
 		}
 	}
 	if settings.ResponsesStateTTLHours <= 0 {
@@ -211,6 +224,9 @@ func (r *SettingsRepo) GetTyped(ctx context.Context) (domain.SystemSettings, err
 	}
 	if settings.UpdateChannel != "beta" {
 		settings.UpdateChannel = "stable"
+	}
+	if settings.UpdateAutoApplyTime == "" {
+		settings.UpdateAutoApplyTime = "03:00"
 	}
 	return settings, rows.Err()
 }

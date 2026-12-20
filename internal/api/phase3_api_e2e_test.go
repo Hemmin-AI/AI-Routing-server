@@ -926,7 +926,7 @@ func TestPhase3EndToEndAllPillars(t *testing.T) {
 		t.Fatalf("expected invited user in GroupA (%s), got %s", groupA.ID, invitedUser.PolicyGroupID)
 	}
 	code, body = invitedCli.do(t, "GET", "/me/usage", nil, false)
-	if code != 200 || !strings.Contains(string(body), `"topup_tokens":5000`) || !strings.Contains(string(body), `"topup_nano_usd":2000000000`) {
+	if code != 200 || !strings.Contains(string(body), `"topup_tokens":5000`) || !strings.Contains(string(body), `"topup_tokens_total":5000`) || !strings.Contains(string(body), `"topup_nano_usd":2000000000`) {
 		t.Fatalf("expected initial invite topup credit on invited user: %d %s", code, body)
 	}
 

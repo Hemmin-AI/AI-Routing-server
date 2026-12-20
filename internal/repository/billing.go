@@ -78,3 +78,17 @@ func (r *BillingRepo) ListLedgerByUser(ctx context.Context, userID uuid.UUID, li
 	}
 	return entries, rows.Err()
 }
+
+// SumLedgerTokens returns the lifetime net token adjustments recorded in the
+// balance ledger for a user. Usage consumption is not written to the ledger,
+// so the difference between this total and the current topup_tokens balance
+// represents consumed (or administratively deducted) tokens.
+func (r *BillingRepo) SumLedgerTokens(ctx context.Context, userID uuid.UUID) (int64, error) {
+	var total int64
+	err := r.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(delta_tokens), 0)
+		FROM balance_ledger
+		WHERE user_id = $1
+	`, userID).Scan(&total)
+	return total, err
+}

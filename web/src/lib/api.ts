@@ -884,6 +884,7 @@ export const api = {
       period_used_tokens: number;
       period_used_nano_usd: number;
       topup_tokens: number;
+      topup_tokens_total: number;
       topup_nano_usd: number;
       ledger: BalanceLedgerEntry[];
       allowed_models: string[];

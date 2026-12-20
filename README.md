@@ -8,17 +8,13 @@ Connect any AI client (Codex CLI, Claude Code, Gemini CLI, OpenWebUI, etc.) thro
 
 ## Deploy on Railway
 
-[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template?template=https%3A%2F%2Fgithub.com%2FHemmin-AI%2FAI-Routing-server&plugins=postgresql&envs=MASTER_KEY&MASTER_KEYDesc=Generate+a+32-byte+key+with+openssl+rand+-base64+32)
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/ai-routing-server)
 
-Railway automatically detects the root `Dockerfile`. The server listens on `:$PORT` using the `PORT` environment variable injected by Railway (`LISTEN_ADDR` takes precedence if set).
+Railway automatically detects the root `Dockerfile`. The published template creates the `ai-routing-server` service and a PostgreSQL service, links `DATABASE_URL` to PostgreSQL, generates `MASTER_KEY` automatically using a Railway secret function, sets `SECURE_COOKIES=true`, and configures `/readyz` as the healthcheck path. The server listens on `:$PORT` using the `PORT` environment variable injected by Railway (`LISTEN_ADDR` takes precedence if set).
 
-1. Click **Deploy on Railway** above to create a project from the GitHub repository with a PostgreSQL service.
-2. In the app service's **Variables**, set:
-   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (use your PostgreSQL service's name if it differs)
-   - `MASTER_KEY` = a 32-byte base64 key generated with `openssl rand -base64 32` (or a 64-character hex key)
-   - `SECURE_COOKIES=true` recommended when serving over an HTTPS domain
-3. Go to **Settings → Networking → Generate Domain** to create a public domain. Keep Railway's default target port setting (`PORT`), or set the healthcheck path to `/healthz` if needed.
-4. After deployment finishes, open the public domain and sign up for the first account. The first user automatically becomes the top-level **Admin**.
+1. Click **Deploy on Railway** above to create a project from the template.
+2. After deployment finishes, open the public domain (use **Settings → Networking → Generate Domain** if one was not created automatically).
+3. Sign up for the first account. The first user automatically becomes the top-level **Admin**.
 
 ## Remote Install (GitHub Releases)
 

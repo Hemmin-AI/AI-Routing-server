@@ -1715,6 +1715,9 @@ func (h *AdminHandlers) Logs(w http.ResponseWriter, r *http.Request) {
 	if to := parseTimeQuery(q.Get("to")); to != nil {
 		filter.To = to
 	}
+	if sid := strings.TrimSpace(q.Get("session_id")); sid != "" {
+		filter.SessionID = sid
+	}
 
 	items, total, err := h.logs.ListAdminLogs(r.Context(), filter)
 	if err != nil {
@@ -1725,6 +1728,163 @@ func (h *AdminHandlers) Logs(w http.ResponseWriter, r *http.Request) {
 		"logs":      items,
 		"total":     total,
 		"scope_all": scope.AllowAll,
+	})
+}
+
+func adminLogFilterFromQuery(q url.Values, scope domain.AdminLogScope) (repository.LogFilter, bool) {
+	filter := repository.LogFilter{
+		KeyQuery:        strings.TrimSpace(q.Get("key_query")),
+		Model:           q.Get("model"),
+		Status:          q.Get("status"),
+		IngressProtocol: q.Get("ingress_protocol"),
+		Scope:           &scope,
+		Limit:           parseIntQuery(q.Get("limit"), 50),
+		Offset:          parseIntQuery(q.Get("offset"), 0),
+	}
+	if rawUID := q.Get("user_id"); rawUID != "" {
+		uid, ok := parseUUID(rawUID)
+		if !ok {
+			return filter, false
+		}
+		filter.UserID = &uid
+	}
+	if rawKID := q.Get("api_key_id"); rawKID != "" {
+		kid, ok := parseUUID(rawKID)
+		if !ok {
+			return filter, false
+		}
+		filter.APIKeyID = &kid
+	}
+	if rawGID := q.Get("policy_group_id"); rawGID != "" {
+		gid, ok := parseUUID(rawGID)
+		if !ok {
+			return filter, false
+		}
+		filter.PolicyGroupID = &gid
+	}
+	if rawPID := q.Get("provider_instance_id"); rawPID != "" {
+		pid, ok := parseUUID(rawPID)
+		if !ok {
+			return filter, false
+		}
+		filter.ProviderInstanceID = &pid
+	}
+	if rawBYOK := strings.TrimSpace(q.Get("is_byok")); rawBYOK == "true" || rawBYOK == "false" {
+		b := rawBYOK == "true"
+		filter.IsBYOK = &b
+	}
+	if rawIncDel := strings.TrimSpace(q.Get("include_soft_deleted")); rawIncDel == "false" {
+		b := false
+		filter.IncludeSoftDeleted = &b
+	}
+	if rawMin := strings.TrimSpace(q.Get("min_cost_usd")); rawMin != "" {
+		if v, err := strconv.ParseFloat(rawMin, 64); err == nil && v >= 0 {
+			nano := int64(v * float64(domain.NanoUSDPerUSD))
+			filter.MinCostNanoUSD = &nano
+		}
+	}
+	if rawMax := strings.TrimSpace(q.Get("max_cost_usd")); rawMax != "" {
+		if v, err := strconv.ParseFloat(rawMax, 64); err == nil && v >= 0 {
+			nano := int64(v * float64(domain.NanoUSDPerUSD))
+			filter.MaxCostNanoUSD = &nano
+		}
+	}
+	if from := parseTimeQuery(q.Get("from")); from != nil {
+		filter.From = from
+	}
+	if to := parseTimeQuery(q.Get("to")); to != nil {
+		filter.To = to
+	}
+	if sid := strings.TrimSpace(q.Get("session_id")); sid != "" {
+		filter.SessionID = sid
+	}
+	return filter, true
+}
+
+func (h *AdminHandlers) LogSessions(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	scope := metadataScopeForActor(actor)
+	filter, ok := adminLogFilterFromQuery(r.URL.Query(), scope)
+	if !ok {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid filter parameter")
+		return
+	}
+	items, total, err := h.logs.ListAdminSessions(r.Context(), filter, filter.Limit, filter.Offset)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions":  items,
+		"total":     total,
+		"scope_all": scope.AllowAll,
+	})
+}
+
+func (h *AdminHandlers) LogSessionDetail(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	metadataScope := metadataScopeForActor(actor)
+	bodyScope := bodyScopeForActor(actor)
+	sessionID := strings.TrimSpace(chi.URLParam(r, "sessionId"))
+	if sessionID == "" {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "session_id is required")
+		return
+	}
+	q := r.URL.Query()
+	q.Set("limit", "200")
+	q.Set("offset", "0")
+	filter, ok := adminLogFilterFromQuery(q, metadataScope)
+	if !ok {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid filter parameter")
+		return
+	}
+	filter.SessionID = sessionID
+	filter.Limit = 200
+	filter.Offset = 0
+	items, _, err := h.logs.ListAdminLogs(r.Context(), filter)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+		items[i], items[j] = items[j], items[i]
+	}
+
+	transcript := []logging.ConversationMessage{}
+	bodyReads := 0
+	canViewBody := bodyScope.AllowAll || len(bodyScope.AllowedGroupIDs) > 0
+	if canViewBody && h.recorder != nil {
+		for _, item := range items {
+			if !item.BodyLogged || item.BodyObjectKey == "" || item.BodyExpiredAt != nil || item.BodyHardDeletedAt != nil {
+				continue
+			}
+			meta, merr := h.logs.GetAdminLogByIDScoped(r.Context(), item.ID, bodyScope)
+			if merr != nil || !meta.BodyLogged || meta.BodyObjectKey == "" {
+				continue
+			}
+			payload, lerr := h.recorder.Load(r.Context(), meta.BodyObjectKey)
+			if lerr != nil {
+				continue
+			}
+			msgs := logging.ExtractConversationMessages(item.IngressProtocol, payload.RequestBody, payload.ResponseBody, payload.CanonicalJSON)
+			transcript = logging.MergeConversationTranscript(transcript, msgs)
+			bodyReads++
+		}
+		if bodyReads > 0 {
+			_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "log.admin_body_view", "conversation_session", sessionID, map[string]any{
+				"session_id":    sessionID,
+				"body_count":    bodyReads,
+				"scoped_access": !bodyScope.AllowAll,
+			})
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session_id":        sessionID,
+		"logs":              items,
+		"transcript":        transcript,
+		"body_view_allowed": canViewBody,
+		"scope_all":         metadataScope.AllowAll,
 	})
 }
 

@@ -816,6 +816,9 @@ func (h *MeHandlers) Logs(w http.ResponseWriter, r *http.Request) {
 	if to := parseTimeQuery(q.Get("to")); to != nil {
 		filter.To = to
 	}
+	if sid := strings.TrimSpace(q.Get("session_id")); sid != "" {
+		filter.SessionID = sid
+	}
 
 	items, total, err := h.logs.ListUserLogs(r.Context(), user.ID, filter)
 	if err != nil {
@@ -825,6 +828,124 @@ func (h *MeHandlers) Logs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"logs":  items,
 		"total": total,
+	})
+}
+
+func userLogFilterFromQuery(q url.Values) (repository.LogFilter, bool) {
+	filter := repository.LogFilter{
+		Model:           q.Get("model"),
+		Status:          q.Get("status"),
+		IngressProtocol: q.Get("ingress_protocol"),
+		Limit:           parseIntQuery(q.Get("limit"), 50),
+		Offset:          parseIntQuery(q.Get("offset"), 0),
+	}
+	if rawKeyID := q.Get("api_key_id"); rawKeyID != "" {
+		id, ok := parseUUID(rawKeyID)
+		if !ok {
+			return filter, false
+		}
+		filter.APIKeyID = &id
+	}
+	if rawBYOK := strings.TrimSpace(q.Get("is_byok")); rawBYOK == "true" || rawBYOK == "false" {
+		b := rawBYOK == "true"
+		filter.IsBYOK = &b
+	}
+	if origin := strings.TrimSpace(q.Get("origin")); origin == "playground" || origin == "api_key" {
+		noKey := origin == "playground"
+		filter.NoAPIKey = &noKey
+	}
+	if from := parseTimeQuery(q.Get("from")); from != nil {
+		filter.From = from
+	}
+	if to := parseTimeQuery(q.Get("to")); to != nil {
+		filter.To = to
+	}
+	if sid := strings.TrimSpace(q.Get("session_id")); sid != "" {
+		filter.SessionID = sid
+	}
+	return filter, true
+}
+
+func (h *MeHandlers) LogSessions(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	cfg, err := h.settings.GetTyped(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	effLog := logging.Evaluate(cfg, *user.PolicyGroup, user)
+	if !effLog.SelfUsageAllowed {
+		writeJSONError(w, http.StatusForbidden, "usage_view_disabled", "Self usage viewing is disabled by policy")
+		return
+	}
+	filter, ok := userLogFilterFromQuery(r.URL.Query())
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Resource not found")
+		return
+	}
+	items, total, err := h.logs.ListUserSessions(r.Context(), user.ID, filter, filter.Limit, filter.Offset)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions": items,
+		"total":    total,
+	})
+}
+
+func (h *MeHandlers) LogSessionDetail(w http.ResponseWriter, r *http.Request) {
+	user, _ := UserFromContext(r.Context())
+	cfg, err := h.settings.GetTyped(r.Context())
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	effLog := logging.Evaluate(cfg, *user.PolicyGroup, user)
+	if !effLog.SelfUsageAllowed {
+		writeJSONError(w, http.StatusForbidden, "usage_view_disabled", "Self usage viewing is disabled by policy")
+		return
+	}
+	sessionID := strings.TrimSpace(chi.URLParam(r, "sessionId"))
+	if sessionID == "" {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", "session_id is required")
+		return
+	}
+	filter := repository.LogFilter{SessionID: sessionID, Limit: 200}
+	items, _, err := h.logs.ListUserLogs(r.Context(), user.ID, filter)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	// Chronological order for transcript assembly.
+	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+		items[i], items[j] = items[j], items[i]
+	}
+
+	transcript := []logging.ConversationMessage{}
+	if effLog.SelfViewAllowed && h.recorder != nil {
+		for _, item := range items {
+			if !item.BodyLogged || item.BodyExpired {
+				continue
+			}
+			meta, merr := h.logs.GetUserLogForBody(r.Context(), item.ID, user.ID)
+			if merr != nil || !meta.BodyLogged || meta.BodyObjectKey == "" {
+				continue
+			}
+			payload, lerr := h.recorder.Load(r.Context(), meta.BodyObjectKey)
+			if lerr != nil {
+				continue
+			}
+			msgs := logging.ExtractConversationMessages(item.Ingress, payload.RequestBody, payload.ResponseBody, payload.CanonicalJSON)
+			transcript = logging.MergeConversationTranscript(transcript, msgs)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session_id":        sessionID,
+		"logs":              items,
+		"transcript":        transcript,
+		"body_view_allowed": effLog.SelfViewAllowed,
 	})
 }
 

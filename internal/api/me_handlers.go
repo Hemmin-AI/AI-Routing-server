@@ -917,8 +917,17 @@ func (h *MeHandlers) LogSessionDetail(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "validation_error", "session_id is required")
 		return
 	}
-	filter := repository.LogFilter{SessionID: sessionID, Limit: 200}
-	items, _, err := h.logs.ListUserLogs(r.Context(), user.ID, filter)
+	q := r.URL.Query()
+	filter, ok := userLogFilterFromQuery(q)
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Resource not found")
+		return
+	}
+	limit, offset := parseSessionDetailPage(q)
+	filter.SessionID = sessionID
+	filter.Limit = limit
+	filter.Offset = offset
+	items, total, err := h.logs.ListUserLogs(r.Context(), user.ID, filter)
 	if err != nil {
 		mapDomainError(w, err)
 		return
@@ -952,6 +961,10 @@ func (h *MeHandlers) LogSessionDetail(w http.ResponseWriter, r *http.Request) {
 		"logs":              items,
 		"transcript":        transcript,
 		"body_view_allowed": effLog.SelfViewAllowed,
+		"has_more":          int64(offset+len(items)) < total,
+		"total":             total,
+		"limit":             limit,
+		"offset":            offset,
 	})
 }
 
@@ -1041,6 +1054,28 @@ func buildDisplaySettings(cfg domain.SystemSettings) map[string]any {
 		"effective_exchange_rate": rate,
 		"timezone":                cfg.Timezone,
 	}
+}
+
+const (
+	sessionDetailDefaultLimit = 20
+	sessionDetailMaxLimit     = 50
+)
+
+// parseSessionDetailPage normalizes session detail pagination params so the
+// dialog can fetch conversation turns incrementally (newest page first).
+func parseSessionDetailPage(q url.Values) (limit, offset int) {
+	limit = parseIntQuery(q.Get("limit"), sessionDetailDefaultLimit)
+	if limit <= 0 {
+		limit = sessionDetailDefaultLimit
+	}
+	if limit > sessionDetailMaxLimit {
+		limit = sessionDetailMaxLimit
+	}
+	offset = parseIntQuery(q.Get("offset"), 0)
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
 }
 
 func parseIntQuery(raw string, fallback int) int {

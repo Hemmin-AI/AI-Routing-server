@@ -140,6 +140,10 @@ export interface ConversationSessionDetail {
   logs: UserLogEntry[];
   transcript: ConversationMessage[];
   body_view_allowed: boolean;
+  has_more: boolean;
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface AdminOverviewTotals {
@@ -932,8 +936,10 @@ export const api = {
     request<{ logs: UserLogEntry[]; total: number }>(`/me/logs?${params.toString()}`),
   myLogSessions: (params: URLSearchParams) =>
     request<{ sessions: SessionSummary[]; total: number }>(`/me/logs/sessions?${params.toString()}`),
-  myLogSessionDetail: (sessionId: string) =>
-    request<ConversationSessionDetail>(`/me/logs/sessions/${encodeURIComponent(sessionId)}`),
+  myLogSessionDetail: (sessionId: string, params?: URLSearchParams) =>
+    request<ConversationSessionDetail>(
+      `/me/logs/sessions/${encodeURIComponent(sessionId)}${params && params.toString() ? `?${params.toString()}` : ''}`,
+    ),
   myLogBody: (id: string) =>
     request<{ log?: UserLogEntry; body: StoredConversationPayload }>(`/me/logs/${id}/body`),
   softDeleteMyLog: (id: string) => request<{ ok: boolean }>(`/me/logs/${id}`, { method: 'DELETE' }),

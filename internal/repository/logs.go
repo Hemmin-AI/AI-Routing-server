@@ -148,7 +148,7 @@ func (r *LogRepo) ListUserLogs(ctx context.Context, sessionUserID uuid.UUID, f L
 		FROM request_logs l
 		LEFT JOIN api_keys k ON k.id = l.api_key_id
 		%s
-		ORDER BY l.created_at DESC
+		ORDER BY l.created_at DESC, l.id DESC
 		LIMIT $%d OFFSET $%d
 	`, whereSQL, len(args)+1, len(args)+2)
 
@@ -330,7 +330,7 @@ func (r *LogRepo) ListAdminLogs(ctx context.Context, f LogFilter) ([]domain.Requ
 		LEFT JOIN users u ON u.id = l.user_id
 		LEFT JOIN api_keys k ON k.id = l.api_key_id
 		%s
-		ORDER BY l.created_at DESC
+		ORDER BY l.created_at DESC, l.id DESC
 		LIMIT $%d OFFSET $%d
 	`, whereSQL, len(args)+1, len(args)+2)
 

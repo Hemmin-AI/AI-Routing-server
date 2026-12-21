@@ -12,6 +12,7 @@ import (
 )
 
 func TestPostUpdateWebhook(t *testing.T) {
+	t.Setenv("UPDATE_WEBHOOK_ALLOWED_PRIVATE_CIDRS", "127.0.0.1/32,::1/128")
 	var got map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {

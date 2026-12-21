@@ -6,7 +6,6 @@ import {
   api,
   APIError,
   type APIKey,
-  type ConversationSessionDetail,
   type SessionSummary,
   type StoredConversationPayload,
   type UserLogEntry,
@@ -25,8 +24,7 @@ import { Button } from '@/components/ui/button';
 import { Alert } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ConversationBodyDialog } from '@/components/ConversationBodyDialog';
-import { ConversationTranscript } from '@/components/ConversationTranscript';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { SessionDetailDialog } from '@/components/SessionDetailDialog';
 import { EmptyState } from '@/components/EmptyState';
 
 const PAGE_SIZE = 50;
@@ -82,9 +80,7 @@ export function UsageLogsPage() {
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const sessionsSeqRef = useRef(0);
   const [sessionDetailOpen, setSessionDetailOpen] = useState(false);
-  const [sessionDetail, setSessionDetail] = useState<ConversationSessionDetail | null>(null);
-  const [sessionDetailLoading, setSessionDetailLoading] = useState(false);
-  const [sessionDetailError, setSessionDetailError] = useState('');
+  const [sessionDetailSessionId, setSessionDetailSessionId] = useState('');
 
   useEffect(() => {
     api.myKeys().then((r) => setKeys(r.keys)).catch(() => {});
@@ -157,20 +153,20 @@ export function UsageLogsPage() {
     }
   }, [viewMode, loadSessions]);
 
-  const openSessionDetail = async (sessionId: string) => {
+  const openSessionDetail = (sessionId: string) => {
+    setSessionDetailSessionId(sessionId);
     setSessionDetailOpen(true);
-    setSessionDetailLoading(true);
-    setSessionDetailError('');
-    setSessionDetail(null);
-    try {
-      const res = await api.myLogSessionDetail(sessionId);
-      setSessionDetail(res);
-    } catch (err) {
-      setSessionDetailError(err instanceof APIError ? err.message : 'Failed to load session');
-    } finally {
-      setSessionDetailLoading(false);
-    }
   };
+
+  const loadSessionPage = useCallback(
+    async (offset: number, limit: number) => {
+      const params = new URLSearchParams();
+      params.set('limit', String(limit));
+      params.set('offset', String(offset));
+      return api.myLogSessionDetail(sessionDetailSessionId, params);
+    },
+    [sessionDetailSessionId],
+  );
 
   const loadStats = useCallback(async () => {
     const seq = ++statsSeqRef.current;
@@ -585,7 +581,7 @@ export function UsageLogsPage() {
                     <TableRow
                       key={sess.session_id}
                       className="cursor-pointer"
-                      onClick={() => void openSessionDetail(sess.session_id)}
+                      onClick={() => openSessionDetail(sess.session_id)}
                     >
                       <TableCell className="text-xs">
                         <div className="font-mono">{sess.session_id}</div>
@@ -618,7 +614,7 @@ export function UsageLogsPage() {
                           size="sm"
                           onClick={(e) => {
                             e.stopPropagation();
-                            void openSessionDetail(sess.session_id);
+                            openSessionDetail(sess.session_id);
                           }}
                         >
                           <MessagesSquare className="h-3.5 w-3.5" />
@@ -691,7 +687,7 @@ export function UsageLogsPage() {
                           type="button"
                           className="ml-1.5 inline-flex max-w-[140px] truncate rounded border px-1.5 py-0.5 align-middle font-sans text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
                           title={`${t('logs.sessionId')}: ${l.session_id}`}
-                          onClick={() => void openSessionDetail(l.session_id!)}
+                          onClick={() => openSessionDetail(l.session_id!)}
                         >
                           {l.session_id.slice(0, 14)}
                           {l.session_id.length > 14 ? '…' : ''}
@@ -823,81 +819,18 @@ export function UsageLogsPage() {
         </CardContent>
       </Card>
 
-      <Dialog open={sessionDetailOpen} onOpenChange={setSessionDetailOpen}>
-        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>{t('logs.sessionDetailTitle')}</DialogTitle>
-            <DialogDescription className="font-mono break-all">
-              {sessionDetail?.session_id || ''}
-            </DialogDescription>
-          </DialogHeader>
-          {sessionDetailLoading && (
-            <div className="text-sm text-muted-foreground py-4">{t('common.loading')}</div>
-          )}
-          {sessionDetailError && <Alert variant="destructive">{sessionDetailError}</Alert>}
-          {sessionDetail && !sessionDetailLoading && (
-            <div className="space-y-4">
-              <div>
-                <div className="mb-1 text-xs font-semibold uppercase text-muted-foreground">
-                  {t('logs.sessionTranscript')}
-                </div>
-                <div className="mb-2 text-[11px] text-muted-foreground">{t('logs.sessionTranscriptNote')}</div>
-                <ConversationTranscript messages={sessionDetail.transcript} />
-              </div>
-              <div>
-                <div className="mb-1 text-xs font-semibold uppercase text-muted-foreground">
-                  {t('logs.sessionRequestsTitle')} ({sessionDetail.logs.length})
-                </div>
-                <div className="space-y-1.5">
-                  {sessionDetail.logs.map((l) => (
-                    <div
-                      key={l.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="font-mono font-medium truncate">{l.requested_model}</div>
-                        <div className="text-[11px] text-muted-foreground">
-                          {formatDateTime(l.created_at)} · {l.api_key_name || t('logs.originPlayground')}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        <span className="text-muted-foreground">
-                          {formatTokens(l.total_tokens)} tok
-                        </span>
-                        <span className="text-muted-foreground">
-                          {t('logs.cacheColumn')}: {formatTokens(l.cache_read_tokens || 0)} /{' '}
-                          {formatTokens(l.cache_write_tokens || 0)}
-                        </span>
-                        <Badge variant={l.status === 'success' ? 'success' : 'destructive'}>
-                          {formatLogStatusLabel(t, l.status)}
-                        </Badge>
-                        {l.body_logged && effectiveLogging?.self_view_allowed && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => {
-                              setSessionDetailOpen(false);
-                              void openBody(l.id, l);
-                            }}
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-          <div className="flex justify-end pt-2">
-            <Button variant="outline" onClick={() => setSessionDetailOpen(false)}>
-              {t('common.close')}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <SessionDetailDialog
+        open={sessionDetailOpen}
+        onOpenChange={setSessionDetailOpen}
+        sessionId={sessionDetailSessionId}
+        loadPage={loadSessionPage}
+        canViewBody={Boolean(effectiveLogging?.self_view_allowed)}
+        onOpenBody={(l) => {
+          setSessionDetailOpen(false);
+          void openBody(l.id, l);
+        }}
+        keyFallback={t('logs.originPlayground')}
+      />
 
       <ConversationBodyDialog
         open={bodyOpen}

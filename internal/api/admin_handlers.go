@@ -1995,17 +1995,16 @@ func (h *AdminHandlers) LogSessionDetail(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	q := r.URL.Query()
-	q.Set("limit", "200")
-	q.Set("offset", "0")
 	filter, ok := adminLogFilterFromQuery(q, metadataScope)
 	if !ok {
 		writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid filter parameter")
 		return
 	}
+	limit, offset := parseSessionDetailPage(q)
 	filter.SessionID = sessionID
-	filter.Limit = 200
-	filter.Offset = 0
-	items, _, err := h.logs.ListAdminLogs(r.Context(), filter)
+	filter.Limit = limit
+	filter.Offset = offset
+	items, total, err := h.logs.ListAdminLogs(r.Context(), filter)
 	if err != nil {
 		mapDomainError(w, err)
 		return
@@ -2049,6 +2048,10 @@ func (h *AdminHandlers) LogSessionDetail(w http.ResponseWriter, r *http.Request)
 		"transcript":        transcript,
 		"body_view_allowed": canViewBody,
 		"scope_all":         metadataScope.AllowAll,
+		"has_more":          int64(offset+len(items)) < total,
+		"total":             total,
+		"limit":             limit,
+		"offset":            offset,
 	})
 }
 

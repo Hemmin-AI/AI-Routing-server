@@ -4,6 +4,7 @@ package backup
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -13,10 +14,58 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const backupPrefix = "ai-routing-server_"
+
+// validateBackupDirectory rejects symlinked directories, requires the target to
+// be a real directory, and when running as root requires it to be root-owned
+// and not writable by group/other (mitigates symlink attacks by the service user).
+func validateBackupDirectory(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("stat backup directory: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("backup directory %s is not a real directory", dir)
+	}
+	if os.Geteuid() == 0 {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
+			return fmt.Errorf("backup directory %s must be owned by root when running as root", dir)
+		}
+		if info.Mode().Perm()&0077 != 0 {
+			return fmt.Errorf("backup directory %s must not be writable or accessible by group/other", dir)
+		}
+	}
+	return nil
+}
+
+// openNoFollowTemp creates a temp file in dir with O_EXCL|O_NOFOLLOW so a
+// pre-planted symlink cannot redirect the write.
+func openNoFollowTemp(dir, pattern string) (*os.File, error) {
+	prefix, suffix, _ := strings.Cut(pattern, "*")
+	for i := 0; i < 16; i++ {
+		name := prefix + randomHex(8) + suffix
+		path := filepath.Join(dir, name)
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
+		if err == nil {
+			return f, nil
+		}
+		if os.IsExist(err) {
+			continue
+		}
+		return nil, err
+	}
+	return nil, fmt.Errorf("could not create unique temporary file")
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
 
 // BackupOptions controls a backup run.
 type BackupOptions struct {
@@ -52,6 +101,9 @@ func Backup(ctx context.Context, databaseURL string, opts BackupOptions) (Backup
 	if err := os.MkdirAll(opts.Directory, 0700); err != nil {
 		return BackupResult{}, fmt.Errorf("create backup directory: %w", err)
 	}
+	if err := validateBackupDirectory(opts.Directory); err != nil {
+		return BackupResult{}, err
+	}
 
 	now := time.Now().UTC()
 	finalPath := filepath.Join(opts.Directory, fmt.Sprintf("%s%s.dump", backupPrefix, now.Format("20060102T150405Z")))
@@ -59,7 +111,7 @@ func Backup(ctx context.Context, databaseURL string, opts BackupOptions) (Backup
 		finalPath = filepath.Join(opts.Directory, fmt.Sprintf("%s%s.dump", backupPrefix, now.Format("20060102T150405.000000000Z")))
 	}
 
-	tmp, err := os.CreateTemp(opts.Directory, ".ai-routing-backup-*.tmp")
+	tmp, err := openNoFollowTemp(opts.Directory, ".ai-routing-backup-*.tmp")
 	if err != nil {
 		return BackupResult{}, fmt.Errorf("create temporary backup file: %w", err)
 	}
@@ -199,8 +251,18 @@ func writeChecksumSidecar(path string) (string, error) {
 		return "", err
 	}
 	content := fmt.Sprintf("%s  %s\n", checksum, filepath.Base(path))
-	tmp := path + ".sha256.tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0600); err != nil {
+	tmpFile, err := openNoFollowTemp(filepath.Dir(path), ".ai-routing-sidecar-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("write checksum sidecar: %w", err)
+	}
+	tmp := tmpFile.Name()
+	if _, err := tmpFile.WriteString(content); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("write checksum sidecar: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return "", fmt.Errorf("write checksum sidecar: %w", err)
 	}
 	if err := os.Rename(tmp, path+".sha256"); err != nil {

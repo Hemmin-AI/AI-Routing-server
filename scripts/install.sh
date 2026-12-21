@@ -82,6 +82,8 @@ Environment variables:
   LISTEN_ADDR              Listen address written to env file (default: :8080)
   ADMIN_LISTEN_ADDR        Optional admin listener address
   SECURE_COOKIES           Optional boolean for HTTPS deployments
+  TRUSTED_PROXY_CIDRS      Optional comma-separated CIDRs of reverse proxies
+  PUBLIC_BASE_URL          Optional public base URL for invite/SSO links
   SHUTDOWN_TIMEOUT         Optional graceful shutdown timeout (default: 30s)
   UPDATE_CHECK_ENABLED     Optional automatic release check toggle (default: true)
   UPDATE_CHECK_INTERVAL    Optional release check interval (default: 24h)
@@ -378,6 +380,12 @@ if [ "$USE_SYSTEMD" -eq 1 ]; then
       if [ -n "${SECURE_COOKIES:-}" ]; then
         printf 'SECURE_COOKIES=%s\n' "$SECURE_COOKIES"
       fi
+      if [ -n "${TRUSTED_PROXY_CIDRS:-}" ]; then
+        printf 'TRUSTED_PROXY_CIDRS=%s\n' "$TRUSTED_PROXY_CIDRS"
+      fi
+      if [ -n "${PUBLIC_BASE_URL:-}" ]; then
+        printf 'PUBLIC_BASE_URL=%s\n' "$PUBLIC_BASE_URL"
+      fi
       if [ -n "${SHUTDOWN_TIMEOUT:-}" ]; then
         printf 'SHUTDOWN_TIMEOUT=%s\n' "$SHUTDOWN_TIMEOUT"
       fi
@@ -406,7 +414,8 @@ if [ "$USE_SYSTEMD" -eq 1 ]; then
 
   UPDATER_SERVICE="ai-routing-updater"
   UPDATER_STATE_DIR="/var/lib/${UPDATER_SERVICE}"
-  mkdir -p "$UPDATER_STATE_DIR"
+  UPDATER_BACKUP_DIR="${UPDATER_STATE_DIR}/backups"
+  install -d -m 0700 -o root -g root "$UPDATER_BACKUP_DIR"
 
   UPDATER_UNIT_PATH="/etc/systemd/system/${UPDATER_SERVICE}.service"
   cat > "$UPDATER_UNIT_PATH" <<UNIT
@@ -418,7 +427,8 @@ Before=${SERVICE_NAME}.service
 
 [Service]
 Type=simple
-ExecStart=${UPDATER_EXEC} --bin ${BIN_PATH} --env-file ${ENV_FILE} --service ${SERVICE_NAME} --backup-dir ${STATE_DIR}/backups --state-file ${UPDATER_STATE_DIR}/state.json
+EnvironmentFile=${ENV_FILE}
+ExecStart=${UPDATER_EXEC} --bin ${BIN_PATH} --env-file ${ENV_FILE} --service ${SERVICE_NAME} --backup-dir ${UPDATER_BACKUP_DIR} --state-file ${UPDATER_STATE_DIR}/state.json
 Restart=always
 RestartSec=5
 RuntimeDirectory=ai-routing-updater
@@ -442,11 +452,11 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=${ENV_FILE}
-ExecStart=${BIN_PATH} backup --dir ${STATE_DIR}/backups --keep 7
+ExecStart=${BIN_PATH} backup --dir ${UPDATER_BACKUP_DIR} --keep 7
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=${STATE_DIR}
+ReadWritePaths=${STATE_DIR} ${UPDATER_BACKUP_DIR}
 UNIT
   cat > "$BACKUP_TIMER_PATH" <<UNIT
 [Unit]

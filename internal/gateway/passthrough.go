@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
@@ -26,13 +28,15 @@ import (
 )
 
 const maxGatewayRequestBodyBytes = 32 << 20 // 32 MiB
+const defaultReservedOutputTokens = 4096
 
 type bodyRecordMeta struct {
-	Logged    bool
-	Reason    string
-	ObjectKey string
-	Masked    bool
-	ExpiresAt *time.Time
+	Logged     bool
+	Reason     string
+	ObjectKey  string
+	Masked     bool
+	ExpiresAt  *time.Time
+	ResponseID string
 }
 
 type Handler struct {
@@ -51,6 +55,7 @@ type Handler struct {
 	byokHTTPClient  *http.Client
 	upstreamTimeout time.Duration
 	byokPolicy      *netguard.Policy
+	providerPolicy  *netguard.Policy
 }
 
 // WithPhase2 attaches the Phase 2 conversation body recorder and Responses API state store.
@@ -89,6 +94,7 @@ func NewHandler(
 		rateLimiter:     rateLimiter,
 		upstreamTimeout: upstreamTimeout,
 		byokPolicy:      netguard.DefaultPolicy(),
+		providerPolicy:  netguard.DefaultPolicy(),
 	}
 	transport := &http.Transport{
 		MaxIdleConns:          200,
@@ -126,8 +132,19 @@ func (h *Handler) dialUpstream(ctx context.Context, network, addr string) (net.C
 		}
 		return policy.DialContext(ctx, network, addr)
 	}
-	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	return d.DialContext(ctx, network, addr)
+	policy := h.providerPolicy
+	if policy == nil {
+		policy = netguard.DefaultPolicy()
+	}
+	return policy.DialContext(ctx, network, addr)
+}
+
+// WithProviderAllowedPrivateCIDRs allows shared providers to dial additional
+// private CIDRs (operator-controlled allowlist, primarily for internal
+// gateways and tests). Production keeps the strict public-only policy.
+func (h *Handler) WithProviderAllowedPrivateCIDRs(cidrs []string) *Handler {
+	h.providerPolicy = netguard.NewPolicy(cidrs)
+	return h
 }
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
@@ -272,6 +289,20 @@ func (h *Handler) HandlePassthrough(protocol, v1ResourcePath string, skipBilling
 	}
 }
 
+// invalidModelName rejects model names containing NUL/control characters or
+// invalid UTF-8 (PostgreSQL text columns cannot store NUL bytes).
+func invalidModelName(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if r == 0 || (r < 0x20 && r != '\t') || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func isCountTokensAction(actionOrPath string) bool {
 	return actionOrPath == "/messages/count_tokens" || actionOrPath == ":countTokens"
 }
@@ -363,6 +394,8 @@ type preparedAttempt struct {
 	responsesInstructions string
 	sessionID             string
 	sessionSource         string
+	byokReservedTokens    int64
+	byokReserveKeyID      uuid.UUID
 	httpErrStatus         int
 	httpErrType           string
 	httpErrCode           string
@@ -576,7 +609,9 @@ func (h *Handler) prepareAttempt(
 				}
 				// Upstream-native response IDs are kept intact so the Responses
 				// upstream can reference its own previous response directly.
-			} else if isLocalID {
+			} else {
+				// The response state is not owned by the caller (or expired). Do not
+				// forward an ID that belongs to another tenant to the shared upstream.
 				return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "previous_response_not_found", httpErrMsg: "Unknown or expired previous_response_id"}, false
 			}
 		}
@@ -763,6 +798,20 @@ func (h *Handler) executeResolved(
 		return
 	}
 
+	// Re-validate the API key and account state after the request body has been
+	// read so a revocation or disable during body upload is still enforced.
+	if !playground && h.authSvc != nil {
+		if rawKey := auth.ExtractAPIKey(r); rawKey != "" {
+			refreshedKey, refreshedUser, aerr := h.authSvc.AuthenticateAPIKey(r.Context(), rawKey)
+			if aerr != nil {
+				WriteProtocolError(w, ingressProtocol, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Invalid or inactive router API key")
+				return
+			}
+			key = refreshedKey
+			user = refreshedUser
+		}
+	}
+
 	requestedModel := pathModel
 	if requestedModel == "" {
 		if m, ok := jsonBody["model"].(string); ok {
@@ -778,6 +827,10 @@ func (h *Handler) executeResolved(
 	}
 	if resolveModel == "" {
 		WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "missing_model", "model field is required")
+		return
+	}
+	if invalidModelName(requestedModel) || invalidModelName(resolveModel) {
+		WriteProtocolError(w, ingressProtocol, http.StatusBadRequest, "invalid_request_error", "invalid_model", "model field contains invalid characters")
 		return
 	}
 
@@ -880,7 +933,13 @@ func (h *Handler) executeResolved(
 
 		// Billing / sub-limit check BEFORE contacting upstream
 		if !skipBilling && !playground {
-			inputTokens := max(int64(1), int64(len(bodyBytes)/4))
+			// Estimate from the actual outbound request so server-side history
+			// merged from previous_response_id is included.
+			estimateBody := bodyBytes
+			if len(prep.outboundBody) > len(estimateBody) {
+				estimateBody = prep.outboundBody
+			}
+			inputTokens := max(int64(1), int64(len(estimateBody)/4))
 			if prep.crossCanonReq != nil {
 				inputTokens = max(int64(1), EstimateTokens(prep.crossCanonReq))
 			}
@@ -888,7 +947,13 @@ func (h *Handler) executeResolved(
 			estTokens := inputTokens
 			if IsEmbeddingProtocol(ingressProtocol) {
 				estUsage = domain.UsageTokens{EmbeddingTokens: inputTokens}
-			} else if maxOut := requestedMaxOutputTokens(ingressProtocol, jsonBody, prep); maxOut > 0 {
+			} else {
+				maxOut := requestedMaxOutputTokens(ingressProtocol, jsonBody, prep)
+				if maxOut <= 0 {
+					// No client-supplied cap: reserve a conservative default output
+					// budget so the reservation covers typical generation.
+					maxOut = defaultReservedOutputTokens
+				}
 				estUsage.OutputTokens = maxOut
 				estTokens += maxOut
 			}
@@ -897,15 +962,31 @@ func (h *Handler) executeResolved(
 			if cand.IsBYOK {
 				// BYOK calls NEVER deduct group quota or personal top-up balance (docs/auth-and-accounts.md).
 				// Only enforce optional per-API-key sub-limit if the user set one on this router key.
-				if key.SubLimitMode == domain.SubLimitTokens && (key.UsedTokens >= key.SubLimitValue || key.UsedTokens+estTokens > key.SubLimitValue) {
+				if key.SubLimitMode == domain.SubLimitUSD {
+					// BYOK targets have no router pricing, so a per-key USD sub-limit
+					// cannot be accounted for; fail closed instead of allowing it.
 					releaseSharedReservation()
-					WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "API key token sub-limit exceeded")
+					WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "API key USD sub-limit cannot be enforced for BYOK requests")
 					return
 				}
-				if key.SubLimitMode == domain.SubLimitUSD && (key.UsedNanoUSD >= key.SubLimitValue || key.UsedNanoUSD+estUSD > key.SubLimitValue) {
-					releaseSharedReservation()
-					WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "API key USD sub-limit exceeded")
-					return
+				if key.SubLimitMode == domain.SubLimitTokens {
+					if h.keyRepo != nil && key.ID != uuid.Nil {
+						if rerr := h.keyRepo.ReserveSubLimit(r.Context(), key.ID, estTokens); rerr != nil {
+							releaseSharedReservation()
+							if errors.Is(rerr, domain.ErrQuotaExceeded) {
+								WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "API key token sub-limit exceeded")
+								return
+							}
+							WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "billing_error", "Failed to check API key sub-limit")
+							return
+						}
+						prep.byokReservedTokens = estTokens
+						prep.byokReserveKeyID = key.ID
+					} else if key.UsedTokens >= key.SubLimitValue || key.UsedTokens+estTokens > key.SubLimitValue {
+						releaseSharedReservation()
+						WriteProtocolError(w, ingressProtocol, http.StatusTooManyRequests, "rate_limit_error", "insufficient_quota", "API key token sub-limit exceeded")
+						return
+					}
 				}
 			} else {
 				// Re-estimate and refresh the shared reservation for every fallback
@@ -941,16 +1022,16 @@ func (h *Handler) executeResolved(
 		if cand.IsBYOK {
 			ctxUpstream = context.WithValue(ctxUpstream, ctxKeyBYOKNetwork{}, true)
 		}
-		var cancelUpstream context.CancelFunc
-		if !prep.isStreaming {
-			ctxUpstream, cancelUpstream = context.WithTimeout(ctxUpstream, h.upstreamTimeout)
-		}
+		// Apply an absolute timeout to both streaming and non-streaming upstream
+		// requests so a stream cannot stay in flight (or hold a reservation) forever.
+		ctxUpstream, cancelUpstream := context.WithTimeout(ctxUpstream, h.upstreamTimeout)
 
 		resp, doErr := h.doWithKeyPool(ctxUpstream, r, cand, cfg, prep.upstreamURL, prep.outboundBody)
 		if doErr != nil {
 			if cancelUpstream != nil {
 				cancelUpstream()
 			}
+			h.releaseBYOKReservation(prep)
 			lastNetErr = doErr
 			if idx < len(candidates)-1 {
 				fallbackAttempts++
@@ -965,6 +1046,7 @@ func (h *Handler) executeResolved(
 			if cancelUpstream != nil {
 				cancelUpstream()
 			}
+			h.releaseBYOKReservation(prep)
 			fallbackAttempts++
 			continue
 		}
@@ -1023,12 +1105,19 @@ func (h *Handler) executeResolved(
 		var capturedBuf bytes.Buffer
 		buf := make([]byte, 4096)
 		aborted := false
+		streamLimitExceeded := false
+		var streamedBytes int64
 
 		for {
 			n, readErr := winningResp.Body.Read(buf)
 			if n > 0 {
 				chunk := buf[:n]
+				streamedBytes += int64(n)
 				acc.Write(chunk)
+				if acc.Err() != nil {
+					streamLimitExceeded = true
+					break
+				}
 				if captureStream && capturedBuf.Len() < maxCapturedBodyBytes {
 					remaining := maxCapturedBodyBytes - capturedBuf.Len()
 					if len(chunk) > remaining {
@@ -1056,28 +1145,42 @@ func (h *Handler) executeResolved(
 		usageRes := acc.Finish()
 		status := "success"
 		errCode := ""
-		if aborted || r.Context().Err() != nil {
+		if streamLimitExceeded {
+			status = "error"
+			errCode = "upstream_stream_error"
+		} else if aborted || r.Context().Err() != nil {
 			status = "aborted"
 			if r.Context().Err() != nil {
 				errCode = "client_aborted"
 			}
 		}
+		if status == "aborted" && !usageRes.Known {
+			// Bill conservatively for output already streamed before the client
+			// disconnected rather than releasing the reservation at partial usage.
+			usageRes = estimateAbortedStreamUsage(max(int64(1), int64(len(bodyBytes)/4)), streamedBytes)
+		}
+		respStateID := ""
 		if !playground && status == "success" && ingressProtocol == domain.ProtocolOpenAIResponses && winningAttempt.passthroughCanon != nil && capturedBuf.Len() > 0 {
 			collector := NewStreamCollector("", requestedModel)
 			parseErr := streamParseOpenAIResponses(bytes.NewReader(capturedBuf.Bytes()), func(ev CanonicalStreamEvent) error {
-				collector.Observe(ev)
-				return nil
+				return collector.Observe(ev)
 			})
 			if parseErr != nil {
-				status = "error"
-				errCode = "upstream_stream_error"
-				var decodeErr *StreamDecodeError
-				if errors.As(parseErr, &decodeErr) {
-					errCode = "stream_parse_error"
+				if errors.Is(parseErr, ErrStreamLimitExceeded) {
+					status = "error"
+					errCode = "upstream_stream_error"
+				} else {
+					status = "error"
+					errCode = "upstream_stream_error"
+					var decodeErr *StreamDecodeError
+					if errors.As(parseErr, &decodeErr) {
+						errCode = "stream_parse_error"
+					}
 				}
 			} else {
 				cRes := collector.Result()
 				if cRes.ID != "" {
+					respStateID = cRes.ID
 					outItems := extractResponsesStreamOutputItems(capturedBuf.Bytes())
 					if len(outItems) == 0 {
 						outItems = responsesOutputItemsFromCanonical(cRes)
@@ -1086,19 +1189,26 @@ func (h *Handler) executeResolved(
 				}
 			}
 		}
-		h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, true, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), capturedBuf.String(), "", fallbackAttempts, session.ID, session.Source)
+		h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, true, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), capturedBuf.String(), "", fallbackAttempts, session.ID, session.Source, winningAttempt.byokReservedTokens, respStateID)
 		return
 	}
 
-	respBytes, readErr := io.ReadAll(winningResp.Body)
+	respBytes, readErr := readLimitedUpstreamBody(winningResp.Body)
 	if readErr != nil {
 		if activeReservation != nil {
 			_ = h.billingSvc.Settle(context.Background(), activeReservation, 0, 0, false)
+			h.releaseBYOKReservation(winningAttempt)
+		}
+		errStatus := "aborted"
+		errCode := "upstream_read_error"
+		if errors.Is(readErr, errUpstreamResponseTooLarge) {
+			errStatus = "error"
+			errCode = "upstream_response_too_large"
 		}
 		if !skipBilling && !playground {
-			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, "aborted", http.StatusBadGateway, "upstream_read_error", UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts, session.ID, session.Source)
+			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, errStatus, http.StatusBadGateway, errCode, UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts, session.ID, session.Source)
 		}
-		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_read_error", "Failed reading upstream response")
+		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", errCode, "Failed reading upstream response")
 		return
 	}
 
@@ -1108,11 +1218,13 @@ func (h *Handler) executeResolved(
 	status := "success"
 	errCode := ""
 	var usageRes UsageResult
+	respStateID := ""
 	if winningResp.StatusCode >= 200 && winningResp.StatusCode < 300 {
 		if !skipBilling && !playground {
 			usageRes = ParseNonStreamingUsage(ingressProtocol, respBytes)
 			if ingressProtocol == domain.ProtocolOpenAIResponses && winningAttempt.passthroughCanon != nil {
 				if cRes, derr := decodeOpenAIResponsesResponse(respBytes, requestedModel); derr == nil && cRes.ID != "" {
+					respStateID = cRes.ID
 					outItems := extractResponsesOutputItemsFromJSON(respBytes)
 					if len(outItems) == 0 {
 						outItems = responsesOutputItemsFromCanonical(cRes)
@@ -1125,7 +1237,15 @@ func (h *Handler) executeResolved(
 		status = "error"
 		errCode = fmt.Sprintf("upstream_http_%d", winningResp.StatusCode)
 	}
-	h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts, session.ID, session.Source)
+	h.finalizeCall(reqID, user.ID, key.ID, activeReservation, target, ingressProtocol, requestedModel, winningAttempt.isStreaming, status, winningResp.StatusCode, errCode, usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts, session.ID, session.Source, winningAttempt.byokReservedTokens, respStateID)
+}
+
+func (h *Handler) releaseBYOKReservation(prep *preparedAttempt) {
+	if prep == nil || prep.byokReservedTokens <= 0 || h.keyRepo == nil || prep.byokReserveKeyID == uuid.Nil {
+		return
+	}
+	_ = h.keyRepo.ReleaseSubLimit(context.Background(), prep.byokReserveKeyID, prep.byokReservedTokens)
+	prep.byokReservedTokens = 0
 }
 
 func (h *Handler) finalizeCall(
@@ -1151,6 +1271,8 @@ func (h *Handler) finalizeCall(
 	fallbackAttempts int,
 	sessionID string,
 	sessionSource string,
+	byokReservedTokens int64,
+	responseID string,
 ) {
 	if skipBilling {
 		return
@@ -1170,13 +1292,17 @@ func (h *Handler) finalizeCall(
 			_ = h.byokRepo.TouchLastUsed(context.Background(), *target.BYOKKeyID)
 		}
 		if h.keyRepo != nil {
-			_ = h.keyRepo.TouchUsageOnly(context.Background(), keyID, totalTokens, 0)
+			if byokReservedTokens > 0 {
+				_ = h.keyRepo.SettleSubLimit(context.Background(), keyID, byokReservedTokens, totalTokens)
+			} else {
+				_ = h.keyRepo.TouchUsageOnly(context.Background(), keyID, totalTokens, 0)
+			}
 		}
 	} else if reservation != nil {
 		_ = h.billingSvc.Settle(context.Background(), reservation, totalTokens, costNanoUSD, usageRes.Known)
 	}
 
-	meta := bodyRecordMeta{Reason: effectiveLog.Reason}
+	meta := bodyRecordMeta{Reason: effectiveLog.Reason, ResponseID: responseID}
 	if effectiveLog.ShouldLog && h.recorder != nil {
 		objKey, masked, expAt, err := h.recorder.Record(context.Background(), cfg, domain.StoredConversationPayload{
 			RequestID:       reqID,
@@ -1240,7 +1366,7 @@ func (h *Handler) recordRequestLog(
 		kID := keyID
 		apiKeyID = &kID
 	}
-	_ = h.logs.InsertRequestLog(context.Background(), domain.RequestLog{
+	entry := domain.RequestLog{
 		RequestID:          reqID,
 		UserID:             userID,
 		APIKeyID:           apiKeyID,
@@ -1276,7 +1402,26 @@ func (h *Handler) recordRequestLog(
 		FallbackAttempts:   fallbackAttempts,
 		SessionID:          sessionID,
 		SessionSource:      sessionSource,
-	})
+		ResponseID:         bodyMeta.ResponseID,
+	}
+	if err := h.logs.InsertRequestLog(context.Background(), entry); err != nil {
+		// A BYOK key deleted while the request was in flight breaks the foreign
+		// key on request_logs.byok_key_id; retry without the dangling reference so
+		// the log and usage record are not silently dropped.
+		if entry.BYOKKeyID != nil {
+			entry.BYOKKeyID = nil
+			err = h.logs.InsertRequestLog(context.Background(), entry)
+		}
+		if err != nil {
+			log.Printf("gateway: failed to insert request log %s: %v", reqID, err)
+			// Do not leave an orphaned conversation body when its log row could not be written.
+			if bodyMeta.ObjectKey != "" && h.recorder != nil {
+				if derr := h.recorder.Delete(context.Background(), bodyMeta.ObjectKey); derr != nil {
+					log.Printf("gateway: failed to delete orphaned body %s: %v", bodyMeta.ObjectKey, derr)
+				}
+			}
+		}
+	}
 }
 
 func buildUpstreamURL(baseURL, protocol, upstreamModelID, actionOrPath, rawQuery string) (string, error) {

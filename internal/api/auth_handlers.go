@@ -2,8 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -13,6 +15,14 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+)
+
+const (
+	ssoBindCookieName  = "air_sso_bind"
+	mfaBindCookieName  = "air_mfa_bind"
+	mfaTokenCookieName = "air_mfa_token"
+	mfaCookiePath      = "/api/auth"
+	mfaCookieTTL       = 10 * time.Minute
 )
 
 type AuthHandlers struct {
@@ -191,6 +201,7 @@ func (h *AuthHandlers) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res.MFARequired {
+		h.setMFAChallengeCookies(w, res.MFAToken, res.MFABindToken)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"mfa_required": true,
 			"mfa_token":    res.MFAToken,
@@ -213,11 +224,22 @@ func (h *AuthHandlers) VerifyLogin2FA(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid request payload")
 		return
 	}
-	bundle, err := h.authSvc.VerifyLogin2FA(r.Context(), req.MFAToken, req.Code)
+	mfaToken := strings.TrimSpace(req.MFAToken)
+	if mfaToken == "" {
+		if c, cerr := r.Cookie(mfaTokenCookieName); cerr == nil {
+			mfaToken = strings.TrimSpace(c.Value)
+		}
+	}
+	bindToken := ""
+	if c, cerr := r.Cookie(mfaBindCookieName); cerr == nil {
+		bindToken = c.Value
+	}
+	bundle, err := h.authSvc.VerifyLogin2FA(r.Context(), mfaToken, bindToken, req.Code)
 	if err != nil {
 		mapDomainError(w, err)
 		return
 	}
+	h.clearMFAChallengeCookies(w)
 	h.setSessionCookie(w, bundle.SessionToken, bundle.ExpiresAt)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":       bundle.User,
@@ -228,11 +250,12 @@ func (h *AuthHandlers) VerifyLogin2FA(w http.ResponseWriter, r *http.Request) {
 // OIDC SSO endpoints
 
 func (h *AuthHandlers) OIDCStart(w http.ResponseWriter, r *http.Request) {
-	targetURL, err := h.authSvc.StartOIDCLogin(r.Context(), requestOrigin(r))
+	targetURL, bindToken, err := h.authSvc.StartOIDCLogin(r.Context(), requestOrigin(r))
 	if err != nil {
 		http.Redirect(w, r, "/?sso_error="+url.QueryEscape(err.Error()), http.StatusFound)
 		return
 	}
+	h.setSSOBindCookie(w, bindToken)
 	http.Redirect(w, r, targetURL, http.StatusFound)
 }
 
@@ -248,13 +271,16 @@ func (h *AuthHandlers) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
-	res, err := h.authSvc.CompleteOIDCCallback(r.Context(), state, code)
+	bindToken := h.readSSOBindCookie(r)
+	h.clearSSOBindCookie(w)
+	res, err := h.authSvc.CompleteOIDCCallback(r.Context(), state, code, bindToken)
 	if err != nil {
 		http.Redirect(w, r, "/?sso_error="+url.QueryEscape(err.Error()), http.StatusFound)
 		return
 	}
 	if res.MFARequired {
-		http.Redirect(w, r, "/?mfa_token="+url.QueryEscape(res.MFAToken), http.StatusFound)
+		h.setMFAChallengeCookies(w, res.MFAToken, res.MFABindToken)
+		http.Redirect(w, r, "/?mfa_required=1", http.StatusFound)
 		return
 	}
 	h.setSessionCookie(w, res.Bundle.SessionToken, res.Bundle.ExpiresAt)
@@ -275,11 +301,12 @@ func (h *AuthHandlers) SAMLMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHandlers) SAMLStart(w http.ResponseWriter, r *http.Request) {
-	targetURL, err := h.authSvc.StartSAMLLogin(r.Context(), requestOrigin(r))
+	targetURL, bindToken, err := h.authSvc.StartSAMLLogin(r.Context(), requestOrigin(r))
 	if err != nil {
 		http.Redirect(w, r, "/?sso_error="+url.QueryEscape(err.Error()), http.StatusFound)
 		return
 	}
+	h.setSSOBindCookie(w, bindToken)
 	http.Redirect(w, r, targetURL, http.StatusFound)
 }
 
@@ -293,7 +320,9 @@ func (h *AuthHandlers) SAMLACS(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "validation_error", "SAMLResponse is required")
 		return
 	}
-	res, err := h.authSvc.CompleteSAMLACS(r.Context(), samlResp, requestOrigin(r))
+	bindToken := h.readSSOBindCookie(r)
+	h.clearSSOBindCookie(w)
+	res, err := h.authSvc.CompleteSAMLACS(r.Context(), samlResp, requestOrigin(r), bindToken)
 	if err != nil {
 		if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json") {
 			mapDomainError(w, err)
@@ -303,7 +332,8 @@ func (h *AuthHandlers) SAMLACS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res.MFARequired {
-		http.Redirect(w, r, "/?mfa_token="+url.QueryEscape(res.MFAToken), http.StatusFound)
+		h.setMFAChallengeCookies(w, res.MFAToken, res.MFABindToken)
+		http.Redirect(w, r, "/?mfa_required=1", http.StatusFound)
 		return
 	}
 	h.setSessionCookie(w, res.Bundle.SessionToken, res.Bundle.ExpiresAt)
@@ -313,17 +343,17 @@ func (h *AuthHandlers) SAMLACS(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandlers) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(SessionCookieName); err == nil && c.Value != "" {
 		_ = h.authSvc.Logout(r.Context(), c.Value)
+		http.SetCookie(w, &http.Cookie{
+			Name:     SessionCookieName,
+			Value:    "",
+			Path:     "/",
+			Expires:  time.Unix(0, 0),
+			MaxAge:   -1,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+			Secure:   h.secureCookies,
+		})
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookieName,
-		Value:    "",
-		Path:     "/",
-		Expires:  time.Unix(0, 0),
-		MaxAge:   -1,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   h.secureCookies,
-	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -339,13 +369,99 @@ func (h *AuthHandlers) setSessionCookie(w http.ResponseWriter, token string, exp
 	})
 }
 
+func (h *AuthHandlers) setShortCookie(w http.ResponseWriter, name, value string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     mfaCookiePath,
+		MaxAge:   int(mfaCookieTTL.Seconds()),
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   h.secureCookies,
+	})
+}
+
+func (h *AuthHandlers) clearShortCookie(w http.ResponseWriter, name string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    "",
+		Path:     mfaCookiePath,
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   h.secureCookies,
+	})
+}
+
+func (h *AuthHandlers) setSSOBindCookie(w http.ResponseWriter, token string) {
+	h.setShortCookie(w, ssoBindCookieName, token)
+}
+
+func (h *AuthHandlers) readSSOBindCookie(r *http.Request) string {
+	if c, err := r.Cookie(ssoBindCookieName); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+func (h *AuthHandlers) clearSSOBindCookie(w http.ResponseWriter) {
+	h.clearShortCookie(w, ssoBindCookieName)
+}
+
+func (h *AuthHandlers) setMFAChallengeCookies(w http.ResponseWriter, mfaToken, bindToken string) {
+	h.setShortCookie(w, mfaTokenCookieName, mfaToken)
+	h.setShortCookie(w, mfaBindCookieName, bindToken)
+}
+
+func (h *AuthHandlers) clearMFAChallengeCookies(w http.ResponseWriter) {
+	h.clearShortCookie(w, mfaTokenCookieName)
+	h.clearShortCookie(w, mfaBindCookieName)
+}
+
+func requestFromTrustedProxy(r *http.Request) bool {
+	raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXY_CIDRS"))
+	if raw == "" {
+		return false
+	}
+	remote := parseRemoteIP(r.RemoteAddr)
+	if remote == nil {
+		return false
+	}
+	for _, entry := range strings.Split(raw, ",") {
+		s := strings.TrimSpace(entry)
+		if s == "" {
+			continue
+		}
+		if !strings.Contains(s, "/") {
+			ip := net.ParseIP(s)
+			if ip == nil {
+				continue
+			}
+			if ip.To4() != nil {
+				s += "/32"
+			} else {
+				s += "/128"
+			}
+		}
+		if _, ipnet, err := net.ParseCIDR(s); err == nil && ipnet.Contains(remote) {
+			return true
+		}
+	}
+	return false
+}
+
 func requestOrigin(r *http.Request) string {
+	if base := strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL")); base != "" {
+		return strings.TrimRight(base, "/")
+	}
+	trustedProxy := requestFromTrustedProxy(r)
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if r.TLS != nil || (trustedProxy && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 		scheme = "https"
 	}
 	host := r.Host
-	if xfHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfHost != "" {
+	if xfHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfHost != "" && trustedProxy {
 		host = xfHost
 	}
 	if host == "" {

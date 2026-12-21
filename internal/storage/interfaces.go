@@ -33,13 +33,44 @@ type rateBucket struct {
 
 // MemoryRateLimiter is a thread-safe fixed-window in-memory RateLimiter.
 type MemoryRateLimiter struct {
-	mu      sync.Mutex
-	buckets map[string]rateBucket
+	mu        sync.Mutex
+	buckets   map[string]rateBucket
+	lastSweep time.Time
 }
+
+const (
+	maxRateLimiterBuckets    = 10000
+	rateLimiterSweepInterval = time.Second
+)
 
 // NewMemoryRateLimiter creates an in-memory RateLimiter.
 func NewMemoryRateLimiter() *MemoryRateLimiter {
 	return &MemoryRateLimiter{buckets: make(map[string]rateBucket)}
+}
+
+func (m *MemoryRateLimiter) sweepLocked(now time.Time) {
+	for k, b := range m.buckets {
+		if !now.Before(b.resetAt) {
+			delete(m.buckets, k)
+		}
+	}
+	// If the map is still over the cap after removing expired entries, evict
+	// the entries that expire soonest until the cap is respected.
+	for len(m.buckets) >= maxRateLimiterBuckets {
+		var evictKey string
+		var evictAt time.Time
+		first := true
+		for k, b := range m.buckets {
+			if first || b.resetAt.Before(evictAt) {
+				evictKey, evictAt, first = k, b.resetAt, false
+			}
+		}
+		if first {
+			break
+		}
+		delete(m.buckets, evictKey)
+	}
+	m.lastSweep = now
 }
 
 // Allow increments the counter for key within window and reports whether limit is respected.
@@ -52,12 +83,15 @@ func (m *MemoryRateLimiter) Allow(_ context.Context, key string, limit int, wind
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if len(m.buckets) > 10000 {
-		for k, b := range m.buckets {
-			if !now.Before(b.resetAt) {
-				delete(m.buckets, k)
-			}
+	if len(m.buckets) >= maxRateLimiterBuckets || now.Sub(m.lastSweep) >= rateLimiterSweepInterval {
+		if len(m.buckets) > 0 {
+			m.sweepLocked(now)
+		} else {
+			m.lastSweep = now
 		}
+	}
+	if _, exists := m.buckets[key]; !exists && len(m.buckets) >= maxRateLimiterBuckets {
+		m.sweepLocked(now)
 	}
 
 	b, ok := m.buckets[key]

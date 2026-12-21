@@ -9,11 +9,13 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/netguard"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/updatecheck"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/updater"
@@ -96,10 +98,22 @@ func sendUpdateEmails(
 	return sentAny
 }
 
+func updateWebhookPolicy() *netguard.Policy {
+	raw := strings.TrimSpace(os.Getenv("UPDATE_WEBHOOK_ALLOWED_PRIVATE_CIDRS"))
+	if raw == "" {
+		return netguard.DefaultPolicy()
+	}
+	return netguard.NewPolicy(strings.Split(raw, ","))
+}
+
 func postUpdateWebhook(ctx context.Context, webhookURL string, st updatecheck.Status) error {
 	parsed, err := url.Parse(webhookURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return fmt.Errorf("invalid webhook URL")
+	}
+	policy := updateWebhookPolicy()
+	if verr := policy.ValidateURL(webhookURL); verr != nil {
+		return fmt.Errorf("webhook URL rejected: %w", verr)
 	}
 	notes := st.ReleaseNotes
 	if len(notes) > 2000 {
@@ -124,7 +138,15 @@ func postUpdateWebhook(ctx context.Context, webhookURL string, st updatecheck.St
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "ai-routing-server/"+st.CurrentVersion)
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			DialContext: policy.DialContext,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

@@ -25,7 +25,7 @@ func RunCLI(args []string) error {
 	binPath := fs.String("bin", envStr("UPDATER_BIN_PATH", "/usr/local/bin/ai-routing-server"), "Managed server binary path")
 	envFile := fs.String("env-file", envStr("UPDATER_ENV_FILE", envStr("ENV_FILE", "/etc/ai-routing-server/ai-routing-server.env")), "Server systemd environment file")
 	serviceName := fs.String("service", envStr("UPDATER_SERVICE_NAME", "ai-routing-server"), "Managed systemd service name")
-	backupDir := fs.String("backup-dir", envStr("UPDATER_BACKUP_DIR", "/var/lib/ai-routing-server/backups"), "Pre-update backup directory")
+	backupDir := fs.String("backup-dir", envStr("UPDATER_BACKUP_DIR", "/var/lib/ai-routing-updater/backups"), "Pre-update backup directory")
 	backupKeep := fs.Int("backup-keep", envIntOr("BACKUP_KEEP", 5), "Number of pre-update backups to retain")
 	healthTimeout := fs.Duration("health-timeout", envDurationOr("UPDATE_HEALTH_TIMEOUT", 60*time.Second), "Readiness check timeout after restart")
 	repo := fs.String("repo", envStr("UPDATE_REPO", updatecheck.DefaultRepo), "GitHub owner/repo for releases")

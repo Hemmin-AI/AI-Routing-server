@@ -155,6 +155,12 @@ func main() {
 	gwHandler := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, rateLimiter, cfg.UpstreamTimeout).
 		WithPhase2(bodyRecorder, stateRepo, cipher).
 		WithPhase3(byokRepo, keyRepo)
+	if rawCIDRs := strings.TrimSpace(os.Getenv("PROVIDER_ALLOWED_PRIVATE_CIDRS")); rawCIDRs != "" {
+		gwHandler.WithProviderAllowedPrivateCIDRs(strings.Split(rawCIDRs, ","))
+	}
+	if rawCIDRs := strings.TrimSpace(os.Getenv("BYOK_ALLOWED_PRIVATE_CIDRS")); rawCIDRs != "" {
+		gwHandler.WithBYOKAllowedPrivateCIDRs(strings.Split(rawCIDRs, ","))
+	}
 
 	uiHandler, err := webui.Handler()
 	if err != nil {
@@ -162,6 +168,9 @@ func main() {
 	}
 
 	mw := api.NewMiddleware(authSvc, cfg.SecureCookies)
+	if cfg.SecureCookies && strings.TrimSpace(os.Getenv("TRUSTED_PROXY_CIDRS")) == "" {
+		log.Printf("WARNING: SECURE_COOKIES=true but TRUSTED_PROXY_CIDRS is not set; behind a reverse proxy every client shares one auth rate-limit bucket unless TRUSTED_PROXY_CIDRS is configured")
+	}
 	updateChecker := updatecheck.New(updatecheck.ConfigFromEnv())
 	if sysSettings, err := settingsRepo.GetTyped(ctx); err == nil {
 		status := updateChecker.Status()
@@ -247,7 +256,7 @@ func main() {
 	if !separateAdmin {
 		if sysCfg, serr := settingsRepo.GetTyped(ctx); serr == nil && sysCfg.AdminNetworkMode == domain.AdminNetworkSeparatePort && sysCfg.AdminSeparateAddr != "" {
 			if aerr := adminNetMgr.Apply(ctx, sysCfg.AdminNetworkMode, sysCfg.AdminSeparateAddr); aerr != nil {
-				log.Printf("WARNING: failed to bind saved admin_separate_addr %q: %v (keeping admin mounted on main listener)", sysCfg.AdminSeparateAddr, aerr)
+				log.Printf("ERROR: failed to bind saved admin_separate_addr %q: %v (admin endpoint fails closed until the dedicated listener is available)", sysCfg.AdminSeparateAddr, aerr)
 			}
 		}
 	}
@@ -256,6 +265,8 @@ func main() {
 		Addr:              cfg.ListenAddr,
 		Handler:           api.BuildMainRouter(deps, !separateAdmin),
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	errCh := make(chan error, 2)
@@ -272,6 +283,8 @@ func main() {
 			Addr:              cfg.AdminListenAddr,
 			Handler:           api.BuildAdminRouter(deps),
 			ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+			ReadTimeout:       30 * time.Second,
+			IdleTimeout:       60 * time.Second,
 		}
 		go func() {
 			log.Printf("AI-Routing-server Admin API listening separately on %s", cfg.AdminListenAddr)

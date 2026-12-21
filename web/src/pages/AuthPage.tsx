@@ -42,12 +42,15 @@ export function AuthPage() {
     const qs = new URLSearchParams(window.location.search);
     const inv = qs.get('invite');
     const ssoErr = qs.get('sso_error');
-    const mfa = qs.get('mfa_token');
+    const mfaPending = qs.get('mfa_required') === '1';
     if (ssoErr) {
       setError(ssoErr);
     }
-    if (mfa) {
-      setMfaToken(mfa);
+    if (mfaPending) {
+      // The MFA challenge token stays in an HttpOnly cookie set by the SSO
+      // callback; never read it from the URL query.
+      setMfaToken('__cookie__');
+      setMfaCode('');
     }
     if (inv) {
       setInviteCode(inv);
@@ -130,7 +133,10 @@ export function AuthPage() {
     const flow: 'login' | 'signup' | 'mfa' = mfaToken ? 'mfa' : effectiveMode === 'signup' ? 'signup' : 'login';
     try {
       if (mfaToken) {
-        await api.verifyLogin2FA({ mfa_token: mfaToken, code: mfaCode.trim() });
+        await api.verifyLogin2FA({
+          mfa_token: mfaToken === '__cookie__' ? '' : mfaToken,
+          code: mfaCode.trim(),
+        });
         setMfaToken('');
         setMfaCode('');
         window.history.replaceState({}, '', '/');

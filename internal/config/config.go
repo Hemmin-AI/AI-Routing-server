@@ -116,10 +116,12 @@ func parseMasterKey(raw string) ([]byte, string, error) {
 		}
 	}
 
-	sum := sha256.Sum256([]byte(raw))
-	warning := ""
-	if len(raw) < 32 {
-		warning = "MASTER_KEY is shorter than 32 bytes; using SHA-256 derived key — configure a 32-byte base64/hex key in production"
+	// Non-conforming long values (passphrases, placeholders) are rejected so a
+	// weak human-chosen key is not silently hashed into the master encryption key.
+	if len(raw) >= 32 {
+		return nil, "", errors.New("MASTER_KEY must decode to exactly 32 bytes as base64 or 64-character hex; a passphrase of 32+ characters is not accepted")
 	}
+	sum := sha256.Sum256([]byte(raw))
+	warning := "MASTER_KEY is shorter than 32 bytes; using SHA-256 derived key — configure a 32-byte base64/hex key in production"
 	return sum[:], warning, nil
 }

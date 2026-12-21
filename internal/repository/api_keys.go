@@ -5,6 +5,7 @@ import (
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -77,6 +78,20 @@ func (r *APIKeyRepo) GetByIDForUser(ctx context.Context, keyID, userID uuid.UUID
 	return k, mapPGError(err)
 }
 
+func (r *APIKeyRepo) GetByID(ctx context.Context, keyID uuid.UUID) (domain.APIKey, error) {
+	var k domain.APIKey
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, user_id, name, key_prefix, status, forced_model, byok_mode, sub_limit_mode, sub_limit_value,
+		       used_tokens, used_nano_usd, last_used_at, revoked_at, created_at
+		FROM api_keys
+		WHERE id = $1
+	`, keyID).Scan(
+		&k.ID, &k.UserID, &k.Name, &k.KeyPrefix, &k.Status, &k.ForcedModel, &k.BYOKMode, &k.SubLimitMode, &k.SubLimitValue,
+		&k.UsedTokens, &k.UsedNanoUSD, &k.LastUsedAt, &k.RevokedAt, &k.CreatedAt,
+	)
+	return k, mapPGError(err)
+}
+
 func (r *APIKeyRepo) GetActiveByHash(ctx context.Context, keyHash string) (domain.APIKey, error) {
 	var k domain.APIKey
 	err := r.pool.QueryRow(ctx, `
@@ -120,6 +135,62 @@ func (r *APIKeyRepo) UpdateOptionsWithBYOKForUser(ctx context.Context, keyID, us
 		return domain.APIKey{}, domain.ErrNotFound
 	}
 	return r.GetByIDForUser(ctx, keyID, userID)
+}
+
+// ReserveSubLimit atomically checks and reserves estimated usage against an
+// API key's token sub-limit. It returns domain.ErrQuotaExceeded when the limit
+// would be exceeded and domain.ErrUnauthorized when the key is not active.
+func (r *APIKeyRepo) ReserveSubLimit(ctx context.Context, keyID uuid.UUID, estTokens int64) error {
+	estTokens = max(int64(1), estTokens)
+	var id uuid.UUID
+	err := r.pool.QueryRow(ctx, `
+		UPDATE api_keys
+		SET reserved_tokens = reserved_tokens + $2
+		WHERE id = $1
+		  AND status = 'active'
+		  AND (
+		    sub_limit_mode IS DISTINCT FROM 'tokens'
+		    OR (used_tokens < sub_limit_value AND used_tokens + reserved_tokens + $2 <= sub_limit_value)
+		  )
+		RETURNING id
+	`, keyID, estTokens).Scan(&id)
+	if err == nil {
+		return nil
+	}
+	if err != pgx.ErrNoRows {
+		return mapPGError(err)
+	}
+	var status string
+	if qerr := r.pool.QueryRow(ctx, `SELECT status FROM api_keys WHERE id = $1`, keyID).Scan(&status); qerr != nil {
+		return mapPGError(qerr)
+	}
+	if status != "active" {
+		return domain.ErrUnauthorized
+	}
+	return domain.ErrQuotaExceeded
+}
+
+// ReleaseSubLimit releases a previously reserved token sub-limit amount.
+func (r *APIKeyRepo) ReleaseSubLimit(ctx context.Context, keyID uuid.UUID, estTokens int64) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE api_keys
+		SET reserved_tokens = GREATEST(0, reserved_tokens - $2)
+		WHERE id = $1
+	`, keyID, max(int64(0), estTokens))
+	return mapPGError(err)
+}
+
+// SettleSubLimit releases the reservation and records actual BYOK token usage
+// atomically on the API key row.
+func (r *APIKeyRepo) SettleSubLimit(ctx context.Context, keyID uuid.UUID, resTokens, addTokens int64) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE api_keys
+		SET reserved_tokens = GREATEST(0, reserved_tokens - $2),
+		    used_tokens = used_tokens + $3,
+		    last_used_at = now()
+		WHERE id = $1
+	`, keyID, max(int64(0), resTokens), max(int64(0), addTokens))
+	return mapPGError(err)
 }
 
 func (r *APIKeyRepo) TouchUsageOnly(ctx context.Context, keyID uuid.UUID, addTokens, addNanoUSD int64) error {

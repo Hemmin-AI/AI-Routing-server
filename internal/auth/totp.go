@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/crypto"
+	"github.com/google/uuid"
 )
 
 const (
@@ -73,44 +74,65 @@ func GenerateTOTPCode(secret string, at time.Time) (string, error) {
 
 // VerifyTOTPCode verifies a 6-digit TOTP code allowing ±1 time step (±30s) clock skew.
 func VerifyTOTPCode(secret, code string, now time.Time) bool {
+	return VerifyTOTPCodeStep(secret, code, now) >= 0
+}
+
+// VerifyTOTPCodeStep verifies a code and returns the matched TOTP time step
+// (unix/30), or -1 when no step matches.
+func VerifyTOTPCodeStep(secret, code string, now time.Time) int64 {
 	code = strings.TrimSpace(strings.ReplaceAll(code, " ", ""))
 	if len(code) != totpDigits {
-		return false
+		return -1
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	for _, delta := range []time.Duration{-totpPeriod * time.Second, 0, totpPeriod * time.Second} {
-		expected, err := GenerateTOTPCode(secret, now.Add(delta))
+		at := now.Add(delta)
+		expected, err := GenerateTOTPCode(secret, at)
 		if err == nil && subtle.ConstantTimeCompare([]byte(expected), []byte(code)) == 1 {
-			return true
+			return at.UTC().Unix() / totpPeriod
 		}
 	}
-	return false
+	return -1
 }
 
-// GenerateRecoveryCodes generates n one-time recovery codes (XXXX-XXXX) and their SHA-256 hex hashes.
+// GenerateRecoveryCodes generates n one-time recovery codes (80-bit entropy,
+// displayed as XXXXX-XXXXX-XXXXX-XXXXX) and their salted hashes. Prefer
+// GenerateRecoveryCodesForUser so each user's hashes use a per-user salt.
 func GenerateRecoveryCodes(n int) (plain []string, hashes []string, err error) {
+	return GenerateRecoveryCodesForUser(uuid.Nil, n)
+}
+
+// GenerateRecoveryCodesForUser generates recovery codes bound to userID via a
+// per-user salt in the stored hash.
+func GenerateRecoveryCodesForUser(userID uuid.UUID, n int) (plain []string, hashes []string, err error) {
 	if n <= 0 {
 		n = 8
 	}
 	plain = make([]string, 0, n)
 	hashes = make([]string, 0, n)
 	for i := 0; i < n; i++ {
-		buf := make([]byte, 4)
+		buf := make([]byte, 10)
 		if _, err := rand.Read(buf); err != nil {
 			return nil, nil, err
 		}
 		hx := strings.ToUpper(hex.EncodeToString(buf))
-		code := hx[:4] + "-" + hx[4:]
+		code := hx[0:5] + "-" + hx[5:10] + "-" + hx[10:15] + "-" + hx[15:20]
 		plain = append(plain, code)
-		hashes = append(hashes, HashRecoveryCode(code))
+		hashes = append(hashes, HashRecoveryCodeForUser(userID, code))
 	}
 	return plain, hashes, nil
 }
 
 // HashRecoveryCode normalizes and hashes a recovery code for storage/lookup.
 func HashRecoveryCode(code string) string {
+	return HashRecoveryCodeForUser(uuid.Nil, code)
+}
+
+// HashRecoveryCodeForUser normalizes and hashes a recovery code with a
+// per-user salt.
+func HashRecoveryCodeForUser(userID uuid.UUID, code string) string {
 	norm := strings.ToUpper(strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(code), "-", ""), " ", ""))
-	return crypto.HashTokenHex("recovery:" + norm)
+	return crypto.HashTokenHex("recovery:" + userID.String() + ":" + norm)
 }

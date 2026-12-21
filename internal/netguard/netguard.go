@@ -33,6 +33,13 @@ var blockedPrefixes = mustPrefixes(
 	"fe80::/10",
 	"ff00::/8",
 	"2001:db8::/32",
+	// IPv6 prefixes that embed an IPv4 address.
+	"64:ff9b::/96",   // NAT64 well-known prefix
+	"64:ff9b:1::/48", // NAT64 local-use prefix
+	"2002::/16",      // 6to4
+	"2001::/32",      // Teredo
+	"::/96",          // IPv4-compatible (deprecated)
+	"100::/64",       // discard-only
 )
 
 func mustPrefixes(cidrs ...string) []netip.Prefix {
@@ -136,6 +143,50 @@ func ValidatePublicURL(raw string) error {
 		return errors.New("base_url must not use a non-canonical numeric address")
 	}
 	return nil
+}
+
+// ValidateURL statically validates an http(s) URL against the policy's
+// allowlist. Hostnames are resolved and enforced at dial time by DialContext.
+func (p *Policy) ValidateURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("url must be a valid http/https URL")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return errors.New("url must include a host")
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		if p == nil {
+			p = DefaultPolicy()
+		}
+		if !p.IPAllowed(ip) {
+			return errors.New("url must not point to a private or loopback address")
+		}
+		return nil
+	}
+	if numericHost(host) {
+		return errors.New("url must not use a non-canonical numeric address")
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		if p == nil || !p.allowsLoopback() {
+			return errors.New("url must not point to a private or loopback address")
+		}
+		return nil
+	}
+	return nil
+}
+
+func (p *Policy) allowsLoopback() bool {
+	if p == nil {
+		return false
+	}
+	for _, cidr := range p.AllowCIDRs {
+		if cidr.Contains(netip.MustParseAddr("127.0.0.1")) || cidr.Contains(netip.MustParseAddr("::1")) {
+			return true
+		}
+	}
+	return false
 }
 
 func numericHost(host string) bool {

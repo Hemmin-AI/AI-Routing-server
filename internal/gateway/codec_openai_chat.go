@@ -21,6 +21,9 @@ func decodeOpenAIChatRequest(raw map[string]any, requestedModel string) (*Canoni
 	if s, ok := boolValField(raw, "stream"); ok {
 		req.Stream = s
 	}
+	if st, ok := boolValField(raw, "store"); ok {
+		req.StoreState = st
+	}
 	if mt := int64PtrField(raw, "max_completion_tokens"); mt != nil {
 		req.MaxTokens = mt
 	} else if mt := int64PtrField(raw, "max_tokens"); mt != nil {
@@ -827,7 +830,9 @@ func (e *openAIChatSSEEmitter) writeChunk(obj map[string]any) error {
 }
 
 func (e *openAIChatSSEEmitter) Emit(ev CanonicalStreamEvent) error {
-	e.collector.Observe(ev)
+	if err := e.collector.Observe(ev); err != nil {
+		return err
+	}
 	switch ev.Type {
 	case StreamEventMessageStart:
 		return e.ensureStarted()

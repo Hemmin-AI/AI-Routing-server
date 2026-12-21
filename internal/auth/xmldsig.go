@@ -385,8 +385,6 @@ func digestAlgToHash(uri string) (crypto.Hash, error) {
 		return crypto.SHA384, nil
 	case "http://www.w3.org/2001/04/xmlenc#sha512":
 		return crypto.SHA512, nil
-	case "http://www.w3.org/2000/09/xmldsig#sha1":
-		return crypto.SHA1, nil
 	default:
 		return 0, fmt.Errorf("unsupported digest method: %s", uri)
 	}
@@ -400,8 +398,6 @@ func sigAlgToHash(uri string) (crypto.Hash, error) {
 		return crypto.SHA384, nil
 	case "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512":
 		return crypto.SHA512, nil
-	case "http://www.w3.org/2000/09/xmldsig#rsa-sha1":
-		return crypto.SHA1, nil
 	default:
 		return 0, fmt.Errorf("unsupported signature method: %s", uri)
 	}

@@ -86,6 +86,17 @@ func (s *Service) Reserve(ctx context.Context, in ReserveInput) (*Reservation, e
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var userActive bool
+	if err := tx.QueryRow(ctx, `SELECT is_active FROM users WHERE id = $1 FOR SHARE`, in.User.ID).Scan(&userActive); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrUnauthorized
+		}
+		return nil, err
+	}
+	if !userActive {
+		return nil, domain.ErrForbidden
+	}
+
 	// Lock order: user_balances -> quota_usage_periods -> api_keys
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO user_balances (user_id, topup_tokens, topup_nano_usd)
@@ -321,11 +332,34 @@ func (s *Service) markSettling(ctx context.Context, id uuid.UUID, actualTokens, 
 	if err := tx.QueryRow(ctx, `SELECT status FROM billing_reservations WHERE id = $1 FOR UPDATE`, id).Scan(&status); err != nil {
 		return false, err
 	}
-	if status == "settled" || status == "released" {
+	if status == "settled" {
 		if err := tx.Commit(ctx); err != nil {
 			return false, err
 		}
 		return true, nil
+	}
+	if status == "released" {
+		// A reservation released by age-based recovery may still receive late
+		// actual usage from the in-flight request; accept it instead of treating
+		// 'released' as final.
+		if !usageKnown || (actualTokens == 0 && actualNanoUSD == 0) {
+			if err := tx.Commit(ctx); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE billing_reservations
+			SET status = 'settling', actual_tokens = $2, actual_nano_usd = $3,
+			    usage_known = true, attempts = attempts + 1, last_error = '', updated_at = now()
+			WHERE id = $1
+		`, id, actualTokens, actualNanoUSD); err != nil {
+			return false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return false, err
+		}
+		return false, nil
 	}
 	if status == "pending" {
 		if _, err := tx.Exec(ctx, `

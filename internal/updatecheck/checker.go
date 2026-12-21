@@ -421,11 +421,63 @@ func compareSemver(a, b semver) int {
 		return 1
 	case b.pre == "":
 		return -1
-	case a.pre > b.pre:
+	}
+	return comparePrerelease(a.pre, b.pre)
+}
+
+// comparePrerelease implements SemVer 2.0.0 section 11 pre-release precedence.
+func comparePrerelease(a, b string) int {
+	ai := strings.Split(a, ".")
+	bi := strings.Split(b, ".")
+	n := len(ai)
+	if len(bi) < n {
+		n = len(bi)
+	}
+	for i := 0; i < n; i++ {
+		x, y := ai[i], bi[i]
+		xn, xerr := strconv.Atoi(x)
+		yn, yerr := strconv.Atoi(y)
+		xNum := xerr == nil && isAllDigits(x)
+		yNum := yerr == nil && isAllDigits(y)
+		switch {
+		case xNum && yNum:
+			if xn > yn {
+				return 1
+			}
+			if xn < yn {
+				return -1
+			}
+		case xNum && !yNum:
+			return -1
+		case !xNum && yNum:
+			return 1
+		default:
+			if x > y {
+				return 1
+			}
+			if x < y {
+				return -1
+			}
+		}
+	}
+	switch {
+	case len(ai) > len(bi):
 		return 1
-	case a.pre < b.pre:
+	case len(ai) < len(bi):
 		return -1
 	default:
 		return 0
 	}
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

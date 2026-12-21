@@ -62,7 +62,8 @@ curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/downlo
 
 - 기존 환경 파일이 있으면 보존됩니다. 덮어쓰려면 `--force`를 추가하세요.
 - systemd 설치를 강제하려면 `--systemd`, 건너뛰려면 `--no-systemd`를 사용하세요.
-- `ADMIN_LISTEN_ADDR`, `SECURE_COOKIES`, `SHUTDOWN_TIMEOUT` 등 추가 환경 변수는 `sudo env VAR=value ...`로 전달하거나 설치 후 `/etc/ai-routing-server/ai-routing-server.env`를 직접 편집한 뒤 `systemctl restart ai-routing-server`로 반영할 수 있습니다.
+- `ADMIN_LISTEN_ADDR`, `SECURE_COOKIES`, `TRUSTED_PROXY_CIDRS`, `PUBLIC_BASE_URL`, `SHUTDOWN_TIMEOUT` 등 추가 환경 변수는 `sudo env VAR=value ...`로 전달하거나 설치 후 `/etc/ai-routing-server/ai-routing-server.env`를 직접 편집한 뒤 `systemctl restart ai-routing-server`로 반영할 수 있습니다.
+- 리버스 프록시 뒤에서 운영할 때는 `TRUSTED_PROXY_CIDRS`에 프록시 IP/CIDR 목록(예: `127.0.0.1/32,10.0.0.0/8`)을, `PUBLIC_BASE_URL`에 외부 공개 URL을 설정하세요. `TRUSTED_PROXY_CIDRS`가 없으면 전달된 클라이언트 IP 헤더를 무시하며 모든 프록시 클라이언트가 하나의 인증 속도 제한 버킷을 공유합니다.
 - 업데이트는 같은 설치 스크립트를 다시 실행하거나, 아래의 systemd 관리자 업데이트 기능을 사용할 수 있습니다.
 
 ### Release 배포

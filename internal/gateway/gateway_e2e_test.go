@@ -105,7 +105,7 @@ func setupGatewayEnv(t *testing.T) *testEnv {
 	billingSvc := billing.NewService(billingRepo, settingsRepo, logRepo)
 	resolver := routing.NewResolver(providerRepo, cipher)
 	rateLimiter := storage.NewMemoryRateLimiter()
-	gw := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, rateLimiter, 30*time.Second).WithPhase2(recorder, stateRepo, cipher)
+	gw := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, rateLimiter, 30*time.Second).WithPhase2(recorder, stateRepo, cipher).WithProviderAllowedPrivateCIDRs([]string{"127.0.0.1/32", "::1/128"})
 
 	deps := api.RouterDeps{
 		MW:      api.NewMiddleware(authSvc, false),

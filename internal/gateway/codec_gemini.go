@@ -620,24 +620,26 @@ func streamParseGemini(body io.Reader, onEvent func(CanonicalStreamEvent) error)
 }
 
 type geminiStreamEmitter struct {
-	w          http.ResponseWriter
-	flusher    http.Flusher
-	sseMode    bool
-	sentHeader bool
-	chunkCount int
-	collector  *StreamCollector
-	pendingTC  map[int]*CanonicalPart
-	finished   bool
+	w           http.ResponseWriter
+	flusher     http.Flusher
+	sseMode     bool
+	sentHeader  bool
+	chunkCount  int
+	collector   *StreamCollector
+	pendingTC   map[int]*CanonicalPart
+	pendingArgs map[int]*strings.Builder
+	finished    bool
 }
 
 func newGeminiStreamEmitter(w http.ResponseWriter, requestedModel string, sseMode bool) *geminiStreamEmitter {
 	f, _ := w.(http.Flusher)
 	return &geminiStreamEmitter{
-		w:         w,
-		flusher:   f,
-		sseMode:   sseMode,
-		collector: NewStreamCollector("gem_"+uuid.NewString()[:12], requestedModel),
-		pendingTC: map[int]*CanonicalPart{},
+		w:           w,
+		flusher:     f,
+		sseMode:     sseMode,
+		collector:   NewStreamCollector("gem_"+uuid.NewString()[:12], requestedModel),
+		pendingTC:   map[int]*CanonicalPart{},
+		pendingArgs: map[int]*strings.Builder{},
 	}
 }
 
@@ -688,6 +690,11 @@ func (e *geminiStreamEmitter) flushToolCall(idx int) error {
 		return nil
 	}
 	delete(e.pendingTC, idx)
+	argsJSON := tc.ArgumentsJSON
+	if b := e.pendingArgs[idx]; b != nil {
+		argsJSON = b.String()
+	}
+	delete(e.pendingArgs, idx)
 	return e.writeChunk(map[string]any{
 		"candidates": []map[string]any{{
 			"index": 0,
@@ -697,7 +704,7 @@ func (e *geminiStreamEmitter) flushToolCall(idx int) error {
 					"functionCall": map[string]any{
 						"id":   tc.ToolCallID,
 						"name": tc.ToolName,
-						"args": jsonStringToMap(tc.ArgumentsJSON),
+						"args": jsonStringToMap(argsJSON),
 					},
 				}},
 			},
@@ -706,7 +713,9 @@ func (e *geminiStreamEmitter) flushToolCall(idx int) error {
 }
 
 func (e *geminiStreamEmitter) Emit(ev CanonicalStreamEvent) error {
-	e.collector.Observe(ev)
+	if err := e.collector.Observe(ev); err != nil {
+		return err
+	}
 	switch ev.Type {
 	case StreamEventThinkingDelta:
 		return e.writeChunk(map[string]any{
@@ -730,14 +739,27 @@ func (e *geminiStreamEmitter) Emit(ev CanonicalStreamEvent) error {
 		})
 	case StreamEventToolCallStart:
 		e.pendingTC[ev.ToolIndex] = &CanonicalPart{
-			Type:          "tool_call",
-			ToolCallID:    sanitizeToolCallID(ev.ToolCallID, ev.ToolIndex),
-			ToolName:      ev.ToolName,
-			ArgumentsJSON: ev.ArgsDelta,
+			Type:       "tool_call",
+			ToolCallID: sanitizeToolCallID(ev.ToolCallID, ev.ToolIndex),
+			ToolName:   ev.ToolName,
 		}
+		b := &strings.Builder{}
+		if ev.ArgsDelta != "" {
+			if err := writeLimitedString(b, ev.ArgsDelta); err != nil {
+				return err
+			}
+		}
+		e.pendingArgs[ev.ToolIndex] = b
 	case StreamEventToolCallArgsDelta:
-		if tc, ok := e.pendingTC[ev.ToolIndex]; ok {
-			tc.ArgumentsJSON += ev.ArgsDelta
+		if _, ok := e.pendingTC[ev.ToolIndex]; ok {
+			b := e.pendingArgs[ev.ToolIndex]
+			if b == nil {
+				b = &strings.Builder{}
+				e.pendingArgs[ev.ToolIndex] = b
+			}
+			if err := writeLimitedString(b, ev.ArgsDelta); err != nil {
+				return err
+			}
 		}
 	case StreamEventToolCallEnd:
 		return e.flushToolCall(ev.ToolIndex)

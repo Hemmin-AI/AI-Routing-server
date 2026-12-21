@@ -40,11 +40,11 @@ func TestCrossProtocolTranslationStreamingToolsStateEmbeddingsAndForcedModel(t *
 	}
 
 	var (
-		mu              sync.Mutex
-		lastAntReq      map[string]any
-		lastGeminiReq   map[string]any
-		lastChatReq     map[string]any
-		lastRespReq     map[string]any
+		mu            sync.Mutex
+		lastAntReq    map[string]any
+		lastGeminiReq map[string]any
+		lastChatReq   map[string]any
+		lastRespReq   map[string]any
 	)
 
 	// 1. Mock Anthropic upstream (handles non-stream & streaming with parallel tool calls + text)

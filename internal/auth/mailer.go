@@ -89,11 +89,14 @@ func SendSMTPMail(ctx context.Context, cfg domain.SMTPConfig, password, toAddr, 
 			return fmt.Errorf("smtp client init failed: %w", err)
 		}
 		if mode == "starttls" || mode == "" {
-			if ok, _ := client.Extension("STARTTLS"); ok {
-				if err := client.StartTLS(tlsCfg); err != nil {
-					_ = client.Close()
-					return fmt.Errorf("smtp starttls failed: %w", err)
-				}
+			ok, _ := client.Extension("STARTTLS")
+			if !ok {
+				_ = client.Close()
+				return fmt.Errorf("smtp server does not offer STARTTLS (set tls_mode to none explicitly to allow plaintext)")
+			}
+			if err := client.StartTLS(tlsCfg); err != nil {
+				_ = client.Close()
+				return fmt.Errorf("smtp starttls failed: %w", err)
 			}
 		}
 	}

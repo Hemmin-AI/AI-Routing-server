@@ -16,10 +16,12 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/netguard"
 )
 
 type OIDCDiscovery struct {
@@ -38,7 +40,45 @@ type OIDCIdentity struct {
 	Issuer        string
 }
 
-var oidcHTTPClient = &http.Client{Timeout: 15 * time.Second}
+// SSOPolicy returns the outbound network policy used for OIDC discovery,
+// token exchange, JWKS and UserInfo fetches. Operators may allow explicitly
+// listed private CIDRs (for internal identity providers) through the
+// SSO_ALLOWED_PRIVATE_CIDRS environment variable.
+func SSOPolicy() *netguard.Policy {
+	raw := strings.TrimSpace(os.Getenv("SSO_ALLOWED_PRIVATE_CIDRS"))
+	if raw == "" {
+		return netguard.DefaultPolicy()
+	}
+	return netguard.NewPolicy(strings.Split(raw, ","))
+}
+
+func oidcHTTPClient() *http.Client {
+	policy := SSOPolicy()
+	return &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			DialContext: policy.DialContext,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if err := policy.ValidateURL(req.URL.String()); err != nil {
+				return fmt.Errorf("redirect target rejected: %w", err)
+			}
+			return nil
+		},
+	}
+}
+
+// ValidateSSOURL checks that an administrator-supplied OIDC endpoint URL is
+// acceptable under the current SSO network policy.
+func ValidateSSOURL(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	return SSOPolicy().ValidateURL(raw)
+}
 
 // DiscoverOIDC resolves OIDC endpoints via /.well-known/openid-configuration with manual overrides.
 func DiscoverOIDC(ctx context.Context, cfg domain.OIDCConfig) (OIDCDiscovery, error) {
@@ -56,7 +96,7 @@ func DiscoverOIDC(ctx context.Context, cfg domain.OIDCConfig) (OIDCDiscovery, er
 		if err != nil {
 			return disc, fmt.Errorf("build oidc discovery request: %w", err)
 		}
-		resp, err := oidcHTTPClient.Do(req)
+		resp, err := oidcHTTPClient().Do(req)
 		if err != nil {
 			return disc, fmt.Errorf("fetch oidc discovery: %w", err)
 		}
@@ -88,6 +128,14 @@ func DiscoverOIDC(ctx context.Context, cfg domain.OIDCConfig) (OIDCDiscovery, er
 
 	if disc.AuthorizationEndpoint == "" || disc.TokenEndpoint == "" {
 		return disc, fmt.Errorf("%w: OIDC authorization_endpoint and token_endpoint are required", domain.ErrValidation)
+	}
+	for _, u := range []string{disc.Issuer, disc.AuthorizationEndpoint, disc.TokenEndpoint, disc.UserInfoEndpoint, disc.JWKSURI} {
+		if u == "" {
+			continue
+		}
+		if err := SSOPolicy().ValidateURL(u); err != nil {
+			return disc, fmt.Errorf("%w: OIDC URL %q rejected: %v", domain.ErrValidation, u, err)
+		}
 	}
 	return disc, nil
 }
@@ -157,7 +205,7 @@ func ExchangeOIDCCode(
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := oidcHTTPClient.Do(req)
+	resp, err := oidcHTTPClient().Do(req)
 	if err != nil {
 		return OIDCIdentity{}, fmt.Errorf("oidc token exchange failed: %w", err)
 	}
@@ -231,7 +279,7 @@ func fetchOIDCUserInfo(ctx context.Context, endpoint, accessToken string) (OIDCI
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
-	resp, err := oidcHTTPClient.Do(req)
+	resp, err := oidcHTTPClient().Do(req)
 	if err != nil {
 		return OIDCIdentity{}, err
 	}
@@ -295,7 +343,7 @@ func FetchJWKS(ctx context.Context, jwksURI string) ([]jwkKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := oidcHTTPClient.Do(req)
+	resp, err := oidcHTTPClient().Do(req)
 	if err != nil {
 		return nil, err
 	}

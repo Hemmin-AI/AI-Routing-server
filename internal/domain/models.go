@@ -550,6 +550,7 @@ type RequestLog struct {
 	FallbackAttempts   int        `json:"fallback_attempts"`
 	SessionID          string     `json:"session_id,omitempty"`
 	SessionSource      string     `json:"session_source,omitempty"`
+	ResponseID         string     `json:"response_id,omitempty"`
 	CreatedAt          time.Time  `json:"created_at"`
 }
 

@@ -62,7 +62,8 @@ curl -fsSL https://github.com/Hemmin-AI/AI-Routing-server/releases/latest/downlo
 
 - An existing environment file is preserved. Add `--force` to overwrite it.
 - Force systemd setup with `--systemd`; skip it with `--no-systemd`.
-- Additional environment variables such as `ADMIN_LISTEN_ADDR`, `SECURE_COOKIES`, and `SHUTDOWN_TIMEOUT` can be passed with `sudo env VAR=value ...`, or edited in `/etc/ai-routing-server/ai-routing-server.env` after installation and applied with `systemctl restart ai-routing-server`.
+- Additional environment variables such as `ADMIN_LISTEN_ADDR`, `SECURE_COOKIES`, `TRUSTED_PROXY_CIDRS`, `PUBLIC_BASE_URL`, and `SHUTDOWN_TIMEOUT` can be passed with `sudo env VAR=value ...`, or edited in `/etc/ai-routing-server/ai-routing-server.env` after installation and applied with `systemctl restart ai-routing-server`.
+- Behind a reverse proxy, set `TRUSTED_PROXY_CIDRS` to the proxy's IP/CIDR list (for example `127.0.0.1/32,10.0.0.0/8`) and `PUBLIC_BASE_URL` to the external URL. Without `TRUSTED_PROXY_CIDRS`, forwarded client IP headers are ignored and all proxied clients share one authentication rate-limit bucket.
 - To update, run the same install script again, or use the admin UI update flow on systemd installs described below.
 
 ### Release Publishing

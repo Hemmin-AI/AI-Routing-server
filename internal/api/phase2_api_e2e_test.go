@@ -28,6 +28,8 @@ import (
 )
 
 func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) {
+	t.Setenv("PROVIDER_ALLOWED_PRIVATE_CIDRS", "127.0.0.1/32,::1/128")
+
 	ctx := context.Background()
 	pool, err := db.OpenIsolatedTestDB(ctx)
 	if errors.Is(err, db.ErrTestDatabaseNotConfigured) {
@@ -92,7 +94,7 @@ func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) 
 	authSvc := auth.NewService(userRepo, sessionRepo, keyRepo, settingsRepo, logRepo).WithLegal(legalRepo)
 	billingSvc := billing.NewService(billingRepo, settingsRepo, logRepo)
 	resolver := routing.NewResolver(providerRepo, cipher)
-	gw := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, storage.NewMemoryRateLimiter(), 30*time.Second).WithPhase2(recorder, stateRepo, cipher)
+	gw := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, storage.NewMemoryRateLimiter(), 30*time.Second).WithPhase2(recorder, stateRepo, cipher).WithProviderAllowedPrivateCIDRs([]string{"127.0.0.1/32", "::1/128"})
 
 	deps := api.RouterDeps{
 		MW:      api.NewMiddleware(authSvc, false),

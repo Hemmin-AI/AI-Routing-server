@@ -187,6 +187,79 @@ func (r *Phase3AuthRepo) PeekChallenge(ctx context.Context, id, challengeType st
 	return c, nil
 }
 
+// IncrementChallengeAttempts increments the failed-attempt counter for an
+// unconsumed challenge and marks it consumed once maxAttempts is reached.
+func (r *Phase3AuthRepo) IncrementChallengeAttempts(ctx context.Context, id, challengeType string, maxAttempts int) (int, error) {
+	var attempts int
+	err := r.pool.QueryRow(ctx, `
+		UPDATE auth_challenges
+		SET attempts = attempts + 1
+		WHERE id = $1 AND challenge_type = $2 AND consumed_at IS NULL AND expires_at > now()
+		RETURNING attempts
+	`, id, challengeType).Scan(&attempts)
+	if err != nil {
+		return 0, mapPGError(err)
+	}
+	if maxAttempts > 0 && attempts >= maxAttempts {
+		if _, cerr := r.pool.Exec(ctx, `
+			UPDATE auth_challenges SET consumed_at = now()
+			WHERE id = $1 AND challenge_type = $2 AND consumed_at IS NULL
+		`, id, challengeType); cerr != nil {
+			return attempts, cerr
+		}
+	}
+	return attempts, nil
+}
+
+// RecordEmailVerifyFailure counts a failed email verification attempt for an
+// address and invalidates outstanding email_verify challenges after maxAttempts.
+func (r *Phase3AuthRepo) RecordEmailVerifyFailure(ctx context.Context, email string, maxAttempts int) error {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if _, err := r.pool.Exec(ctx, `
+		UPDATE auth_challenges
+		SET attempts = attempts + 1
+		WHERE target_email = $1 AND challenge_type = 'email_verify'
+		  AND consumed_at IS NULL AND expires_at > now()
+	`, email); err != nil {
+		return mapPGError(err)
+	}
+	if maxAttempts > 0 {
+		if _, err := r.pool.Exec(ctx, `
+			UPDATE auth_challenges
+			SET consumed_at = now()
+			WHERE target_email = $1 AND challenge_type = 'email_verify'
+			  AND consumed_at IS NULL AND attempts >= $2
+		`, email, maxAttempts); err != nil {
+			return mapPGError(err)
+		}
+	}
+	return nil
+}
+
+// InvalidateEmailVerifyChallenges consumes any outstanding verification codes
+// for an address (called when a new code is issued).
+func (r *Phase3AuthRepo) InvalidateEmailVerifyChallenges(ctx context.Context, email string) error {
+	email = strings.ToLower(strings.TrimSpace(email))
+	_, err := r.pool.Exec(ctx, `
+		UPDATE auth_challenges
+		SET consumed_at = now()
+		WHERE target_email = $1 AND challenge_type = 'email_verify' AND consumed_at IS NULL
+	`, email)
+	return mapPGError(err)
+}
+
+// CountRecentEmailVerifyChallenges returns how many codes were issued for an
+// address since the given time (used for per-email send throttling).
+func (r *Phase3AuthRepo) CountRecentEmailVerifyChallenges(ctx context.Context, email string, since time.Time) (int, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	var count int
+	err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM auth_challenges
+		WHERE target_email = $1 AND challenge_type = 'email_verify' AND created_at >= $2
+	`, email, since).Scan(&count)
+	return count, err
+}
+
 func (r *Phase3AuthRepo) ConsumeEmailVerificationCode(ctx context.Context, email, codeHash string) (bool, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	tag, err := r.pool.Exec(ctx, `

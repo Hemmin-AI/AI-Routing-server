@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -110,7 +111,18 @@ func (r *ExchangeRateRefresher) RefreshNow(ctx context.Context) (string, error) 
 		Result string             `json:"result"`
 		Rates  map[string]float64 `json:"rates"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	const maxExchangeRateBodyBytes = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxExchangeRateBodyBytes+1))
+	if err != nil {
+		r.recordError(ctx, err)
+		return cfg.AutoExchangeRate, err
+	}
+	if len(body) > maxExchangeRateBodyBytes {
+		err := fmt.Errorf("exchange rate response exceeds %d bytes", maxExchangeRateBodyBytes)
+		r.recordError(ctx, err)
+		return cfg.AutoExchangeRate, err
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
 		r.recordError(ctx, err)
 		return cfg.AutoExchangeRate, err
 	}

@@ -175,6 +175,7 @@ func encodeOpenAIResponsesRequest(req *CanonicalRequest) ([]byte, error) {
 	out := map[string]any{
 		"model":  req.UpstreamModel,
 		"stream": req.Stream,
+		"store":  req.StoreState,
 	}
 	if len(req.SystemPrompts) > 0 {
 		out["instructions"] = strings.Join(req.SystemPrompts, "\n\n")
@@ -815,7 +816,9 @@ func (e *openAIResponsesSSEEmitter) buildCompletedOutput() []map[string]any {
 }
 
 func (e *openAIResponsesSSEEmitter) Emit(ev CanonicalStreamEvent) error {
-	e.collector.Observe(ev)
+	if err := e.collector.Observe(ev); err != nil {
+		return err
+	}
 	switch ev.Type {
 	case StreamEventMessageStart:
 		return e.ensureCreated()
@@ -849,7 +852,9 @@ func (e *openAIResponsesSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 				return err
 			}
 		}
-		e.textBuf.WriteString(ev.Text)
+		if err := writeLimitedString(&e.textBuf, ev.Text); err != nil {
+			return err
+		}
 		return e.writeEvent("response.output_text.delta", map[string]any{
 			"item_id":       e.textItemID,
 			"output_index":  e.textOutIdx,
@@ -885,7 +890,9 @@ func (e *openAIResponsesSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 			return err
 		}
 		if ev.ArgsDelta != "" {
-			ts.argsBuf.WriteString(ev.ArgsDelta)
+			if err := writeLimitedString(&ts.argsBuf, ev.ArgsDelta); err != nil {
+				return err
+			}
 			return e.writeEvent("response.function_call_arguments.delta", map[string]any{
 				"item_id":      ts.itemID,
 				"output_index": ts.outIdx,
@@ -905,7 +912,9 @@ func (e *openAIResponsesSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 			}
 			ts = e.toolItems[ev.ToolIndex]
 		}
-		ts.argsBuf.WriteString(ev.ArgsDelta)
+		if err := writeLimitedString(&ts.argsBuf, ev.ArgsDelta); err != nil {
+			return err
+		}
 		return e.writeEvent("response.function_call_arguments.delta", map[string]any{
 			"item_id":      ts.itemID,
 			"output_index": ts.outIdx,

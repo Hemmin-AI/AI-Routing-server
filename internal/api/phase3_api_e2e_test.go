@@ -185,6 +185,9 @@ func signTestRS256JWT(t *testing.T, priv *rsa.PrivateKey, kid string, claims map
 }
 
 func TestPhase3EndToEndAllPillars(t *testing.T) {
+	t.Setenv("PROVIDER_ALLOWED_PRIVATE_CIDRS", "127.0.0.1/32,::1/128")
+	t.Setenv("SSO_ALLOWED_PRIVATE_CIDRS", "127.0.0.1/32,::1/128")
+
 	ctx := context.Background()
 	pool, err := db.OpenIsolatedTestDB(ctx)
 	if errors.Is(err, db.ErrTestDatabaseNotConfigured) {
@@ -250,7 +253,8 @@ func TestPhase3EndToEndAllPillars(t *testing.T) {
 	gw := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, rateLimiter, 15*time.Second).
 		WithPhase2(recorder, stateRepo, cipher).
 		WithPhase3(byokRepo, keyRepo).
-		WithBYOKAllowedPrivateCIDRs([]string{"127.0.0.1/32", "::1/128"})
+		WithBYOKAllowedPrivateCIDRs([]string{"127.0.0.1/32", "::1/128"}).
+		WithProviderAllowedPrivateCIDRs([]string{"127.0.0.1/32", "::1/128"})
 
 	mw := api.NewMiddleware(authSvc, false)
 	adminHandlers := api.NewAdminHandlers(
@@ -1137,9 +1141,11 @@ func TestPhase3EndToEndAllPillars(t *testing.T) {
 	}
 
 	nowUTC := time.Now().UTC()
-	unsignedSAML := fmt.Sprintf(`<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_resp_1" Version="2.0" IssueInstant="%s"><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status><saml:Assertion ID="_assert_1" Version="2.0" IssueInstant="%s"><saml:Issuer>https://idp.corp.local/saml</saml:Issuer><saml:Subject><saml:NameID>sso.saml@corp.local</saml:NameID></saml:Subject><saml:Conditions NotBefore="%s" NotOnOrAfter="%s"><saml:AudienceRestriction><saml:Audience>%s/api/auth/sso/saml/metadata</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AttributeStatement><saml:Attribute Name="email"><saml:AttributeValue>sso.saml@corp.local</saml:AttributeValue></saml:Attribute><saml:Attribute Name="name"><saml:AttributeValue>SAML Corp User</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion></samlp:Response>`,
+	unsignedSAML := fmt.Sprintf(`<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_resp_1" Version="2.0" IssueInstant="%s"><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status><saml:Assertion ID="_assert_1" Version="2.0" IssueInstant="%s"><saml:Issuer>https://idp.corp.local/saml</saml:Issuer><saml:Subject><saml:NameID>sso.saml@corp.local</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData Recipient="%s/api/auth/sso/saml/acs" NotOnOrAfter="%s"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="%s" NotOnOrAfter="%s"><saml:AudienceRestriction><saml:Audience>%s/api/auth/sso/saml/metadata</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AttributeStatement><saml:Attribute Name="email"><saml:AttributeValue>sso.saml@corp.local</saml:AttributeValue></saml:Attribute><saml:Attribute Name="name"><saml:AttributeValue>SAML Corp User</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion></samlp:Response>`,
 		nowUTC.Format(time.RFC3339),
 		nowUTC.Format(time.RFC3339),
+		srv.URL,
+		nowUTC.Add(5*time.Minute).Format(time.RFC3339),
 		nowUTC.Add(-time.Minute).Format(time.RFC3339),
 		nowUTC.Add(5*time.Minute).Format(time.RFC3339),
 		srv.URL,

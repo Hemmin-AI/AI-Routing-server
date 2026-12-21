@@ -56,6 +56,49 @@ func messageFingerprint(m ConversationMessage) string {
 	return string(b)
 }
 
+func fingerprintSlice(msgs []ConversationMessage) []string {
+	out := make([]string, len(msgs))
+	for i := range msgs {
+		out[i] = messageFingerprint(msgs[i])
+	}
+	return out
+}
+
+// longestOverlap returns the largest k <= min(len(a), len(b)) such that the
+// suffix of a of length k equals the prefix of b of length k. It runs in
+// linear time using the KMP prefix function over the precomputed fingerprints.
+func longestOverlap(a, b []string) int {
+	n := len(b)
+	if n == 0 || len(a) == 0 {
+		return 0
+	}
+	// Build prefix function for b.
+	pi := make([]int, n)
+	for i := 1; i < n; i++ {
+		j := pi[i-1]
+		for j > 0 && b[i] != b[j] {
+			j = pi[j-1]
+		}
+		if b[i] == b[j] {
+			j++
+		}
+		pi[i] = j
+	}
+	j := 0
+	for i := 0; i < len(a); i++ {
+		for j > 0 && a[i] != b[j] {
+			j = pi[j-1]
+		}
+		if a[i] == b[j] {
+			j++
+		}
+		if j == n && i < len(a)-1 {
+			j = pi[j-1]
+		}
+	}
+	return j
+}
+
 // MergeConversationTranscript appends only the new tail of next to transcript,
 // handling both stateless clients that resend full history and stateful clients
 // that send only the latest turn.
@@ -66,28 +109,20 @@ func MergeConversationTranscript(transcript, next []ConversationMessage) []Conve
 	if len(transcript) == 0 {
 		return append(transcript, next...)
 	}
-	maxOverlap := min(len(transcript), len(next))
-	for k := maxOverlap; k > 0; k-- {
-		matches := true
-		for i := 0; i < k; i++ {
-			if messageFingerprint(transcript[len(transcript)-k+i]) != messageFingerprint(next[i]) {
-				matches = false
-				break
-			}
+	transcriptFP := fingerprintSlice(transcript)
+	nextFP := fingerprintSlice(next)
+	if k := longestOverlap(transcriptFP, nextFP); k > 0 {
+		if k == len(next) {
+			return transcript
 		}
-		if matches {
-			if k == len(next) {
-				return transcript
-			}
-			return append(transcript, next[k:]...)
-		}
+		return append(transcript, next[k:]...)
 	}
 	// No overlap: if next is a strict prefix of the already captured transcript
 	// (e.g. an out-of-order/older snapshot), ignore it.
 	if len(next) <= len(transcript) {
 		prefix := true
-		for i := range next {
-			if messageFingerprint(transcript[i]) != messageFingerprint(next[i]) {
+		for i := range nextFP {
+			if transcriptFP[i] != nextFP[i] {
 				prefix = false
 				break
 			}

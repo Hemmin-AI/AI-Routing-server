@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -244,7 +245,10 @@ func (m *Middleware) EnforceAdminNetwork(isMainListener bool) func(http.Handler)
 				writeJSONError(w, http.StatusServiceUnavailable, "settings_unavailable", "Admin network policy could not be verified")
 				return
 			}
-			if isMainListener && cfg.AdminNetworkMode == domain.AdminNetworkSeparatePort && m.adminNetMgr != nil && m.adminNetMgr.IsSeparateActive() {
+			if isMainListener && cfg.AdminNetworkMode == domain.AdminNetworkSeparatePort {
+				// Fail closed: if the dedicated listener is configured, never
+				// serve admin routes on the main listener, even if binding the
+				// separate listener failed.
 				writeJSONError(w, http.StatusNotFound, "not_found", "Admin endpoints are served on the dedicated admin listener")
 				return
 			}
@@ -268,11 +272,7 @@ func (m *Middleware) RateLimitByIP(bucket string, limit int, window time.Duratio
 				next.ServeHTTP(w, r)
 				return
 			}
-			ip := ExtractClientIP(r)
-			ipKey := "unknown"
-			if ip != nil {
-				ipKey = ip.String()
-			}
+			ipKey := rateLimitIPKey(ExtractClientIP(r))
 			allowed, err := m.rateLimiter.Allow(r.Context(), fmt.Sprintf("rl:%s:%s", bucket, ipKey), limit, window)
 			if err == nil && !allowed {
 				writeJSONError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Too many requests; please wait and try again")
@@ -281,6 +281,70 @@ func (m *Middleware) RateLimitByIP(bucket string, limit int, window time.Duratio
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func rateLimitIPKey(ip net.IP) string {
+	if ip == nil {
+		return "unknown"
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	// Aggregate IPv6 clients to their /64 prefix so address rotation within a
+	// single allocation cannot bypass rate limits.
+	if v16 := ip.To16(); v16 != nil {
+		return v16.Mask(net.CIDRMask(64, 128)).String() + "/64"
+	}
+	return ip.String()
+}
+
+// LimitBody caps the request body size for the wrapped routes.
+func (m *Middleware) LimitBody(maxBytes int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Body != nil && maxBytes > 0 {
+				r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireJSONAndSameOrigin blocks cross-site form submissions (login CSRF)
+// on unauthenticated state-changing JSON endpoints.
+func (m *Middleware) RequireJSONAndSameOrigin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.ContentLength != 0 || r.Header.Get("Content-Type") != "" || r.Header.Get("Transfer-Encoding") != "" {
+			ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+			if !strings.HasPrefix(ct, "application/json") {
+				writeJSONError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+				return
+			}
+		}
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+				writeJSONError(w, http.StatusForbidden, "origin_invalid", "Cross-origin request rejected")
+				return
+			}
+		} else if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
+			u, err := url.Parse(ref)
+			if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+				writeJSONError(w, http.StatusForbidden, "origin_invalid", "Cross-origin request rejected")
+				return
+			}
+		}
+		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" && sfs != "none" {
+			writeJSONError(w, http.StatusForbidden, "origin_invalid", "Cross-site request rejected")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (m *Middleware) RequirePermission(perm string) func(http.Handler) http.Handler {
@@ -374,6 +438,8 @@ func mapDomainError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusBadRequest, "email_verification_required", err.Error())
 	case errors.Is(err, domain.ErrConsentOutdated):
 		writeJSONError(w, http.StatusConflict, "consent_outdated", err.Error())
+	case errors.Is(err, domain.ErrTooManyAttempts):
+		writeJSONError(w, http.StatusTooManyRequests, "too_many_attempts", err.Error())
 	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrLastAdminProtected), errors.Is(err, domain.ErrSystemGroupProtected):
 		writeJSONError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, domain.ErrValidation):

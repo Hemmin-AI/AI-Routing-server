@@ -92,10 +92,10 @@ func (r *LogRepo) InsertRequestLog(ctx context.Context, l domain.RequestLog) err
 			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
 			total_tokens, cost_nano_usd, pricing_version, latency_ms,
 			body_logged, body_log_reason, body_object_key, body_masked, body_expires_at,
-			is_byok, byok_key_id, fallback_attempts, session_id, session_source
+			is_byok, byok_key_id, fallback_attempts, session_id, session_source, response_id
 		) VALUES (
 			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-			$27,$28,$29,$30,$31,$32,$33,$34,$35,$36
+			$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37
 		)
 	`, l.ID, l.RequestID, l.UserID, l.APIKeyID, l.IngressProtocol, l.EgressProtocol,
 		l.RequestedModel, l.VirtualModelName, l.ProviderInstanceID, l.ProviderName, l.UpstreamModelID,
@@ -103,7 +103,7 @@ func (r *LogRepo) InsertRequestLog(ctx context.Context, l domain.RequestLog) err
 		l.InputTokens, l.OutputTokens, l.CacheReadTokens, l.CacheWriteTokens, l.ReasoningTokens,
 		l.TotalTokens, l.CostNanoUSD, l.PricingVersion, l.LatencyMS,
 		l.BodyLogged, l.BodyLogReason, l.BodyObjectKey, l.BodyMasked, l.BodyExpiresAt,
-		l.IsBYOK, l.BYOKKeyID, l.FallbackAttempts, l.SessionID, l.SessionSource,
+		l.IsBYOK, l.BYOKKeyID, l.FallbackAttempts, l.SessionID, l.SessionSource, l.ResponseID,
 	)
 	return mapPGError(err)
 }
@@ -489,12 +489,27 @@ func (r *LogRepo) MarkBodiesHardDeleted(ctx context.Context, logIDs []uuid.UUID)
 	if len(logIDs) == 0 {
 		return nil
 	}
-	_, err := r.pool.Exec(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Purge continuable Responses transcripts tied to the hard-deleted logs.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM response_states rs
+		USING request_logs l
+		WHERE l.id = ANY($1) AND l.response_id <> '' AND rs.response_id = l.response_id
+	`, logIDs); err != nil {
+		return mapPGError(err)
+	}
+	if _, err := tx.Exec(ctx, `
 		UPDATE request_logs
 		SET body_logged = false, body_object_key = '', body_hard_deleted_at = now()
 		WHERE id = ANY($1) AND body_logged = true
-	`, logIDs)
-	return mapPGError(err)
+	`, logIDs); err != nil {
+		return mapPGError(err)
+	}
+	return mapPGError(tx.Commit(ctx))
 }
 
 // HardDeleteBodies is retained as a compatibility helper returning the

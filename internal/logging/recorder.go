@@ -69,6 +69,14 @@ func (r *Recorder) Record(
 	return objectKey, masked, expiresAt, nil
 }
 
+// Delete removes a previously stored conversation body object.
+func (r *Recorder) Delete(ctx context.Context, objectKey string) error {
+	if r == nil || r.store == nil || objectKey == "" {
+		return nil
+	}
+	return r.store.Delete(ctx, objectKey)
+}
+
 func (r *Recorder) Load(ctx context.Context, objectKey string) (domain.StoredConversationPayload, error) {
 	var out domain.StoredConversationPayload
 	if r == nil || r.store == nil || r.cipher == nil || objectKey == "" {

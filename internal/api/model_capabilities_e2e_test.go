@@ -27,6 +27,8 @@ import (
 )
 
 func TestProviderReasoningEffortDiscoveryImportRefreshAndPlayground(t *testing.T) {
+	t.Setenv("PROVIDER_ALLOWED_PRIVATE_CIDRS", "127.0.0.1/32,::1/128")
+
 	ctx := context.Background()
 	pool, err := db.OpenIsolatedTestDB(ctx)
 	if errors.Is(err, db.ErrTestDatabaseNotConfigured) {
@@ -88,7 +90,8 @@ func TestProviderReasoningEffortDiscoveryImportRefreshAndPlayground(t *testing.T
 	rateLimiter := storage.NewMemoryRateLimiter()
 	gw := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, rateLimiter, 15*time.Second).
 		WithPhase2(recorder, stateRepo, cipher).
-		WithPhase3(byokRepo, keyRepo)
+		WithPhase3(byokRepo, keyRepo).
+		WithProviderAllowedPrivateCIDRs([]string{"127.0.0.1/32", "::1/128"})
 	mw := api.NewMiddleware(authSvc, false)
 	adminHandlers := api.NewAdminHandlers(
 		settingsRepo, providerRepo, groupRepo, userRepo, keyRepo,

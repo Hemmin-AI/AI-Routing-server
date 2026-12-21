@@ -6,15 +6,19 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Hemmin-AI/AI-Routing-server/internal/netguard"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/crypto"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/updatecheck"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/updater"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/version"
+	"github.com/google/uuid"
 )
 
 type updateSettingsResponse struct {
@@ -93,6 +97,14 @@ func (h *AdminHandlers) GetSystemUpdate(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, h.systemUpdateResponse(r))
 }
 
+func updateWebhookPolicy() *netguard.Policy {
+	raw := strings.TrimSpace(os.Getenv("UPDATE_WEBHOOK_ALLOWED_PRIVATE_CIDRS"))
+	if raw == "" {
+		return netguard.DefaultPolicy()
+	}
+	return netguard.NewPolicy(strings.Split(raw, ","))
+}
+
 // UpdateSystemUpdateSettings persists update checker settings and applies them live.
 func (h *AdminHandlers) UpdateSystemUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	actor, ok := UserFromContext(r.Context())
@@ -105,6 +117,7 @@ func (h *AdminHandlers) UpdateSystemUpdateSettings(w http.ResponseWriter, r *htt
 		NotifyEmailEnabled *bool   `json:"notify_email_enabled"`
 		AutoApplyEnabled   *bool   `json:"auto_apply_enabled"`
 		AutoApplyTime      *string `json:"auto_apply_time"`
+		Password           string  `json:"password"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
@@ -137,8 +150,37 @@ func (h *AdminHandlers) UpdateSystemUpdateSettings(w http.ResponseWriter, r *htt
 				writeJSONError(w, http.StatusBadRequest, "validation_error", "notify_webhook_url must be an http(s) URL")
 				return
 			}
+			if verr := updateWebhookPolicy().ValidateURL(webhook); verr != nil {
+				writeJSONError(w, http.StatusBadRequest, "validation_error", "notify_webhook_url rejected: "+verr.Error())
+				return
+			}
 		}
 		updates["update_notify_webhook_url"] = webhook
+	}
+	autoApplyFieldTouched := req.AutoApplyEnabled != nil || req.AutoApplyTime != nil
+	if autoApplyFieldTouched {
+		if !ok || actor.PolicyGroup == nil || !domain.HasPermission(actor.PolicyGroup.Permissions, domain.PermAdminUpdate) {
+			writeJSONError(w, http.StatusForbidden, "forbidden", "admin.update permission is required to change auto-apply settings")
+			return
+		}
+		currentCfg, _ := h.settings.GetTyped(r.Context())
+		nextEnabled := currentCfg.UpdateAutoApplyEnabled
+		if req.AutoApplyEnabled != nil {
+			nextEnabled = *req.AutoApplyEnabled
+		}
+		needsPassword := (req.AutoApplyEnabled != nil && *req.AutoApplyEnabled) ||
+			(req.AutoApplyTime != nil && nextEnabled) ||
+			(req.Channel != nil && (currentCfg.UpdateAutoApplyEnabled || nextEnabled))
+		if needsPassword && !h.verifyActorPassword(r.Context(), actor, req.Password) {
+			writeJSONError(w, http.StatusForbidden, "reauth_failed", "Password confirmation failed")
+			return
+		}
+	} else if req.Channel != nil && ok && actor.PolicyGroup != nil {
+		if currentCfg, cerr := h.settings.GetTyped(r.Context()); cerr == nil && currentCfg.UpdateAutoApplyEnabled &&
+			!domain.HasPermission(actor.PolicyGroup.Permissions, domain.PermAdminUpdate) {
+			writeJSONError(w, http.StatusForbidden, "forbidden", "admin.update permission is required to change the channel while auto-apply is enabled")
+			return
+		}
 	}
 	if req.NotifyEmailEnabled != nil {
 		updates["update_notify_email_enabled"] = *req.NotifyEmailEnabled
@@ -204,6 +246,11 @@ func (h *AdminHandlers) UpdateSystemUpdateSettings(w http.ResponseWriter, r *htt
 	if ok && h.logs != nil {
 		details := map[string]any{}
 		for k, v := range updates {
+			if k == "update_notify_webhook_url" {
+				// Do not persist the full webhook URL (may contain tokens) in audit logs.
+				details["update_notify_webhook_changed"] = true
+				continue
+			}
 			details[k] = v
 		}
 		if req.BackupKeep != nil {
@@ -228,16 +275,49 @@ func (h *AdminHandlers) CheckSystemUpdate(w http.ResponseWriter, r *http.Request
 
 var autoApplyTimePattern = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
 
+const (
+	maxReauthFailures = 5
+	reauthLockout     = 15 * time.Minute
+)
+
 func (h *AdminHandlers) verifyActorPassword(ctx context.Context, actor domain.User, password string) bool {
-	if strings.TrimSpace(password) == "" || h.users == nil {
+	if h.users == nil {
 		return false
 	}
-	fresh, err := h.users.GetWithGroupByID(ctx, actor.ID)
-	if err != nil {
+	now := time.Now()
+	h.reauthMu.Lock()
+	if st, exists := h.reauthFailed[actor.ID]; exists && now.Before(st.lockedUntil) {
+		h.reauthMu.Unlock()
 		return false
 	}
-	ok, err := crypto.VerifyPassword(password, fresh.PasswordHash)
-	return err == nil && ok
+	h.reauthMu.Unlock()
+
+	valid := false
+	if strings.TrimSpace(password) != "" {
+		if fresh, err := h.users.GetWithGroupByID(ctx, actor.ID); err == nil {
+			if ok, verr := crypto.VerifyPassword(password, fresh.PasswordHash); verr == nil && ok {
+				valid = true
+			}
+		}
+	}
+
+	h.reauthMu.Lock()
+	defer h.reauthMu.Unlock()
+	if h.reauthFailed == nil {
+		h.reauthFailed = map[uuid.UUID]reauthAttempt{}
+	}
+	if valid {
+		delete(h.reauthFailed, actor.ID)
+		return true
+	}
+	st := h.reauthFailed[actor.ID]
+	st.failures++
+	if st.failures >= maxReauthFailures {
+		st.lockedUntil = now.Add(reauthLockout)
+		st.failures = 0
+	}
+	h.reauthFailed[actor.ID] = st
+	return false
 }
 
 // ApplySystemUpdate asks the local root updater to install a target release.

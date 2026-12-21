@@ -24,4 +24,5 @@ var (
 	ErrTOTPEnrollmentRequired    = errors.New("two-factor authentication enrollment is required")
 	ErrBYOKDisabled              = errors.New("BYOK is disabled by administrator")
 	ErrConsentOutdated           = errors.New("legal document version or logging policy changed; please review and consent again")
+	ErrTooManyAttempts           = errors.New("too many failed authentication attempts; please try again later")
 )

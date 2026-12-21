@@ -63,6 +63,8 @@ func (c *apiSessionClient) do(t *testing.T, method, path string, body any, sendC
 }
 
 func TestSecurityIDORCSRFCrossZoneAndAdminSeparation(t *testing.T) {
+	t.Setenv("PROVIDER_ALLOWED_PRIVATE_CIDRS", "127.0.0.1/32,::1/128")
+
 	ctx := context.Background()
 	pool, err := db.OpenIsolatedTestDB(ctx)
 	if errors.Is(err, db.ErrTestDatabaseNotConfigured) {
@@ -114,7 +116,7 @@ func TestSecurityIDORCSRFCrossZoneAndAdminSeparation(t *testing.T) {
 	authSvc := auth.NewService(userRepo, sessionRepo, keyRepo, settingsRepo, logRepo)
 	billingSvc := billing.NewService(billingRepo, settingsRepo, logRepo)
 	resolver := routing.NewResolver(providerRepo, cipher)
-	gw := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, storage.NewMemoryRateLimiter(), 30*time.Second)
+	gw := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, storage.NewMemoryRateLimiter(), 30*time.Second).WithProviderAllowedPrivateCIDRs([]string{"127.0.0.1/32", "::1/128"})
 
 	deps := api.RouterDeps{
 		MW:      api.NewMiddleware(authSvc, false),
@@ -211,7 +213,7 @@ func TestSecurityIDORCSRFCrossZoneAndAdminSeparation(t *testing.T) {
 	}
 
 	code, _ = adminCli.do(t, "POST", "/admin/users/"+userBID.String()+"/topup", map[string]any{
-		"delta_tokens": 1000, "memo": "grant",
+		"delta_tokens": 50000, "memo": "grant",
 	}, true)
 	if code != http.StatusOK {
 		t.Fatalf("topup user B failed: %d", code)

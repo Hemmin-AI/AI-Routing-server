@@ -163,7 +163,7 @@ func NewManager(cfg Config) *Manager {
 		cfg.ServiceName = "ai-routing-server"
 	}
 	if cfg.BackupDir == "" {
-		cfg.BackupDir = "/var/lib/ai-routing-server/backups"
+		cfg.BackupDir = "/var/lib/ai-routing-updater/backups"
 	}
 	if cfg.BackupKeep <= 0 {
 		cfg.BackupKeep = 5
@@ -198,6 +198,18 @@ func NewManager(cfg Config) *Manager {
 	}
 	if cfg.SigningPublicKeyB64 == "" {
 		cfg.SigningPublicKeyB64 = strings.TrimSpace(os.Getenv("UPDATE_SIGNING_PUBLIC_KEY"))
+	}
+	if cfg.SigningPublicKeyB64 == "" || !cfg.RequireSignature {
+		if envVars, err := ParseEnvFile(cfg.EnvFile); err == nil {
+			if cfg.SigningPublicKeyB64 == "" {
+				cfg.SigningPublicKeyB64 = strings.TrimSpace(envVars["UPDATE_SIGNING_PUBLIC_KEY"])
+			}
+			if raw := strings.TrimSpace(envVars["UPDATE_REQUIRE_SIGNATURE"]); raw != "" {
+				if parsed, err := strconv.ParseBool(raw); err == nil && parsed {
+					cfg.RequireSignature = true
+				}
+			}
+		}
 	}
 	if cfg.SigningPublicKeyB64 == "" {
 		cfg.SigningPublicKeyB64 = strings.TrimSpace(ReleaseSigningPublicKeyB64)
@@ -364,15 +376,17 @@ func (m *Manager) Trigger(versionTag string) (State, error) {
 	m.running = true
 	now := m.nowString()
 	history := m.state.History
+	rollbackBlocked := m.state.RollbackBlocked
 	m.state = State{
-		State:         StateDownloading,
-		Running:       true,
-		TargetVersion: target,
-		Message:       "Preparing update " + target,
-		StartedAt:     now,
-		UpdatedAt:     now,
-		BackupKeep:    m.cfg.BackupKeep,
-		History:       history,
+		State:           StateDownloading,
+		Running:         true,
+		RollbackBlocked: rollbackBlocked,
+		TargetVersion:   target,
+		Message:         "Preparing update " + target,
+		StartedAt:       now,
+		UpdatedAt:       now,
+		BackupKeep:      m.cfg.BackupKeep,
+		History:         history,
 	}
 	m.persistStateLocked()
 	st := m.state
@@ -417,6 +431,7 @@ func (m *Manager) TriggerRollback() (State, error) {
 	m.state = State{
 		State:           StateRollingBack,
 		Running:         true,
+		RollbackBlocked: m.state.RollbackBlocked,
 		PreviousVersion: prevVersion,
 		Message:         "Rolling back to previous binary",
 		StartedAt:       now,
@@ -494,10 +509,17 @@ func (m *Manager) runUpdate(ctx context.Context, target string) error {
 	}
 
 	installedVersion := m.installedVersion(ctx)
-	if cmp, ok := updatecheck.CompareVersions(versionTag, installedVersion); ok && cmp < 0 && !m.cfg.AllowDowngrade {
-		err := fmt.Errorf("downgrade from %s to %s is refused (set UPDATE_ALLOW_DOWNGRADE=true to override)", installedVersion, versionTag)
-		m.setState(StateFailed, "", err.Error())
-		return err
+	if !m.cfg.AllowDowngrade {
+		if _, targetOK := updatecheck.CompareVersions(versionTag, versionTag); !targetOK {
+			err := fmt.Errorf("target version %q is not a valid semantic version; refusing update (set UPDATE_ALLOW_DOWNGRADE=true to override)", versionTag)
+			m.setState(StateFailed, "", err.Error())
+			return err
+		}
+		if cmp, ok := updatecheck.CompareVersions(versionTag, installedVersion); ok && cmp < 0 {
+			err := fmt.Errorf("downgrade from %s to %s is refused (set UPDATE_ALLOW_DOWNGRADE=true to override)", installedVersion, versionTag)
+			m.setState(StateFailed, "", err.Error())
+			return err
+		}
 	}
 
 	envVars, err := ParseEnvFile(m.cfg.EnvFile)

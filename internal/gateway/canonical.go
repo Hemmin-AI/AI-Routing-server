@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -9,6 +10,26 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/google/uuid"
 )
+
+const (
+	// maxStreamAccumulatedBytes bounds the total text/thinking/tool-argument
+	// payload buffered for a single cross-protocol stream.
+	maxStreamAccumulatedBytes = maxCapturedBodyBytes
+	// maxStreamEvents bounds the number of SSE events processed per stream.
+	maxStreamEvents = 1_000_000
+)
+
+// ErrStreamLimitExceeded is returned when an upstream stream exceeds the
+// configured buffering limits.
+var ErrStreamLimitExceeded = errors.New("upstream stream exceeded maximum buffered size")
+
+func writeLimitedString(b *strings.Builder, s string) error {
+	if b.Len()+len(s) > maxStreamAccumulatedBytes {
+		return ErrStreamLimitExceeded
+	}
+	b.WriteString(s)
+	return nil
+}
 
 func IsGenerationProtocol(p string) bool {
 	switch p {
@@ -581,20 +602,54 @@ type StreamCollector struct {
 	text       strings.Builder
 	toolOrder  []int
 	tools      map[int]*CanonicalPart
+	toolArgs   map[int]*strings.Builder
 	stopReason string
 	usage      domain.UsageTokens
 	usageKnown bool
+	eventCount int
+	totalBytes int
+	limitErr   error
 }
 
 func NewStreamCollector(respID, model string) *StreamCollector {
 	return &StreamCollector{
-		respID: respID,
-		model:  model,
-		tools:  map[int]*CanonicalPart{},
+		respID:   respID,
+		model:    model,
+		tools:    map[int]*CanonicalPart{},
+		toolArgs: map[int]*strings.Builder{},
 	}
 }
 
-func (c *StreamCollector) Observe(ev CanonicalStreamEvent) {
+func (c *StreamCollector) observeLimit(n int) error {
+	if c.limitErr != nil {
+		return c.limitErr
+	}
+	if c.totalBytes+n > maxStreamAccumulatedBytes {
+		c.limitErr = ErrStreamLimitExceeded
+		return c.limitErr
+	}
+	c.totalBytes += n
+	return nil
+}
+
+func (c *StreamCollector) toolArgBuilder(idx int) *strings.Builder {
+	b, ok := c.toolArgs[idx]
+	if !ok {
+		b = &strings.Builder{}
+		c.toolArgs[idx] = b
+	}
+	return b
+}
+
+func (c *StreamCollector) Observe(ev CanonicalStreamEvent) error {
+	if c.limitErr != nil {
+		return c.limitErr
+	}
+	c.eventCount++
+	if c.eventCount > maxStreamEvents {
+		c.limitErr = ErrStreamLimitExceeded
+		return c.limitErr
+	}
 	switch ev.Type {
 	case StreamEventMessageStart:
 		if ev.ResponseID != "" && c.respID == "" {
@@ -605,10 +660,20 @@ func (c *StreamCollector) Observe(ev CanonicalStreamEvent) {
 		}
 		if ev.UsageKnown {
 			c.mergeUsage(ev.Usage)
+		} else if ev.Usage != (domain.UsageTokens{}) {
+			// Partial usage (e.g. Anthropic message_start input counts) is kept
+			// without marking usage as final/known.
+			c.mergeUsageCounts(ev.Usage)
 		}
 	case StreamEventThinkingDelta:
+		if err := c.observeLimit(len(ev.Text)); err != nil {
+			return err
+		}
 		c.thinking.WriteString(ev.Text)
 	case StreamEventTextDelta:
+		if err := c.observeLimit(len(ev.Text)); err != nil {
+			return err
+		}
 		c.text.WriteString(ev.Text)
 	case StreamEventToolCallStart:
 		tc, ok := c.tools[ev.ToolIndex]
@@ -624,16 +689,23 @@ func (c *StreamCollector) Observe(ev CanonicalStreamEvent) {
 			tc.ToolName = ev.ToolName
 		}
 		if ev.ArgsDelta != "" {
-			tc.ArgumentsJSON += ev.ArgsDelta
+			if err := c.observeLimit(len(ev.ArgsDelta)); err != nil {
+				return err
+			}
+			c.toolArgBuilder(ev.ToolIndex).WriteString(ev.ArgsDelta)
 		}
 	case StreamEventToolCallArgsDelta:
-		tc, ok := c.tools[ev.ToolIndex]
-		if !ok {
-			tc = &CanonicalPart{Type: "tool_call", ToolCallID: ev.ToolCallID, ToolName: ev.ToolName}
+		if _, ok := c.tools[ev.ToolIndex]; !ok {
+			tc := &CanonicalPart{Type: "tool_call", ToolCallID: ev.ToolCallID, ToolName: ev.ToolName}
 			c.tools[ev.ToolIndex] = tc
 			c.toolOrder = append(c.toolOrder, ev.ToolIndex)
 		}
-		tc.ArgumentsJSON += ev.ArgsDelta
+		if ev.ArgsDelta != "" {
+			if err := c.observeLimit(len(ev.ArgsDelta)); err != nil {
+				return err
+			}
+			c.toolArgBuilder(ev.ToolIndex).WriteString(ev.ArgsDelta)
+		}
 	case StreamEventUsage:
 		if ev.UsageKnown {
 			c.mergeUsage(ev.Usage)
@@ -646,10 +718,15 @@ func (c *StreamCollector) Observe(ev CanonicalStreamEvent) {
 			c.mergeUsage(ev.Usage)
 		}
 	}
+	return nil
 }
 
 func (c *StreamCollector) mergeUsage(u domain.UsageTokens) {
 	c.usageKnown = true
+	c.mergeUsageCounts(u)
+}
+
+func (c *StreamCollector) mergeUsageCounts(u domain.UsageTokens) {
 	if u.InputTokens > 0 {
 		c.usage.InputTokens = u.InputTokens
 	}
@@ -679,12 +756,15 @@ func (c *StreamCollector) Result() CanonicalResponse {
 		parts = append(parts, CanonicalPart{Type: "text", Text: c.text.String()})
 	}
 	for _, idx := range c.toolOrder {
-		tc := c.tools[idx]
+		tc := *c.tools[idx]
+		if b := c.toolArgs[idx]; b != nil {
+			tc.ArgumentsJSON = b.String()
+		}
 		tc.ArgumentsJSON = ensureJSONObjectString(tc.ArgumentsJSON)
 		if tc.ToolCallID == "" {
 			tc.ToolCallID = sanitizeToolCallID("", idx)
 		}
-		parts = append(parts, *tc)
+		parts = append(parts, tc)
 	}
 	stop := c.stopReason
 	if stop == "" {

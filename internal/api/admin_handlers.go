@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
@@ -20,6 +21,7 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/legal"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/netguard"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/openrouter"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/repository"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
@@ -31,27 +33,34 @@ import (
 )
 
 type AdminHandlers struct {
-	settings    *repository.SettingsRepo
-	providers   *repository.ProviderRepo
-	groups      *repository.PolicyGroupRepo
-	users       *repository.UserRepo
-	keys        *repository.APIKeyRepo
-	billing     *billing.Service
-	billRepo    *repository.BillingRepo
-	logs        *repository.LogRepo
-	refresher   *billing.ExchangeRateRefresher
-	cipher      storage.KeyCipher
-	legal       *repository.LegalRepo
-	recorder    *logging.Recorder
-	retention   *logging.RetentionWorker
-	phase3Auth  *repository.Phase3AuthRepo
-	authSvc     *auth.Service
-	bodyStore   storage.BodyStore
-	adminNetMgr *AdminNetworkManager
-	discovery   *discovery.Client
-	openRouter  *openrouter.Client
-	updateCheck *updatecheck.Checker
-	updater     *updater.Client
+	settings     *repository.SettingsRepo
+	providers    *repository.ProviderRepo
+	groups       *repository.PolicyGroupRepo
+	users        *repository.UserRepo
+	keys         *repository.APIKeyRepo
+	billing      *billing.Service
+	billRepo     *repository.BillingRepo
+	logs         *repository.LogRepo
+	refresher    *billing.ExchangeRateRefresher
+	cipher       storage.KeyCipher
+	legal        *repository.LegalRepo
+	recorder     *logging.Recorder
+	retention    *logging.RetentionWorker
+	phase3Auth   *repository.Phase3AuthRepo
+	authSvc      *auth.Service
+	bodyStore    storage.BodyStore
+	adminNetMgr  *AdminNetworkManager
+	discovery    *discovery.Client
+	openRouter   *openrouter.Client
+	updateCheck  *updatecheck.Checker
+	updater      *updater.Client
+	reauthMu     sync.Mutex
+	reauthFailed map[uuid.UUID]reauthAttempt
+}
+
+type reauthAttempt struct {
+	failures    int
+	lockedUntil time.Time
 }
 
 func (h *AdminHandlers) WithUpdate(checker *updatecheck.Checker, updaterClient *updater.Client) *AdminHandlers {
@@ -269,17 +278,31 @@ func (h *AdminHandlers) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		updates["admin_allowed_cidrs"] = cleaned
 	}
 
-	// Apply dynamic separate listener BEFORE persisting so an unbindable port never locks out admin.
-	if (req.AdminNetworkMode != nil || req.AdminSeparateAddr != nil) && h.adminNetMgr != nil {
+	// Network mode transitions are ordered so the admin surface is never left
+	// exposed without policy: when enabling separate_port, bind the new listener
+	// before persisting; when leaving separate_port, persist first and only then
+	// stop the old listener.
+	netChanged := req.AdminNetworkMode != nil || req.AdminSeparateAddr != nil
+	prevNetMode := currentCfg.AdminNetworkMode
+	prevNetAddr := currentCfg.AdminSeparateAddr
+	boundNewSeparate := false
+	if netChanged && h.adminNetMgr != nil && nextNetMode == domain.AdminNetworkSeparatePort {
 		if err := h.adminNetMgr.Apply(r.Context(), nextNetMode, nextSepAddr); err != nil {
 			mapDomainError(w, err)
 			return
 		}
+		boundNewSeparate = true
 	}
 
 	if err := h.settings.SetMany(r.Context(), updates); err != nil {
+		if boundNewSeparate && h.adminNetMgr != nil {
+			_ = h.adminNetMgr.Apply(r.Context(), prevNetMode, prevNetAddr)
+		}
 		mapDomainError(w, err)
 		return
+	}
+	if netChanged && h.adminNetMgr != nil && nextNetMode != domain.AdminNetworkSeparatePort {
+		_ = h.adminNetMgr.Apply(r.Context(), nextNetMode, nextSepAddr)
 	}
 	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "settings.update", "system_settings", "global", updates)
 
@@ -410,6 +433,7 @@ func (h *AdminHandlers) UpdateAuthConfig(w http.ResponseWriter, r *http.Request)
 		auditSummary["totp_user_policy"] = p
 	}
 
+	newSMTPPassword := req.SMTPPassword != nil && strings.TrimSpace(*req.SMTPPassword) != ""
 	if req.SMTPConfig != nil {
 		c := *req.SMTPConfig
 		if c.Port <= 0 {
@@ -420,8 +444,14 @@ func (h *AdminHandlers) UpdateAuthConfig(w http.ResponseWriter, r *http.Request)
 		}
 		updates["smtp_config"] = c
 		auditSummary["smtp_host"] = c.Host
+		// Never send the stored SMTP password to a newly configured host/user.
+		if !newSMTPPassword && (strings.TrimSpace(c.Host) != strings.TrimSpace(current.SMTPConfig.Host) ||
+			strings.TrimSpace(c.Username) != strings.TrimSpace(current.SMTPConfig.Username)) {
+			updates["smtp_password_enc"] = ""
+			auditSummary["smtp_password_cleared"] = true
+		}
 	}
-	if req.SMTPPassword != nil && strings.TrimSpace(*req.SMTPPassword) != "" {
+	if newSMTPPassword {
 		enc, err := h.cipher.Encrypt([]byte(*req.SMTPPassword))
 		if err != nil {
 			mapDomainError(w, err)
@@ -435,6 +465,7 @@ func (h *AdminHandlers) UpdateAuthConfig(w http.ResponseWriter, r *http.Request)
 		updates["oidc_enabled"] = *req.OIDCEnabled
 		auditSummary["oidc_enabled"] = *req.OIDCEnabled
 	}
+	newOIDCSecret := req.OIDCClientSecret != nil && strings.TrimSpace(*req.OIDCClientSecret) != ""
 	if req.OIDCConfig != nil {
 		c := *req.OIDCConfig
 		if strings.TrimSpace(c.ProviderName) == "" {
@@ -443,10 +474,27 @@ func (h *AdminHandlers) UpdateAuthConfig(w http.ResponseWriter, r *http.Request)
 		if strings.TrimSpace(c.Scopes) == "" {
 			c.Scopes = "openid email profile"
 		}
+		for _, u := range []string{c.IssuerURL, c.AuthorizationEndpoint, c.TokenEndpoint, c.UserInfoEndpoint, c.JWKSURI} {
+			if uerr := auth.ValidateSSOURL(u); uerr != nil {
+				writeJSONError(w, http.StatusBadRequest, "validation_error", "Invalid OIDC URL: "+uerr.Error())
+				return
+			}
+		}
 		updates["oidc_config"] = c
 		auditSummary["oidc_issuer_url"] = c.IssuerURL
+		// Changing the issuer or any token/userinfo/jwks endpoint would let an
+		// admin redirect the stored client secret; require re-entry instead.
+		oldCfg := current.OIDCConfig
+		if !newOIDCSecret && (strings.TrimRight(strings.TrimSpace(c.IssuerURL), "/") != strings.TrimRight(strings.TrimSpace(oldCfg.IssuerURL), "/") ||
+			strings.TrimSpace(c.AuthorizationEndpoint) != strings.TrimSpace(oldCfg.AuthorizationEndpoint) ||
+			strings.TrimSpace(c.TokenEndpoint) != strings.TrimSpace(oldCfg.TokenEndpoint) ||
+			strings.TrimSpace(c.UserInfoEndpoint) != strings.TrimSpace(oldCfg.UserInfoEndpoint) ||
+			strings.TrimSpace(c.JWKSURI) != strings.TrimSpace(oldCfg.JWKSURI)) {
+			updates["oidc_client_secret_enc"] = ""
+			auditSummary["oidc_secret_cleared"] = true
+		}
 	}
-	if req.OIDCClientSecret != nil && strings.TrimSpace(*req.OIDCClientSecret) != "" {
+	if newOIDCSecret {
 		enc, err := h.cipher.Encrypt([]byte(*req.OIDCClientSecret))
 		if err != nil {
 			mapDomainError(w, err)
@@ -513,11 +561,14 @@ func (h *AdminHandlers) TestSMTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	smtpCfg := cfg.SMTPConfig
+	sameStoredTarget := true
 	if req.SMTPConfig != nil {
 		smtpCfg = *req.SMTPConfig
+		sameStoredTarget = strings.TrimSpace(smtpCfg.Host) == strings.TrimSpace(cfg.SMTPConfig.Host) &&
+			strings.TrimSpace(smtpCfg.Username) == strings.TrimSpace(cfg.SMTPConfig.Username)
 	}
 	pass := req.SMTPPassword
-	if pass == "" && h.authSvc != nil {
+	if pass == "" && sameStoredTarget && h.authSvc != nil {
 		pass, _ = h.authSvc.DecryptSMTPPassword(cfg)
 	}
 	if err := auth.SendSMTPMail(
@@ -848,6 +899,14 @@ func (h *AdminHandlers) DeleteProvider(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func providerSSRFPolicy() *netguard.Policy {
+	raw := strings.TrimSpace(os.Getenv("PROVIDER_ALLOWED_PRIVATE_CIDRS"))
+	if raw == "" {
+		return netguard.DefaultPolicy()
+	}
+	return netguard.NewPolicy(strings.Split(raw, ","))
+}
+
 func validateProviderInput(req providerRequest) error {
 	if strings.TrimSpace(req.Name) == "" {
 		return fmt.Errorf("name is required")
@@ -861,6 +920,9 @@ func validateProviderInput(req providerRequest) error {
 	u, err := url.Parse(strings.TrimSpace(req.BaseURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("base_url must be a valid http/https URL")
+	}
+	if err := providerSSRFPolicy().ValidateURL(req.BaseURL); err != nil {
+		return fmt.Errorf("base_url rejected: %v", err)
 	}
 	return nil
 }
@@ -1061,6 +1123,19 @@ func (h *AdminHandlers) UpdatePolicyGroup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	g.ID = id
+	existing, gerr := h.groups.GetByID(r.Context(), id)
+	if gerr != nil {
+		mapDomainError(w, gerr)
+		return
+	}
+	if existing.IsSystem {
+		mapDomainError(w, domain.ErrSystemGroupProtected)
+		return
+	}
+	if verr := validateGroupAssignment(*actor.PolicyGroup, existing); verr != nil {
+		mapDomainError(w, verr)
+		return
+	}
 	if err := validatePolicyGroup(g, *actor.PolicyGroup); err != nil {
 		mapDomainError(w, err)
 		return
@@ -1087,6 +1162,15 @@ func (h *AdminHandlers) DeletePolicyGroup(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusNotFound, "not_found", "Policy group not found")
 		return
 	}
+	existing, gerr := h.groups.GetByID(r.Context(), id)
+	if gerr != nil {
+		mapDomainError(w, gerr)
+		return
+	}
+	if verr := validateGroupAssignment(*actor.PolicyGroup, existing); verr != nil {
+		mapDomainError(w, verr)
+		return
+	}
 	if err := h.groups.Delete(r.Context(), id); err != nil {
 		mapDomainError(w, err)
 		return
@@ -1103,10 +1187,18 @@ func validateGroupAssignment(callerGroup, targetGroup domain.PolicyGroup) error 
 			return fmt.Errorf("%w: %s", domain.ErrPrivilegeEscalation, p)
 		}
 	}
-	if len(targetGroup.LogViewGroupIDs) > 0 && !domain.HasPermission(callerGroup.Permissions, domain.PermAdminLogsMetadata) {
-		for _, targetGID := range targetGroup.LogViewGroupIDs {
-			if !slices.Contains(callerGroup.LogViewGroupIDs, targetGID) {
-				return fmt.Errorf("%w: cannot grant log viewing scope for group %s", domain.ErrPrivilegeEscalation, targetGID)
+	if len(targetGroup.LogViewGroupIDs) > 0 {
+		targetHasScopedBody := slices.Contains(targetGroup.Permissions, domain.PermAdminLogsScopedBody)
+		targetHasScopedMeta := slices.Contains(targetGroup.Permissions, domain.PermAdminLogsScopedMetadata)
+		// A global logs permission only waives the subset check when it covers
+		// every scoped log permission held by the target group.
+		globalCovers := (!targetHasScopedBody || domain.HasPermission(callerGroup.Permissions, domain.PermAdminLogsBody)) &&
+			(!targetHasScopedMeta || domain.HasPermission(callerGroup.Permissions, domain.PermAdminLogsMetadata))
+		if !globalCovers {
+			for _, targetGID := range targetGroup.LogViewGroupIDs {
+				if !slices.Contains(callerGroup.LogViewGroupIDs, targetGID) {
+					return fmt.Errorf("%w: cannot grant log viewing scope for group %s", domain.ErrPrivilegeEscalation, targetGID)
+				}
 			}
 		}
 	}
@@ -1163,6 +1255,21 @@ func (h *AdminHandlers) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
 		return
 	}
+	if id == actor.ID {
+		mapDomainError(w, fmt.Errorf("%w: administrators cannot modify their own account here", domain.ErrPrivilegeEscalation))
+		return
+	}
+	targetUser, uerr := h.users.GetWithGroupByID(r.Context(), id)
+	if uerr != nil {
+		mapDomainError(w, uerr)
+		return
+	}
+	if targetUser.PolicyGroup != nil {
+		if verr := validateGroupAssignment(*actor.PolicyGroup, *targetUser.PolicyGroup); verr != nil {
+			mapDomainError(w, verr)
+			return
+		}
+	}
 	// Prevent assigning users to a group the actor cannot manage (permissions + log scope).
 	targetGroup, gerr := h.groups.GetByID(r.Context(), req.PolicyGroupID)
 	if gerr != nil {
@@ -1191,6 +1298,21 @@ func (h *AdminHandlers) ResetUser2FA(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "not_found", "User not found")
 		return
+	}
+	if id == actor.ID {
+		mapDomainError(w, fmt.Errorf("%w: administrators cannot reset their own 2FA here", domain.ErrPrivilegeEscalation))
+		return
+	}
+	targetUser, uerr := h.users.GetWithGroupByID(r.Context(), id)
+	if uerr != nil {
+		mapDomainError(w, uerr)
+		return
+	}
+	if targetUser.PolicyGroup != nil {
+		if verr := validateGroupAssignment(*actor.PolicyGroup, *targetUser.PolicyGroup); verr != nil {
+			mapDomainError(w, verr)
+			return
+		}
 	}
 	if err := h.users.DisableTOTP(r.Context(), id); err != nil {
 		mapDomainError(w, err)
@@ -1359,6 +1481,20 @@ func (h *AdminHandlers) RevokeInvite(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not_found", "Invite not found")
 		return
 	}
+	inv, ierr := h.phase3Auth.GetInviteByID(r.Context(), id)
+	if ierr != nil {
+		mapDomainError(w, ierr)
+		return
+	}
+	invGroup, gerr := h.groups.GetByID(r.Context(), inv.PolicyGroupID)
+	if gerr != nil {
+		mapDomainError(w, gerr)
+		return
+	}
+	if verr := validateGroupAssignment(*actor.PolicyGroup, invGroup); verr != nil {
+		mapDomainError(w, verr)
+		return
+	}
 	if err := h.phase3Auth.RevokeInvite(r.Context(), id); err != nil {
 		mapDomainError(w, err)
 		return
@@ -1426,12 +1562,37 @@ func (h *AdminHandlers) ListUserKeys(w http.ResponseWriter, r *http.Request) {
 
 func (h *AdminHandlers) RevokeUserKey(w http.ResponseWriter, r *http.Request) {
 	actor, _ := UserFromContext(r.Context())
+	userID, ok := parseUUID(chi.URLParam(r, "id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "User not found")
+		return
+	}
 	keyID, ok := parseUUID(chi.URLParam(r, "keyId"))
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "not_found", "Key not found")
 		return
 	}
-	if err := h.keys.RevokeByAdmin(r.Context(), keyID); err != nil {
+	key, kerr := h.keys.GetByID(r.Context(), keyID)
+	if kerr != nil {
+		mapDomainError(w, kerr)
+		return
+	}
+	if key.UserID != userID {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Key not found")
+		return
+	}
+	targetUser, uerr := h.users.GetWithGroupByID(r.Context(), userID)
+	if uerr != nil {
+		mapDomainError(w, uerr)
+		return
+	}
+	if targetUser.PolicyGroup != nil {
+		if verr := validateGroupAssignment(*actor.PolicyGroup, *targetUser.PolicyGroup); verr != nil {
+			mapDomainError(w, verr)
+			return
+		}
+	}
+	if err := h.keys.RevokeForUser(r.Context(), keyID, userID); err != nil {
 		mapDomainError(w, err)
 		return
 	}
@@ -1460,6 +1621,9 @@ func bodyScopeForActor(actor domain.User) domain.AdminLogScope {
 	}
 	if domain.HasPermission(actor.PolicyGroup.Permissions, domain.PermAdminLogsBody) {
 		return domain.AdminLogScope{AllowAll: true}
+	}
+	if !domain.HasPermission(actor.PolicyGroup.Permissions, domain.PermAdminLogsScopedBody) {
+		return domain.AdminLogScope{}
 	}
 	return domain.AdminLogScope{
 		AllowAll:        false,

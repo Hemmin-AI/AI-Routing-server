@@ -198,12 +198,33 @@ func decodeAnthropicRequest(raw map[string]any, requestedModel string) (*Canonic
 
 func encodeAnthropicRequest(req *CanonicalRequest) ([]byte, error) {
 	maxTok := int64(8192)
-	if req.MaxTokens != nil && *req.MaxTokens > 0 {
+	limitProvided := req.MaxTokens != nil && *req.MaxTokens > 0
+	if limitProvided {
 		maxTok = *req.MaxTokens
 	}
 	budget := reasoningEffortToBudget(req.Reasoning)
-	if budget > 0 && maxTok <= budget {
-		maxTok = budget + 4096
+	if budget > 0 {
+		if !limitProvided {
+			// No client cap: choose a default large enough to hold the budget.
+			if maxTok <= budget {
+				maxTok = budget + 1024
+			}
+		} else {
+			// Never emit max_tokens above the client-requested cap. Anthropic
+			// requires max_tokens > budget_tokens (and budget >= 1024).
+			if maxTok <= 1024 {
+				return nil, fmt.Errorf("max_tokens must be greater than 1024 when thinking is enabled")
+			}
+			if budget >= maxTok {
+				budget = maxTok - 1
+			}
+		}
+	}
+	if !limitProvided {
+		// Persist the effective cap on the canonical request so reservation and
+		// sub-limit estimation see the same output budget that is sent upstream.
+		mt := maxTok
+		req.MaxTokens = &mt
 	}
 
 	out := map[string]any{
@@ -505,7 +526,9 @@ func streamParseAnthropic(body io.Reader, onEvent func(CanonicalStreamEvent) err
 				ResponseID: strField(msgObj, "id"),
 				Model:      strField(msgObj, "model"),
 				Usage:      u.Tokens,
-				UsageKnown: u.Known,
+				// message_start usage carries input tokens and a placeholder
+				// output count; it is not final until message_delta arrives.
+				UsageKnown: false,
 			}); err != nil {
 				return err
 			}
@@ -750,7 +773,9 @@ func (e *anthropicSSEEmitter) flushTools() error {
 }
 
 func (e *anthropicSSEEmitter) Emit(ev CanonicalStreamEvent) error {
-	e.collector.Observe(ev)
+	if err := e.collector.Observe(ev); err != nil {
+		return err
+	}
 	switch ev.Type {
 	case StreamEventMessageStart:
 		return e.ensureStart(ev.Usage.InputTokens)
@@ -808,7 +833,9 @@ func (e *anthropicSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 		}
 		buf := e.toolBuffer(ev.ToolIndex, ev.ToolCallID, ev.ToolName)
 		if ev.ArgsDelta != "" {
-			buf.args.WriteString(ev.ArgsDelta)
+			if err := writeLimitedString(&buf.args, ev.ArgsDelta); err != nil {
+				return err
+			}
 		}
 		return nil
 	case StreamEventToolCallArgsDelta:
@@ -816,7 +843,9 @@ func (e *anthropicSSEEmitter) Emit(ev CanonicalStreamEvent) error {
 			return err
 		}
 		buf := e.toolBuffer(ev.ToolIndex, ev.ToolCallID, ev.ToolName)
-		buf.args.WriteString(ev.ArgsDelta)
+		if err := writeLimitedString(&buf.args, ev.ArgsDelta); err != nil {
+			return err
+		}
 		return nil
 	case StreamEventToolCallEnd:
 		return nil

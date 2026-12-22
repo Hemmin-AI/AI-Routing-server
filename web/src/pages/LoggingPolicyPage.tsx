@@ -5,12 +5,15 @@ import { AlertTriangle, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
   api,
   APIError,
+  type LogPurgeMode,
+  type LogPurgePreview,
   type MaskingPresets,
   type MaskingRule,
   type RetentionPreview,
   type SystemSettings,
 } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
+import { localDayEndISO, localDayStartISO } from '@/lib/utils';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -45,7 +48,8 @@ export function LoggingPolicyPage() {
   const applyTab = (next: LoggingTab) => {
     setSearchParams(next === 'policy' ? {} : { tab: next }, { replace: true });
   };
-  const { refreshProfile } = useAuth();
+  const { refreshProfile, hasPermission } = useAuth();
+  const canPurgeLogs = hasPermission('admin.logs.delete');
   const [savedSettings, setSavedSettings] = useState<SystemSettings | null>(null);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [retentionSelect, setRetentionSelect] = useState('0');
@@ -65,6 +69,20 @@ export function LoggingPolicyPage() {
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [savingRetention, setSavingRetention] = useState(false);
   const [savingMasking, setSavingMasking] = useState(false);
+
+  // Manual purge of conversation bodies / request logs
+  const [purgeMode, setPurgeMode] = useState<LogPurgeMode>('bodies');
+  const [purgeFrom, setPurgeFrom] = useState('');
+  const [purgeTo, setPurgeTo] = useState('');
+  const [purgeReason, setPurgeReason] = useState('');
+  const [purgePreview, setPurgePreview] = useState<LogPurgePreview | null>(null);
+  const [purgePreviewLoading, setPurgePreviewLoading] = useState(false);
+  const [purgePreviewError, setPurgePreviewError] = useState('');
+  const [purgeConfirmOpen, setPurgeConfirmOpen] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [purgeError, setPurgeError] = useState('');
+  const [purgeSummary, setPurgeSummary] = useState('');
+  const purgeReqId = useRef(0);
 
   // Sample masking tester
   const [sampleText, setSampleText] = useState(
@@ -132,6 +150,39 @@ export function LoggingPolicyPage() {
     if (!hasSettings) return;
     loadPreview(effectiveRetentionDays);
   }, [effectiveRetentionDays, hasSettings, loadPreview]);
+
+  const buildPurgeParams = useCallback(() => {
+    const params = new URLSearchParams();
+    params.set('mode', purgeMode);
+    const from = localDayStartISO(purgeFrom);
+    const to = localDayEndISO(purgeTo);
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    return params;
+  }, [purgeMode, purgeFrom, purgeTo]);
+
+  const loadPurgePreview = useCallback(async () => {
+    const reqId = ++purgeReqId.current;
+    setPurgePreviewLoading(true);
+    setPurgePreviewError('');
+    setPurgePreview(null);
+    try {
+      const p = await api.purgeLogsPreview(buildPurgeParams());
+      if (reqId !== purgeReqId.current) return;
+      setPurgePreview(p);
+    } catch (err) {
+      if (reqId !== purgeReqId.current) return;
+      setPurgePreview(null);
+      setPurgePreviewError(err instanceof APIError ? err.message : 'Failed to load purge preview');
+    } finally {
+      if (reqId === purgeReqId.current) setPurgePreviewLoading(false);
+    }
+  }, [buildPurgeParams]);
+
+  useEffect(() => {
+    if (tab !== 'retention' || !canPurgeLogs) return;
+    void loadPurgePreview();
+  }, [tab, canPurgeLogs, loadPurgePreview]);
 
   const policyDirty = useMemo(() => {
     if (!savedSettings || !settings) return false;
@@ -352,6 +403,47 @@ export function LoggingPolicyPage() {
       setError(err instanceof APIError ? err.message : 'Retention run failed');
     } finally {
       setRunningRetention(false);
+    }
+  };
+
+  const purgePreviewReady = Boolean(purgePreview && !purgePreviewLoading && !purgePreviewError);
+  const purgeTargetCount = purgePreviewReady && purgePreview
+    ? purgeMode === 'logs'
+      ? purgePreview.request_logs
+      : purgePreview.bodies
+    : 0;
+  const canRunPurge = canPurgeLogs && !purging && purgePreviewReady && purgeTargetCount > 0;
+
+  const handleConfirmPurge = async () => {
+    if (!purgePreview || purgeTargetCount === 0) return;
+    setPurging(true);
+    setPurgeError('');
+    setPurgeSummary('');
+    try {
+      const res = await api.purgeLogs({
+        mode: purgeMode,
+        from: localDayStartISO(purgeFrom),
+        to: localDayEndISO(purgeTo),
+        reason: purgeReason.trim() || undefined,
+      });
+      setPurgeConfirmOpen(false);
+      setPurgeReason('');
+      setPurgeSummary(
+        t('logging.purgeRunResult', {
+          logs: res.deleted_request_logs,
+          bodies: res.deleted_bodies,
+          states: res.deleted_response_states,
+        }),
+      );
+      await loadPurgePreview();
+    } catch (err) {
+      setPurgeError(
+        t('logging.purgeFailed', {
+          error: err instanceof APIError ? err.message : 'unknown error',
+        }),
+      );
+    } finally {
+      setPurging(false);
     }
   };
 
@@ -681,6 +773,124 @@ export function LoggingPolicyPage() {
               </div>
             </CardContent>
           </Card>
+
+          {canPurgeLogs && (
+            <Card className="border-destructive/50">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-destructive">
+                  <Trash2 className="h-4 w-4" />
+                  {t('logging.purgeTitle')}
+                </CardTitle>
+                <CardDescription>{t('logging.purgeDesc')}</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <Label>{t('logging.purgeModeLabel')}</Label>
+                    <Select
+                      value={purgeMode}
+                      onChange={(e) => {
+                        setPurgeMode(e.target.value as LogPurgeMode);
+                        setPurgeSummary('');
+                        setPurgeError('');
+                      }}
+                    >
+                      <option value="bodies">{t('logging.purgeModeBodies')}</option>
+                      <option value="logs">{t('logging.purgeModeLogs')}</option>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label htmlFor="purge-from">{t('logging.purgeFromLabel')}</Label>
+                    <Input
+                      id="purge-from"
+                      type="date"
+                      value={purgeFrom}
+                      onChange={(e) => {
+                        setPurgeFrom(e.target.value);
+                        setPurgeSummary('');
+                        setPurgeError('');
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="purge-to">{t('logging.purgeToLabel')}</Label>
+                    <Input
+                      id="purge-to"
+                      type="date"
+                      value={purgeTo}
+                      onChange={(e) => {
+                        setPurgeTo(e.target.value);
+                        setPurgeSummary('');
+                        setPurgeError('');
+                      }}
+                    />
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">{t('logging.purgeDateHint')}</p>
+
+                <Alert variant="warning">
+                  {purgeMode === 'logs'
+                    ? t('logging.purgeLogsModeWarning')
+                    : t('logging.purgeBodiesModeWarning')}
+                </Alert>
+
+                <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs">
+                  <span className="font-medium text-foreground">{t('logging.purgePreviewLabel')}</span>
+                  {purgePreviewError ? (
+                    <span className="text-destructive">
+                      {t('logging.purgePreviewFailed', { error: purgePreviewError })}
+                    </span>
+                  ) : purgePreviewReady && purgePreview ? (
+                    <>
+                      <Badge variant={purgeMode === 'logs' && purgePreview.request_logs > 0 ? 'warning' : 'outline'}>
+                        {t('logging.purgePreviewLogs', { count: purgePreview.request_logs })}
+                      </Badge>
+                      <Badge variant={purgePreview.bodies > 0 ? 'warning' : 'secondary'}>
+                        {t('logging.purgePreviewBodies', { count: purgePreview.bodies })}
+                      </Badge>
+                      <Badge variant="secondary">
+                        {t('logging.purgePreviewStates', { count: purgePreview.response_states })}
+                      </Badge>
+                      {purgeTargetCount === 0 && (
+                        <span className="text-muted-foreground">{t('logging.purgeNoTargets')}</span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-muted-foreground">{t('common.loading')}</span>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs ml-auto"
+                    disabled={purgePreviewLoading}
+                    onClick={() => void loadPurgePreview()}
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    {t('common.refresh')}
+                  </Button>
+                </div>
+
+                {purgeSummary && <Alert variant="success">{purgeSummary}</Alert>}
+                {purgeError && !purgeConfirmOpen && <Alert variant="destructive">{purgeError}</Alert>}
+
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    disabled={!canRunPurge}
+                    onClick={() => {
+                      setPurgeError('');
+                      setPurgeConfirmOpen(true);
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t('logging.purgeOpenButton')}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
         </div>
       )}
 
@@ -880,6 +1090,85 @@ export function LoggingPolicyPage() {
                   {runningRetention ? t('common.loading') : t('logging.confirmRunRetention')}
                 </Button>
               )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={purgeConfirmOpen} onOpenChange={setPurgeConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 text-destructive" />
+              {t('logging.purgeConfirmTitle')}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 text-sm">
+            <p className="text-muted-foreground">
+              {purgeMode === 'logs'
+                ? t('logging.purgeLogsModeWarning')
+                : t('logging.purgeBodiesModeWarning')}
+            </p>
+
+            <div className="rounded-md border bg-muted/40 p-3 space-y-1.5 text-xs">
+              <div>
+                {t('logging.purgeModeLabel')}:{' '}
+                <strong className="text-foreground">
+                  {purgeMode === 'logs' ? t('logging.purgeModeLogs') : t('logging.purgeModeBodies')}
+                </strong>
+              </div>
+              <div>
+                {t('logging.purgeConfirmRange')}:{' '}
+                <strong className="text-foreground">
+                  {purgeFrom || purgeTo
+                    ? `${purgeFrom || '…'} ~ ${purgeTo || '…'}`
+                    : t('logging.purgeConfirmAllRange')}
+                </strong>
+              </div>
+              <div>
+                {purgePreview && purgeMode === 'logs'
+                  ? t('logging.purgeDeleteModeTargets', {
+                      logs: purgePreview.request_logs,
+                      bodies: purgePreview.bodies,
+                    })
+                  : t('logging.purgeBodyModeTargets', { bodies: purgePreview?.bodies ?? 0 })}
+              </div>
+              {purgePreview && purgePreview.response_states > 0 && (
+                <div>
+                  {t('logging.purgePreviewStates', { count: purgePreview.response_states })}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <Label htmlFor="purge-reason">{t('logging.purgeReasonLabel')}</Label>
+              <Input
+                id="purge-reason"
+                value={purgeReason}
+                onChange={(e) => setPurgeReason(e.target.value)}
+                placeholder={t('logging.purgeReasonPlaceholder')}
+              />
+            </div>
+
+            {purgeError && <Alert variant="destructive">{purgeError}</Alert>}
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setPurgeConfirmOpen(false)}
+                disabled={purging}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={!canRunPurge}
+                onClick={() => void handleConfirmPurge()}
+              >
+                {purging ? t('common.loading') : t('logging.purgeConfirmButton')}
+              </Button>
             </div>
           </div>
         </DialogContent>

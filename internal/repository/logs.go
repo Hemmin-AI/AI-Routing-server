@@ -486,30 +486,200 @@ func (r *LogRepo) HardDeleteCandidates(ctx context.Context, logIDs []uuid.UUID, 
 // MarkBodiesHardDeleted clears body pointers only for logs whose BodyStore
 // objects have been confirmed deleted.
 func (r *LogRepo) MarkBodiesHardDeleted(ctx context.Context, logIDs []uuid.UUID) error {
+	_, err := r.MarkBodiesHardDeletedWithCount(ctx, logIDs)
+	return err
+}
+
+// MarkBodiesHardDeletedWithCount is MarkBodiesHardDeleted returning the number
+// of purged response_states rows.
+func (r *LogRepo) MarkBodiesHardDeletedWithCount(ctx context.Context, logIDs []uuid.UUID) (int64, error) {
 	if len(logIDs) == 0 {
-		return nil
+		return 0, nil
 	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Purge continuable Responses transcripts tied to the hard-deleted logs.
-	if _, err := tx.Exec(ctx, `
+	stateTag, err := tx.Exec(ctx, `
 		DELETE FROM response_states rs
 		USING request_logs l
 		WHERE l.id = ANY($1) AND l.response_id <> '' AND rs.response_id = l.response_id
-	`, logIDs); err != nil {
-		return mapPGError(err)
+	`, logIDs)
+	if err != nil {
+		return 0, mapPGError(err)
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE request_logs
 		SET body_logged = false, body_object_key = '', body_hard_deleted_at = now()
 		WHERE id = ANY($1) AND body_logged = true
 	`, logIDs); err != nil {
-		return mapPGError(err)
+		return 0, mapPGError(err)
 	}
-	return mapPGError(tx.Commit(ctx))
+	if err := tx.Commit(ctx); err != nil {
+		return 0, mapPGError(err)
+	}
+	return stateTag.RowsAffected(), nil
+}
+
+// LogPurgeFilter selects request_logs for administrative purging.
+type LogPurgeFilter struct {
+	From      *time.Time
+	To        *time.Time
+	UserID    *uuid.UUID
+	SessionID string
+	Scope     domain.AdminLogScope
+}
+
+// LogPurgeStats reports how many records a purge would affect.
+type LogPurgeStats struct {
+	RequestLogs    int64 `json:"request_logs"`
+	Bodies         int64 `json:"bodies"`
+	ResponseStates int64 `json:"response_states"`
+}
+
+func logPurgeWhere(f LogPurgeFilter) (string, []any, bool) {
+	if !f.Scope.AllowAll && len(f.Scope.AllowedGroupIDs) == 0 {
+		return "", nil, false
+	}
+	lf := LogFilter{
+		Scope:     &f.Scope,
+		From:      f.From,
+		To:        f.To,
+		UserID:    f.UserID,
+		SessionID: f.SessionID,
+	}
+	where, args := buildLogWhereWithSoftDelete(lf, false)
+	return where, args, true
+}
+
+func andWhere(where, cond string) string {
+	if where == "" {
+		return "WHERE " + cond
+	}
+	return where + " AND " + cond
+}
+
+// CountPurgeTargets counts request logs, stored conversation bodies, and
+// response states that match the purge filter.
+func (r *LogRepo) CountPurgeTargets(ctx context.Context, f LogPurgeFilter) (LogPurgeStats, error) {
+	where, args, ok := logPurgeWhere(f)
+	if !ok {
+		return LogPurgeStats{}, nil
+	}
+	base := `
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+		LEFT JOIN api_keys k ON k.id = l.api_key_id
+	` + where
+
+	var s LogPurgeStats
+	if err := r.pool.QueryRow(ctx, "SELECT COUNT(*) "+base, args...).Scan(&s.RequestLogs); err != nil {
+		return s, err
+	}
+	if err := r.pool.QueryRow(ctx,
+		"SELECT COUNT(*) "+base+func() string {
+			if where == "" {
+				return " WHERE l.body_logged = true AND l.body_object_key <> ''"
+			}
+			return " AND l.body_logged = true AND l.body_object_key <> ''"
+		}(), args...,
+	).Scan(&s.Bodies); err != nil {
+		return s, err
+	}
+	stateWhere := andWhere(where, "l.response_id <> ''")
+	if err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM response_states rs
+		WHERE rs.response_id IN (
+			SELECT l.response_id
+			FROM request_logs l
+			LEFT JOIN users u ON u.id = l.user_id
+			LEFT JOIN api_keys k ON k.id = l.api_key_id
+			`+stateWhere+`
+		)
+	`, args...).Scan(&s.ResponseStates); err != nil {
+		return s, err
+	}
+	return s, nil
+}
+
+// ListPurgeBatch returns up to limit log IDs matching the purge filter, in
+// chronological order, along with their stored body object keys. In "bodies"
+// mode only logs that still have a stored body object are returned.
+func (r *LogRepo) ListPurgeBatch(ctx context.Context, f LogPurgeFilter, mode string, limit int) ([]ExpiredBodyRef, error) {
+	where, args, ok := logPurgeWhere(f)
+	if !ok {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	clauses := make([]string, 0, 3)
+	if where != "" {
+		clauses = append(clauses, strings.TrimPrefix(where, "WHERE "))
+	}
+	if mode == "bodies" {
+		clauses = append(clauses, "l.body_logged = true", "l.body_object_key <> ''")
+	}
+	whereSQL := ""
+	if len(clauses) > 0 {
+		whereSQL = "WHERE " + strings.Join(clauses, " AND ")
+	}
+	args = append(args, limit)
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
+		SELECT l.id,
+		       CASE WHEN l.body_logged = true AND l.body_object_key <> '' THEN l.body_object_key ELSE '' END
+		FROM request_logs l
+		LEFT JOIN users u ON u.id = l.user_id
+		LEFT JOIN api_keys k ON k.id = l.api_key_id
+		%s
+		ORDER BY l.created_at ASC, l.id ASC
+		LIMIT $%d
+	`, whereSQL, len(args)), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var refs []ExpiredBodyRef
+	for rows.Next() {
+		var ref ExpiredBodyRef
+		if err := rows.Scan(&ref.LogID, &ref.ObjectKey); err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
+}
+
+// DeleteRequestLogsByIDs permanently deletes request_logs rows and their linked
+// response_states records. It returns the deleted log and response state counts.
+func (r *LogRepo) DeleteRequestLogsByIDs(ctx context.Context, logIDs []uuid.UUID) (int64, int64, error) {
+	if len(logIDs) == 0 {
+		return 0, 0, nil
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	stateTag, err := tx.Exec(ctx, `
+		DELETE FROM response_states rs
+		USING request_logs l
+		WHERE l.id = ANY($1) AND l.response_id <> '' AND rs.response_id = l.response_id
+	`, logIDs)
+	if err != nil {
+		return 0, 0, mapPGError(err)
+	}
+	logTag, err := tx.Exec(ctx, `DELETE FROM request_logs WHERE id = ANY($1)`, logIDs)
+	if err != nil {
+		return 0, 0, mapPGError(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, 0, mapPGError(err)
+	}
+	return logTag.RowsAffected(), stateTag.RowsAffected(), nil
 }
 
 // HardDeleteBodies is retained as a compatibility helper returning the

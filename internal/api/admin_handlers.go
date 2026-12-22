@@ -2170,6 +2170,162 @@ func (h *AdminHandlers) HardDeleteLogs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type purgeLogsRequest struct {
+	Mode      string `json:"mode"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	UserID    string `json:"user_id"`
+	SessionID string `json:"session_id"`
+	Reason    string `json:"reason"`
+}
+
+func purgeFilterFromValues(actor domain.User, mode, fromRaw, toRaw, userIDRaw, sessionIDRaw string) (repository.LogPurgeFilter, error) {
+	if mode != "bodies" && mode != "logs" {
+		return repository.LogPurgeFilter{}, fmt.Errorf("mode must be bodies or logs")
+	}
+	filter := repository.LogPurgeFilter{SessionID: strings.TrimSpace(sessionIDRaw)}
+	if raw := strings.TrimSpace(fromRaw); raw != "" {
+		parsed := parseTimeQuery(raw)
+		if parsed == nil {
+			return repository.LogPurgeFilter{}, fmt.Errorf("invalid from timestamp")
+		}
+		filter.From = parsed
+	}
+	if raw := strings.TrimSpace(toRaw); raw != "" {
+		parsed := parseTimeQuery(raw)
+		if parsed == nil {
+			return repository.LogPurgeFilter{}, fmt.Errorf("invalid to timestamp")
+		}
+		filter.To = parsed
+	}
+	if filter.From != nil && filter.To != nil && filter.From.After(*filter.To) {
+		return repository.LogPurgeFilter{}, fmt.Errorf("from must be before to")
+	}
+	if raw := strings.TrimSpace(userIDRaw); raw != "" {
+		id, ok := parseUUID(raw)
+		if !ok {
+			return repository.LogPurgeFilter{}, fmt.Errorf("invalid user_id")
+		}
+		filter.UserID = &id
+	}
+	scope := metadataScopeForActor(actor)
+	if actor.PolicyGroup != nil && domain.HasPermission(actor.PolicyGroup.Permissions, domain.PermAdminLogsDelete) && !scope.AllowAll && len(scope.AllowedGroupIDs) == 0 {
+		scope.AllowAll = true
+	}
+	filter.Scope = scope
+	return filter, nil
+}
+
+// PurgeLogsPreview counts request logs, conversation bodies, and response
+// states matching an administrative purge filter.
+func (h *AdminHandlers) PurgeLogsPreview(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	q := r.URL.Query()
+	filter, err := purgeFilterFromValues(actor, q.Get("mode"), q.Get("from"), q.Get("to"), q.Get("user_id"), q.Get("session_id"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	if !filter.Scope.AllowAll && len(filter.Scope.AllowedGroupIDs) == 0 {
+		writeJSONError(w, http.StatusForbidden, "forbidden", "No authorized log scope")
+		return
+	}
+	stats, err := h.logs.CountPurgeTargets(r.Context(), filter)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, stats)
+}
+
+// PurgeLogs permanently deletes matching conversation bodies ("bodies" mode)
+// or request logs together with their bodies and response states ("logs" mode).
+func (h *AdminHandlers) PurgeLogs(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	var req purgeLogsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json", "Invalid JSON payload")
+		return
+	}
+	filter, err := purgeFilterFromValues(actor, req.Mode, req.From, req.To, req.UserID, req.SessionID)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	if !filter.Scope.AllowAll && len(filter.Scope.AllowedGroupIDs) == 0 {
+		writeJSONError(w, http.StatusForbidden, "forbidden", "No authorized log scope")
+		return
+	}
+
+	const batchSize = 500
+	var deletedLogs, deletedBodies, deletedStates int64
+	for {
+		if r.Context().Err() != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "request_cancelled", "Purge was cancelled before completion; retry the request")
+			return
+		}
+		refs, err := h.logs.ListPurgeBatch(r.Context(), filter, req.Mode, batchSize)
+		if err != nil {
+			mapDomainError(w, err)
+			return
+		}
+		if len(refs) == 0 {
+			break
+		}
+		ids := make([]uuid.UUID, 0, len(refs))
+		for _, ref := range refs {
+			if ref.ObjectKey != "" {
+				if h.bodyStore == nil {
+					writeJSONError(w, http.StatusInternalServerError, "body_store_unavailable", "Body store is not configured")
+					return
+				}
+				if derr := h.bodyStore.Delete(r.Context(), ref.ObjectKey); derr != nil {
+					writeJSONError(w, http.StatusInternalServerError, "purge_failed", "Failed to delete a stored conversation body; retry the request")
+					return
+				}
+				deletedBodies++
+			}
+			ids = append(ids, ref.LogID)
+		}
+		if req.Mode == "bodies" {
+			states, merr := h.logs.MarkBodiesHardDeletedWithCount(r.Context(), ids)
+			if merr != nil {
+				mapDomainError(w, merr)
+				return
+			}
+			deletedStates += states
+		} else {
+			logs, states, derr := h.logs.DeleteRequestLogsByIDs(r.Context(), ids)
+			if derr != nil {
+				mapDomainError(w, derr)
+				return
+			}
+			deletedLogs += logs
+			deletedStates += states
+		}
+		if len(refs) < batchSize {
+			break
+		}
+	}
+
+	_ = h.logs.InsertAuditLog(context.Background(), &actor.ID, "log.admin_purge", "request_log", "batch", map[string]any{
+		"mode":                    req.Mode,
+		"from":                    strings.TrimSpace(req.From),
+		"to":                      strings.TrimSpace(req.To),
+		"user_id":                 strings.TrimSpace(req.UserID),
+		"session_id":              strings.TrimSpace(req.SessionID),
+		"deleted_request_logs":    deletedLogs,
+		"deleted_bodies":          deletedBodies,
+		"deleted_response_states": deletedStates,
+		"reason":                  strings.TrimSpace(req.Reason),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted_request_logs":    deletedLogs,
+		"deleted_bodies":          deletedBodies,
+		"deleted_response_states": deletedStates,
+	})
+}
+
 // ExportLogs exports recorded conversations to SFT messages_jsonl or raw_trace_jsonl with optional masking re-application.
 func (h *AdminHandlers) ExportLogs(w http.ResponseWriter, r *http.Request) {
 	actor, _ := UserFromContext(r.Context())

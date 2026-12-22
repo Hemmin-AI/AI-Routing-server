@@ -142,6 +142,7 @@ const AUDIT_ACTION_KEY_MAP: Record<string, string> = {
   'legal.delete': 'auditActions.legal_delete',
   'legal.update': 'auditActions.legal_update',
   'log.admin_body_hard_delete': 'auditActions.log_admin_body_hard_delete',
+  'log.admin_purge': 'auditActions.log_admin_purge',
   'log.admin_body_view': 'auditActions.log_admin_body_view',
   'log.dataset_export': 'auditActions.log_dataset_export',
   'log.user_soft_delete': 'auditActions.log_user_soft_delete',

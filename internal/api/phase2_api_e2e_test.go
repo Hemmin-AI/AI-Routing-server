@@ -100,7 +100,7 @@ func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) 
 		MW:      api.NewMiddleware(authSvc, false),
 		Auth:    api.NewAuthHandlers(authSvc, false).WithPhase2(legalRepo, settingsRepo),
 		Me:      api.NewMeHandlers(authSvc, keyRepo, billingRepo, settingsRepo, logRepo, providerRepo).WithPhase2(userRepo, legalRepo, recorder),
-		Admin:   api.NewAdminHandlers(settingsRepo, providerRepo, groupRepo, userRepo, keyRepo, billingSvc, billingRepo, logRepo, billing.NewExchangeRateRefresher(settingsRepo, ""), cipher).WithPhase2(legalRepo, recorder, retWorker),
+		Admin:   api.NewAdminHandlers(settingsRepo, providerRepo, groupRepo, userRepo, keyRepo, billingSvc, billingRepo, logRepo, billing.NewExchangeRateRefresher(settingsRepo, ""), cipher).WithPhase2(legalRepo, recorder, retWorker).WithPhase3(nil, authSvc, bodyStore, nil),
 		Gateway: gw,
 	}
 
@@ -433,5 +433,61 @@ func TestPhase2LoggingMaskingSoftDeleteRetentionAndLegalReconsent(t *testing.T) 
 	code, body = adminCli.do(t, "GET", "/admin/usage/summary", nil, false)
 	if code != 200 || !strings.Contains(string(body), `"total_tokens":50`) {
 		t.Fatalf("expected usage summary preserved (2 calls * 25 tok = 50), got %d %s", code, body)
+	}
+
+	// 6. Admin purge: bodies-only mode clears stored bodies but preserves request logs and usage totals.
+	code, body = adminCli.do(t, "GET", "/admin/logs/purge-preview?mode=bodies", nil, false)
+	if code != 200 || !strings.Contains(string(body), `"request_logs":2`) || !strings.Contains(string(body), `"bodies":1`) {
+		t.Fatalf("purge preview (bodies) unexpected: %d %s", code, body)
+	}
+	code, _ = userA.do(t, "GET", "/admin/logs/purge-preview?mode=logs", nil, false)
+	if code != http.StatusForbidden {
+		t.Fatalf("non-admin purge preview expected 403, got %d", code)
+	}
+	code, _ = adminCli.do(t, "POST", "/admin/logs/purge", map[string]any{"mode": "invalid"}, true)
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid purge mode expected 400, got %d", code)
+	}
+	code, body = adminCli.do(t, "POST", "/admin/logs/purge", map[string]any{
+		"mode": "bodies", "user_id": userAID.String(), "reason": "bodies purge test",
+	}, true)
+	if code != 200 || !strings.Contains(string(body), `"deleted_bodies":1`) || !strings.Contains(string(body), `"deleted_request_logs":0`) {
+		t.Fatalf("purge bodies failed: %d %s", code, body)
+	}
+	code, body = adminCli.do(t, "GET", "/admin/logs?limit=50", nil, false)
+	if code != 200 || !strings.Contains(string(body), `"total":2`) {
+		t.Fatalf("request logs should remain after bodies purge: %d %s", code, body)
+	}
+	code, body = adminCli.do(t, "GET", "/admin/usage/summary", nil, false)
+	if code != 200 || !strings.Contains(string(body), `"total_tokens":50`) {
+		t.Fatalf("bodies purge must preserve usage summary: %d %s", code, body)
+	}
+
+	// 7. Admin purge: logs mode permanently deletes request logs, bodies, and linked response_states.
+	code, body = adminCli.do(t, "GET", "/admin/logs/purge-preview?mode=logs&user_id="+userAID.String(), nil, false)
+	if code != 200 || !strings.Contains(string(body), `"request_logs":2`) {
+		t.Fatalf("purge preview (logs) unexpected: %d %s", code, body)
+	}
+	code, body = adminCli.do(t, "POST", "/admin/logs/purge", map[string]any{
+		"mode": "logs", "user_id": userAID.String(), "reason": "logs purge test",
+	}, true)
+	if code != 200 || !strings.Contains(string(body), `"deleted_request_logs":2`) {
+		t.Fatalf("purge logs failed: %d %s", code, body)
+	}
+	code, body = adminCli.do(t, "GET", "/admin/logs?limit=50", nil, false)
+	if code != 200 || !strings.Contains(string(body), `"total":0`) {
+		t.Fatalf("request logs should be deleted after logs purge: %d %s", code, body)
+	}
+	code, _ = adminCli.do(t, "GET", "/admin/logs/"+logID.String()+"/body", nil, false)
+	if code != http.StatusNotFound {
+		t.Fatalf("expected 404 for purged log body, got %d", code)
+	}
+	code, body = adminCli.do(t, "GET", "/admin/usage/summary", nil, false)
+	if code != 200 || !strings.Contains(string(body), `"total_tokens":0`) {
+		t.Fatalf("logs purge should remove usage from summary: %d %s", code, body)
+	}
+	code, body = adminCli.do(t, "GET", "/admin/audit-logs?limit=20", nil, false)
+	if code != 200 || !strings.Contains(string(body), `"log.admin_purge"`) || !strings.Contains(string(body), "logs purge test") {
+		t.Fatalf("purge audit log missing: %d %s", code, body)
 	}
 }

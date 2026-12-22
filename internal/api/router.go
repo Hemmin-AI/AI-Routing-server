@@ -328,6 +328,8 @@ func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs/sessions", d.Admin.LogSessions)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsMetadata, domain.PermAdminLogsScopedMetadata)).Get("/logs/sessions/{sessionId}", d.Admin.LogSessionDetail)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminLogsBody, domain.PermAdminLogsScopedBody)).Get("/logs/{id}/body", d.Admin.AdminLogBody)
+		ar.With(d.MW.RequirePermission(domain.PermAdminLogsDelete)).Get("/logs/purge-preview", d.Admin.PurgeLogsPreview)
+		ar.With(d.MW.RequirePermission(domain.PermAdminLogsDelete), d.MW.RateLimitByIP("admin_logs_purge", 10, time.Minute)).Post("/logs/purge", d.Admin.PurgeLogs)
 		ar.With(d.MW.RequirePermission(domain.PermAdminLogsDelete)).Post("/logs/hard-delete", d.Admin.HardDeleteLogs)
 		ar.With(d.MW.RequirePermission(domain.PermAdminLogsExport)).Post("/logs/export", d.Admin.ExportLogs)
 		ar.With(d.MW.RequirePermission(domain.PermAdminLogsMetadata)).Get("/audit-logs", d.Admin.AuditLogs)

@@ -77,6 +77,20 @@ export interface RetentionPreview {
   effective_retention_days: number;
 }
 
+export interface LogPurgePreview {
+  request_logs: number;
+  bodies: number;
+  response_states: number;
+}
+
+export type LogPurgeMode = 'bodies' | 'logs';
+
+export interface LogPurgeResult {
+  deleted_request_logs: number;
+  deleted_bodies: number;
+  deleted_response_states: number;
+}
+
 export interface UsageTotals {
   total_requests: number;
   total_tokens: number;
@@ -1169,6 +1183,20 @@ export const api = {
   },
   runRetention: () =>
     request<{ expired_bodies: number; expired_states: number }>('/admin/logs/run-retention', { method: 'POST' }),
+  purgeLogsPreview: (params: URLSearchParams) =>
+    request<LogPurgePreview>(`/admin/logs/purge-preview?${params.toString()}`),
+  purgeLogs: (body: {
+    mode: LogPurgeMode;
+    from?: string;
+    to?: string;
+    user_id?: string;
+    session_id?: string;
+    reason?: string;
+  }) =>
+    request<LogPurgeResult>('/admin/logs/purge', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   adminLegalTemplates: () => request<{ templates: LegalDocument[] }>('/admin/legal-templates'),
   adminLegalDocuments: () =>
     request<{ legal_enabled: boolean; documents: LegalDocument[]; logging_summary: LoggingSummary }>(

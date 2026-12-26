@@ -270,6 +270,12 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":{"message":"unexpected model"}}`))
 				return
 			}
+			// The real Codex backend requires store:false on Responses requests.
+			if store, ok := parsed["store"].(bool); !ok || store {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"detail":"Store must be set to false"}`))
+				return
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_codex_e2e\",\"model\":\"gpt-5-codex\"}}\n\n"))
 			_, _ = w.Write([]byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello from codex\"}\n\n"))

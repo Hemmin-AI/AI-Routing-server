@@ -346,3 +346,79 @@ func TestDoWithKeyPoolCodexRetriesUnauthorizedAfterRefresh(t *testing.T) {
 		t.Fatalf("expected persisted rotated credentials, updates=%d", store.updates)
 	}
 }
+
+func TestPrepareAttemptForcesStoreFalseForCodexBackend(t *testing.T) {
+	pi := domain.ProviderInstance{
+		ID:          uuid.New(),
+		Name:        "codex-sub",
+		AdapterType: domain.ProtocolOpenAIResponses,
+		BaseURL:     "https://chatgpt.com/backend-api/codex",
+		AuthType:    domain.AuthTypeCodexOAuth,
+		Enabled:     true,
+	}
+	target := routing.ResolvedTarget{
+		VirtualModel:     domain.VirtualModel{Name: "gpt-5-codex", UnsupportedFeaturePolicy: domain.UnsupportedPolicyError, Enabled: true},
+		UpstreamModel:    domain.UpstreamModel{ProviderInstanceID: pi.ID, UpstreamModelID: "gpt-5-codex", Enabled: true},
+		ProviderInstance: pi,
+		Credentials:      routing.DecryptedCredentials{AccessToken: "tok"},
+	}
+	h := NewHandler(nil, nil, nil, nil, nil, nil, time.Second)
+
+	// Same-protocol Responses passthrough: client omits store or sets true.
+	for _, body := range []string{
+		`{"model":"gpt-5-codex","input":"hi","stream":true}`,
+		`{"model":"gpt-5-codex","input":"hi","stream":true,"store":true}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		prep, ok := h.prepareAttempt(req, target, domain.User{}, domain.ProtocolOpenAIResponses, "gpt-5-codex", "/responses", false, false, []byte(body))
+		if !ok {
+			t.Fatalf("prepareAttempt failed: %+v", prep)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(prep.outboundBody, &out); err != nil {
+			t.Fatalf("unmarshal outbound body: %v", err)
+		}
+		if out["store"] != false {
+			t.Fatalf("codex backend outbound store = %v, want false (body=%s)", out["store"], prep.outboundBody)
+		}
+		if out["model"] != "gpt-5-codex" || out["input"] != "hi" {
+			t.Fatalf("outbound body changed unexpectedly: %s", prep.outboundBody)
+		}
+		if prep.upstreamURL != "https://chatgpt.com/backend-api/codex/responses" {
+			t.Fatalf("upstreamURL = %q", prep.upstreamURL)
+		}
+	}
+
+	// Cross-protocol chat -> Codex Responses must also force store:false.
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	prep, ok := h.prepareAttempt(req, target, domain.User{}, domain.ProtocolOpenAIChat, "gpt-5-codex", "/chat/completions", false, false,
+		[]byte(`{"model":"gpt-5-codex","messages":[{"role":"user","content":"hi"}],"store":true}`))
+	if !ok {
+		t.Fatalf("cross prepareAttempt failed: %+v", prep)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(prep.outboundBody, &out); err != nil {
+		t.Fatalf("unmarshal cross outbound body: %v", err)
+	}
+	if out["store"] != false {
+		t.Fatalf("cross-protocol codex outbound store = %v, want false (%s)", out["store"], prep.outboundBody)
+	}
+
+	// Non-Codex Responses providers keep the client's store value.
+	standard := target
+	standard.ProviderInstance.AuthType = domain.AuthTypeAPIKey
+	standard.ProviderInstance.BaseURL = "https://api.openai.com"
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	prep2, ok := h.prepareAttempt(req2, standard, domain.User{}, domain.ProtocolOpenAIResponses, "gpt-5-codex", "/responses", false, false,
+		[]byte(`{"model":"gpt-5-codex","input":"hi","store":true}`))
+	if !ok {
+		t.Fatalf("standard prepareAttempt failed: %+v", prep2)
+	}
+	var out2 map[string]any
+	if err := json.Unmarshal(prep2.outboundBody, &out2); err != nil {
+		t.Fatalf("unmarshal standard outbound body: %v", err)
+	}
+	if out2["store"] != true {
+		t.Fatalf("non-codex provider store changed to %v", out2["store"])
+	}
+}

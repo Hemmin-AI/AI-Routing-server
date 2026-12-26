@@ -587,6 +587,9 @@ func (h *Handler) prepareAttempt(
 		if err != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "encode_error", httpErrMsg: "Failed to encode upstream request"}, false
 		}
+		if isCodexBackend(target.ProviderInstance) && egressProtocol == domain.ProtocolOpenAIResponses {
+			outBody = forceCodexResponsesStoreFalse(outBody)
+		}
 		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, outQuery, isCodexBackend(target.ProviderInstance))
 		if err != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadGateway, httpErrType: "api_error", httpErrCode: "invalid_upstream_url", httpErrMsg: "Invalid provider base URL"}, false
@@ -685,6 +688,10 @@ func (h *Handler) prepareAttempt(
 		}
 	default:
 		jsonBody["model"] = target.UpstreamModel.UpstreamModelID
+		if isCodexBackend(target.ProviderInstance) && ingressProtocol == domain.ProtocolOpenAIResponses {
+			// The Codex backend rejects Responses requests unless store is false.
+			jsonBody["store"] = false
+		}
 		if ingressProtocol == domain.ProtocolOpenAIChat && isStreaming {
 			opts, _ := jsonBody["stream_options"].(map[string]any)
 			if opts == nil {
@@ -1458,6 +1465,23 @@ func (h *Handler) recordRequestLog(
 
 func isCodexBackend(pi domain.ProviderInstance) bool {
 	return pi.AuthType == domain.AuthTypeCodexOAuth
+}
+
+// forceCodexResponsesStoreFalse ensures Responses API bodies sent to the Codex
+// backend contain store:false, which the backend requires.
+func forceCodexResponsesStoreFalse(body []byte) []byte {
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
+		return body
+	}
+	if v, ok := payload["store"].(bool); ok && !v {
+		return body
+	}
+	payload["store"] = false
+	if updated, err := json.Marshal(payload); err == nil {
+		return updated
+	}
+	return body
 }
 
 func buildUpstreamURL(baseURL, protocol, upstreamModelID, actionOrPath, rawQuery string, codexBackend bool) (string, error) {

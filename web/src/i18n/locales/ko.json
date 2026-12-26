@@ -587,6 +587,7 @@
     "authHelpCustomHeader": "지정한 헤더 이름과 비밀값을 AES-256-GCM으로 암호화 저장해 업스트림 호출 시 전송합니다.",
     "authHelpNone": "사내 vLLM·Ollama 등 별도 인증 헤더가 필요 없는 내부 엔드포인트용입니다.",
     "authHelpCodexOAuth": "ChatGPT 구독 계정으로 Codex OAuth 로그인을 수행하고, 만료 시 리프레시 토큰으로 자동 갱신해 Codex 백엔드에 전달합니다. 어댑터는 OpenAI Responses, 기본 Base URL은 https://chatgpt.com/backend-api/codex 입니다.",
+    "codexBaseUrlLocked": "Codex OAuth는 Codex 백엔드 주소(https://chatgpt.com/backend-api/codex)로 고정됩니다.",
     "codexLogin": "Codex 로그인 관리",
     "codexDialogTitle": "Codex OAuth 로그인",
     "codexDialogDesc": "ChatGPT 구독 계정으로 브라우저 OAuth 승인을 완료하면 암호화된 자격 증명이 이 프로바이더에 저장됩니다.",

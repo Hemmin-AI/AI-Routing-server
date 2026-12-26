@@ -479,7 +479,7 @@ export function ProvidersPage() {
     setEditingProv(p);
     setPName(p.name);
     setPAdapter(p.adapter_type);
-    setPBaseURL(p.base_url);
+    setPBaseURL(p.auth_type === 'codex_oauth' ? CODEX_OAUTH_BASE_URL : p.base_url);
     setPAuthType(p.auth_type);
     setPApiKey('');
     setPUseKeyPool((p.key_count || 0) > 1);
@@ -508,7 +508,7 @@ export function ProvidersPage() {
     const payload: Record<string, unknown> = {
       name: pName,
       adapter_type: pAdapter,
-      base_url: pBaseURL,
+      base_url: pAuthType === 'codex_oauth' ? CODEX_OAUTH_BASE_URL : pBaseURL,
       auth_type: pAuthType,
       extra_headers: parsedHeaders,
       enabled: pEnabled,
@@ -1259,9 +1259,7 @@ export function ProvidersPage() {
                   if (next === CODEX_OAUTH_ADAPTER_OPTION) {
                     setPAdapter('openai_responses');
                     setPAuthType('codex_oauth');
-                    if (!editingProv || pBaseURL === 'https://api.openai.com' || pBaseURL === CODEX_OAUTH_BASE_URL) {
-                      setPBaseURL(CODEX_OAUTH_BASE_URL);
-                    }
+                    setPBaseURL(CODEX_OAUTH_BASE_URL);
                     return;
                   }
                   setPAdapter(next);
@@ -1285,7 +1283,15 @@ export function ProvidersPage() {
             </div>
             <div>
               <Label>{t('providers.baseUrl')}</Label>
-              <Input required value={pBaseURL} onChange={(e) => setPBaseURL(e.target.value)} />
+              <Input
+                required
+                value={pBaseURL}
+                disabled={pAuthType === 'codex_oauth'}
+                onChange={(e) => setPBaseURL(e.target.value)}
+              />
+              {pAuthType === 'codex_oauth' && (
+                <p className="mt-1 text-xs text-muted-foreground">{t('providers.codexBaseUrlLocked')}</p>
+              )}
             </div>
             <div className="space-y-1">
               <Label>{t('providers.authType')}</Label>
@@ -1296,9 +1302,7 @@ export function ProvidersPage() {
                   setPAuthType(next);
                   if (next === 'codex_oauth') {
                     setPAdapter('openai_responses');
-                    if (!editingProv || pBaseURL === 'https://api.openai.com') {
-                      setPBaseURL(CODEX_OAUTH_BASE_URL);
-                    }
+                    setPBaseURL(CODEX_OAUTH_BASE_URL);
                   } else if (pAuthType === 'codex_oauth' && pBaseURL === CODEX_OAUTH_BASE_URL) {
                     setPBaseURL(DEFAULT_BASE_URLS[pAdapter] || 'https://api.openai.com');
                   }

@@ -587,6 +587,7 @@
     "authHelpCustomHeader": "Encrypts and sends your specified custom header name and secret value with every upstream call.",
     "authHelpNone": "For internal endpoints such as self-hosted vLLM or Ollama that require no auth headers.",
     "authHelpCodexOAuth": "Signs in with a ChatGPT subscription account via Codex OAuth, refreshes expired tokens automatically, and sends them to the Codex backend. Requires the OpenAI Responses adapter and defaults to https://chatgpt.com/backend-api/codex.",
+    "codexBaseUrlLocked": "Codex OAuth is locked to the Codex backend URL (https://chatgpt.com/backend-api/codex).",
     "codexLogin": "Manage Codex Login",
     "codexDialogTitle": "Codex OAuth Login",
     "codexDialogDesc": "Complete the browser OAuth approval with your ChatGPT subscription account to store encrypted credentials on this provider.",

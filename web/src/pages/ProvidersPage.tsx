@@ -72,6 +72,10 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
   gemini_embeddings: 'https://generativelanguage.googleapis.com',
 };
 
+// UI-only adapter preset: maps to adapter_type=openai_responses + auth_type=codex_oauth.
+const CODEX_OAUTH_ADAPTER_OPTION = 'codex_oauth';
+const CODEX_OAUTH_BASE_URL = 'https://chatgpt.com/backend-api/codex';
+
 const EXAMPLE_HEADERS_JSON = `{
   "HTTP-Referer": "https://router.internal",
   "X-Title": "AI-Routing-server"
@@ -1249,11 +1253,21 @@ export function ProvidersPage() {
             <div>
               <Label>{t('providers.adapterType')}</Label>
               <Select
-                value={pAdapter}
-                disabled={pAuthType === 'codex_oauth'}
+                value={pAuthType === 'codex_oauth' ? CODEX_OAUTH_ADAPTER_OPTION : pAdapter}
                 onChange={(e) => {
                   const next = e.target.value;
+                  if (next === CODEX_OAUTH_ADAPTER_OPTION) {
+                    setPAdapter('openai_responses');
+                    setPAuthType('codex_oauth');
+                    if (!editingProv || pBaseURL === 'https://api.openai.com' || pBaseURL === CODEX_OAUTH_BASE_URL) {
+                      setPBaseURL(CODEX_OAUTH_BASE_URL);
+                    }
+                    return;
+                  }
                   setPAdapter(next);
+                  if (pAuthType === 'codex_oauth') {
+                    setPAuthType('api_key');
+                  }
                   if (!editingProv && DEFAULT_BASE_URLS[next]) {
                     setPBaseURL(DEFAULT_BASE_URLS[next]);
                   }
@@ -1264,6 +1278,9 @@ export function ProvidersPage() {
                     {formatAdapterLabel(t, a)}
                   </option>
                 ))}
+                <option value={CODEX_OAUTH_ADAPTER_OPTION}>
+                  {formatAuthTypeLabel(t, 'codex_oauth')}
+                </option>
               </Select>
             </div>
             <div>
@@ -1280,8 +1297,10 @@ export function ProvidersPage() {
                   if (next === 'codex_oauth') {
                     setPAdapter('openai_responses');
                     if (!editingProv || pBaseURL === 'https://api.openai.com') {
-                      setPBaseURL('https://chatgpt.com/backend-api/codex');
+                      setPBaseURL(CODEX_OAUTH_BASE_URL);
                     }
+                  } else if (pAuthType === 'codex_oauth' && pBaseURL === CODEX_OAUTH_BASE_URL) {
+                    setPBaseURL(DEFAULT_BASE_URLS[pAdapter] || 'https://api.openai.com');
                   }
                 }}
               >

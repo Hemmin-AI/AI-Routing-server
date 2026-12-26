@@ -23,17 +23,22 @@ import (
 )
 
 const (
-	DefaultIssuer        = config.DefaultCodexOAuthIssuer
-	DefaultClientID      = config.DefaultCodexOAuthClientID
-	Originator           = "codex_cli_rs"
-	ClientVersion        = "0.180.0"
-	BackendBaseURL       = "https://chatgpt.com/backend-api/codex"
-	CallbackPath         = "/api/codex/oauth/callback"
-	DefaultScope         = "openid profile email offline_access api.connectors.read api.connectors.invoke"
-	authorizePath        = "/oauth/authorize"
-	tokenPath            = "/oauth/token"
-	maxTokenResponseSize = 1 << 20
-	refreshSkew          = 2 * time.Minute
+	DefaultIssuer              = config.DefaultCodexOAuthIssuer
+	DefaultClientID            = config.DefaultCodexOAuthClientID
+	Originator                 = "codex_cli_rs"
+	ClientVersion              = "0.180.0"
+	BackendBaseURL             = "https://chatgpt.com/backend-api/codex"
+	CallbackPath               = "/api/codex/oauth/callback"
+	DefaultLoopbackRedirectURI = "http://127.0.0.1:1455/auth/callback"
+	DefaultScope               = "openid profile email offline_access api.connectors.read api.connectors.invoke"
+	authorizePath              = "/oauth/authorize"
+	tokenPath                  = "/oauth/token"
+	userCodePath               = "/api/accounts/deviceauth/usercode"
+	deviceTokenPath            = "/api/accounts/deviceauth/token"
+	deviceCallbackPath         = "/deviceauth/callback"
+	deviceVerificationPath     = "/codex/device"
+	maxTokenResponseSize       = 1 << 20
+	refreshSkew                = 2 * time.Minute
 )
 
 var (
@@ -78,6 +83,45 @@ type tokenResponse struct {
 	ExpiresIn        int64  `json:"expires_in"`
 	Error            string `json:"error"`
 	ErrorDescription string `json:"error_description"`
+}
+
+type deviceUserCodeResponse struct {
+	DeviceAuthID     string          `json:"device_auth_id"`
+	UserCode         string          `json:"user_code"`
+	UserCodeAlt      string          `json:"usercode"`
+	Interval         json.RawMessage `json:"interval"`
+	Error            string          `json:"error"`
+	ErrorDescription string          `json:"error_description"`
+	Message          string          `json:"message"`
+}
+
+type deviceTokenResponse struct {
+	AuthorizationCode string `json:"authorization_code"`
+	CodeChallenge     string `json:"code_challenge"`
+	CodeVerifier      string `json:"code_verifier"`
+	Error             string `json:"error"`
+	ErrorDescription  string `json:"error_description"`
+	Message           string `json:"message"`
+}
+
+func parseIntervalSeconds(raw json.RawMessage) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	var asString string
+	if err := json.Unmarshal(raw, &asString); err == nil {
+		asString = strings.TrimSpace(asString)
+		var n int
+		if _, err := fmt.Sscanf(asString, "%d", &n); err == nil && n > 0 {
+			return n
+		}
+		return 0
+	}
+	var asNumber float64
+	if err := json.Unmarshal(raw, &asNumber); err == nil && asNumber > 0 {
+		return int(asNumber)
+	}
+	return 0
 }
 
 // CallbackParams contains the OAuth parameters extracted from a pasted
@@ -191,6 +235,94 @@ func (m *Manager) exchangeCode(ctx context.Context, code, redirectURI, verifier 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	return m.doTokenRequest(req)
+}
+
+func (m *Manager) deviceRequest(ctx context.Context, path string, payload any, out any) (int, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, err
+	}
+	endpoint := strings.TrimRight(m.issuer, "/") + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(raw)))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("codex device auth request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseSize+1))
+	if err != nil {
+		return resp.StatusCode, fmt.Errorf("codex device auth response read failed: %w", err)
+	}
+	if len(body) > maxTokenResponseSize {
+		return resp.StatusCode, errors.New("codex device auth response is too large")
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if err := json.Unmarshal(body, out); err != nil {
+			return resp.StatusCode, errors.New("codex device auth response has an unexpected format")
+		}
+		return resp.StatusCode, nil
+	}
+	// Decode error details into the caller's response structure when possible.
+	if out != nil {
+		_ = json.Unmarshal(body, out)
+	}
+	return resp.StatusCode, nil
+}
+
+func (m *Manager) requestDeviceUserCode(ctx context.Context) (deviceUserCodeResponse, error) {
+	var out deviceUserCodeResponse
+	status, err := m.deviceRequest(ctx, userCodePath, map[string]string{
+		"client_id": m.clientID,
+	}, &out)
+	if err != nil {
+		return out, err
+	}
+	if status < 200 || status >= 300 {
+		msg := firstNonEmpty(out.Error, out.Message, out.ErrorDescription)
+		if status == http.StatusNotFound {
+			return out, &OAuthError{StatusCode: status, Code: msg, Description: "device code login is not enabled for this Codex server"}
+		}
+		return out, &OAuthError{StatusCode: status, Code: msg, Description: truncateText(out.ErrorDescription, 200)}
+	}
+	out.UserCode = strings.TrimSpace(firstNonEmpty(out.UserCode, out.UserCodeAlt))
+	out.DeviceAuthID = strings.TrimSpace(out.DeviceAuthID)
+	if out.DeviceAuthID == "" || out.UserCode == "" {
+		return out, errors.New("codex device auth response is missing device_auth_id or user_code")
+	}
+	return out, nil
+}
+
+func (m *Manager) pollDeviceToken(ctx context.Context, deviceAuthID, userCode string) (deviceTokenResponse, int, error) {
+	var out deviceTokenResponse
+	status, err := m.deviceRequest(ctx, deviceTokenPath, map[string]string{
+		"device_auth_id": deviceAuthID,
+		"user_code":      userCode,
+	}, &out)
+	if err != nil {
+		return out, status, err
+	}
+	if status >= 200 && status < 300 {
+		out.AuthorizationCode = strings.TrimSpace(out.AuthorizationCode)
+		out.CodeVerifier = strings.TrimSpace(out.CodeVerifier)
+		if out.AuthorizationCode == "" || out.CodeVerifier == "" {
+			return out, status, errors.New("codex device auth token response is missing authorization_code or code_verifier")
+		}
+	}
+	return out, status, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func (m *Manager) refreshToken(ctx context.Context, refreshToken, issuer, clientID, reason string) (tokenResponse, error) {

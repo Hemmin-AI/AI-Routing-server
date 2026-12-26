@@ -293,6 +293,7 @@ func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminProviders, domain.PermAdminModels)).Post("/providers/{id}/discover-models", d.Admin.DiscoverProviderModels)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/providers/{id}/models/import", d.Admin.ImportProviderModels)
 		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Post("/providers/{id}/codex/login/start", d.Admin.CodexLoginStart)
+		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Post("/providers/{id}/codex/device/start", d.Admin.CodexDeviceLoginStart)
 		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Post("/providers/{id}/codex/login/complete", d.Admin.CodexLoginComplete)
 		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Get("/providers/{id}/codex/login/status", d.Admin.CodexLoginStatus)
 		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Post("/providers/{id}/codex/logout", d.Admin.CodexLogout)

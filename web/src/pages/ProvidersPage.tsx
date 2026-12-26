@@ -165,9 +165,14 @@ export function ProvidersPage() {
   const [codexStatus, setCodexStatus] = useState<CodexOAuthStatus | null>(null);
   const [codexLoading, setCodexLoading] = useState(false);
   const [codexStarting, setCodexStarting] = useState(false);
+  const [codexDeviceStarting, setCodexDeviceStarting] = useState(false);
   const [codexCompleting, setCodexCompleting] = useState(false);
   const [codexRedirectURI, setCodexRedirectURI] = useState('');
   const [codexCallbackInput, setCodexCallbackInput] = useState('');
+  const [codexDevice, setCodexDevice] = useState<{
+    verification_url: string;
+    user_code: string;
+  } | null>(null);
   const [codexError, setCodexError] = useState('');
   const [codexNotice, setCodexNotice] = useState('');
 
@@ -276,8 +281,36 @@ export function ProvidersPage() {
     setCodexStatus(null);
     setCodexRedirectURI('');
     setCodexCallbackInput('');
+    setCodexDevice(null);
     setCodexError('');
     setCodexNotice('');
+  };
+
+  const startCodexDeviceLogin = async () => {
+    if (!codexProv) return;
+    setCodexDeviceStarting(true);
+    setCodexError('');
+    setCodexNotice('');
+    try {
+      const started = await api.codexDeviceLoginStart(codexProv.id);
+      setCodexDevice({ verification_url: started.verification_url, user_code: started.user_code });
+      setCodexNotice(t('providers.codexDeviceStarted'));
+      await refreshCodexStatus(codexProv.id);
+    } catch (err) {
+      setCodexError(err instanceof APIError ? err.message : t('providers.codexDeviceStartFailed'));
+    } finally {
+      setCodexDeviceStarting(false);
+    }
+  };
+
+  const copyCodexUserCode = async () => {
+    if (!codexDevice?.user_code) return;
+    try {
+      await navigator.clipboard.writeText(codexDevice.user_code);
+      setCodexNotice(t('providers.codexUserCodeCopied'));
+    } catch {
+      // Clipboard may be unavailable; the code stays visible for manual copy.
+    }
   };
 
   const startCodexLogin = async () => {
@@ -1459,6 +1492,7 @@ export function ProvidersPage() {
             setCodexStatus(null);
             setCodexRedirectURI('');
             setCodexCallbackInput('');
+            setCodexDevice(null);
             setCodexError('');
             setCodexNotice('');
           }
@@ -1514,39 +1548,42 @@ export function ProvidersPage() {
             ) : null}
             {codexNotice && <Alert>{codexNotice}</Alert>}
             {codexError && <Alert variant="destructive">{codexError}</Alert>}
-            <div className="space-y-1.5 rounded-md border p-3">
-              <Label className="text-xs">{t('providers.codexRedirectUriLabel')}</Label>
-              <Input
-                value={codexRedirectURI}
-                onChange={(e) => setCodexRedirectURI(e.target.value)}
-                placeholder={`${window.location.origin}/api/codex/oauth/callback`}
-              />
-              <p className="text-[11px] text-muted-foreground">{t('providers.codexRedirectUriHelp')}</p>
-            </div>
-            <p className="text-[11px] text-muted-foreground break-all">
-              {t('providers.codexCallbackHint', { url: `${window.location.origin}/api/codex/oauth/callback` })}
-            </p>
-            <div className="space-y-1.5 rounded-md border p-3">
-              <Label className="text-xs">{t('providers.codexCallbackLabel')}</Label>
-              <textarea
-                className="w-full min-h-[64px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
-                value={codexCallbackInput}
-                onChange={(e) => setCodexCallbackInput(e.target.value)}
-                placeholder={t('providers.codexCallbackPlaceholder')}
-              />
-              <p className="text-[11px] text-muted-foreground">{t('providers.codexCallbackHelp')}</p>
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void completeCodexLogin()}
-                  disabled={codexCompleting || !codexProv || !codexCallbackInput.trim()}
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  {t('providers.codexCompleteAction')}
-                </Button>
+            {(codexDevice || codexStatus?.user_code) && (
+              <div className="space-y-2 rounded-md border border-primary/40 bg-primary/5 p-3">
+                <div className="text-xs font-semibold">{t('providers.codexDeviceTitle')}</div>
+                <ol className="list-decimal pl-4 text-xs space-y-2">
+                  <li>
+                    <a
+                      href={codexDevice?.verification_url || codexStatus?.verification_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-primary underline break-all"
+                    >
+                      {codexDevice?.verification_url || codexStatus?.verification_url}
+                    </a>{' '}
+                    {t('providers.codexDeviceStep1')}
+                  </li>
+                  <li>
+                    {t('providers.codexDeviceStep2')}
+                    <div className="mt-1 flex items-center gap-2">
+                      <code className="rounded bg-background px-2 py-1 text-base font-bold tracking-widest">
+                        {codexDevice?.user_code || codexStatus?.user_code}
+                      </code>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void copyCodexUserCode()}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        {t('common.copy')}
+                      </Button>
+                    </div>
+                  </li>
+                  <li>{t('providers.codexDeviceStep3')}</li>
+                </ol>
               </div>
-            </div>
+            )}
             <div className="flex flex-wrap justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setCodexProv(null)}>
                 {t('common.close')}
@@ -1567,11 +1604,63 @@ export function ProvidersPage() {
                   {t('providers.codexLogout')}
                 </Button>
               )}
-              <Button type="button" onClick={() => void startCodexLogin()} disabled={codexStarting || !codexProv}>
+              <Button
+                type="button"
+                onClick={() => void startCodexDeviceLogin()}
+                disabled={codexDeviceStarting || !codexProv}
+              >
                 <LogIn className="h-3.5 w-3.5" />
                 {t('providers.codexStartLogin')}
               </Button>
             </div>
+            <details className="rounded-md border p-3 text-xs">
+              <summary className="cursor-pointer font-medium">{t('providers.codexAdvancedLogin')}</summary>
+              <div className="mt-3 space-y-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">{t('providers.codexRedirectUriLabel')}</Label>
+                  <Input
+                    value={codexRedirectURI}
+                    onChange={(e) => setCodexRedirectURI(e.target.value)}
+                    placeholder="http://127.0.0.1:1455/auth/callback"
+                  />
+                  <p className="text-[11px] text-muted-foreground">{t('providers.codexRedirectUriHelp')}</p>
+                </div>
+                <p className="text-[11px] text-muted-foreground break-all">
+                  {t('providers.codexCallbackHint', { url: `${window.location.origin}/api/codex/oauth/callback` })}
+                </p>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">{t('providers.codexCallbackLabel')}</Label>
+                  <textarea
+                    className="w-full min-h-[64px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
+                    value={codexCallbackInput}
+                    onChange={(e) => setCodexCallbackInput(e.target.value)}
+                    placeholder={t('providers.codexCallbackPlaceholder')}
+                  />
+                  <p className="text-[11px] text-muted-foreground">{t('providers.codexCallbackHelp')}</p>
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void startCodexLogin()}
+                      disabled={codexStarting || !codexProv}
+                    >
+                      {t('providers.codexStartBrowserLogin')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void completeCodexLogin()}
+                      disabled={codexCompleting || !codexProv || !codexCallbackInput.trim()}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      {t('providers.codexCompleteAction')}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </details>
           </div>
         </DialogContent>
       </Dialog>

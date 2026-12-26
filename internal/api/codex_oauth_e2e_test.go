@@ -136,7 +136,25 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 		refreshCount  atomic.Int32
 		callbackState string
 	)
-	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var tokenSrv *httptest.Server
+	tokenSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/accounts/deviceauth/usercode" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"device_auth_id":"dev-e2e","user_code":"E2E-DEVCODE","interval":"0"}`))
+			return
+		}
+		if r.URL.Path == "/api/accounts/deviceauth/token" {
+			w.Header().Set("Content-Type", "application/json")
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["device_auth_id"] != "dev-e2e" || body["user_code"] != "E2E-DEVCODE" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_request"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"authorization_code":"device-code-e2e","code_challenge":"device-challenge-e2e","code_verifier":"device-verifier-e2e"}`))
+			return
+		}
 		if r.URL.Path != "/oauth/token" || r.Method != http.MethodPost {
 			http.Error(w, "unexpected endpoint", http.StatusNotFound)
 			return
@@ -174,11 +192,15 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 		// Verify PKCE: S256(code_verifier) must equal the challenge from the authorize URL.
 		sum := sha256RawURL(r.Form.Get("code_verifier"))
 		redirectOK := strings.HasSuffix(r.Form.Get("redirect_uri"), "/api/codex/oauth/callback") ||
-			r.Form.Get("redirect_uri") == manualCodexRedirectURI
+			r.Form.Get("redirect_uri") == manualCodexRedirectURI ||
+			r.Form.Get("redirect_uri") == tokenSrv.URL+"/deviceauth/callback"
+		deviceCodeOK := r.Form.Get("code") == "device-code-e2e" &&
+			r.Form.Get("code_verifier") == "device-verifier-e2e" &&
+			r.Form.Get("redirect_uri") == tokenSrv.URL+"/deviceauth/callback"
+		authCodeOK := r.Form.Get("code") == "auth-code-e2e" && sum == callbackState
 		if r.Form.Get("grant_type") != "authorization_code" ||
-			r.Form.Get("code") != "auth-code-e2e" ||
 			r.Form.Get("client_id") != "test-client" ||
-			sum != callbackState ||
+			!(deviceCodeOK || authCodeOK) ||
 			!redirectOK {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"invalid_request"}`))
@@ -719,5 +741,57 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 	}
 	if storedEnc != "" {
 		t.Fatal("second provider must not receive credentials from another provider's login state")
+	}
+
+	// 13. Device-code login (Codex CLI --device-auth equivalent) works without a
+	// public callback URL, which is the supported path for server/proxy setups.
+	code, body = adminCli.do(t, "POST", "/admin/providers/"+provider.ID.String()+"/codex/logout", nil, true)
+	if code != http.StatusOK {
+		t.Fatalf("logout before device login failed: %d %s", code, body)
+	}
+	code, body = adminCli.do(t, "POST", "/admin/providers/"+provider.ID.String()+"/codex/device/start", nil, true)
+	if code != http.StatusOK {
+		t.Fatalf("codex device start failed: %d %s", code, body)
+	}
+	var deviceStart codex.DeviceLoginStart
+	if err := json.Unmarshal(body, &deviceStart); err != nil {
+		t.Fatalf("decode device start: %v (%s)", err, body)
+	}
+	if deviceStart.VerificationURL != tokenSrv.URL+"/codex/device" || deviceStart.UserCode != "E2E-DEVCODE" {
+		t.Fatalf("unexpected device start: %+v", deviceStart)
+	}
+	if strings.Contains(string(body), loginAccess) || strings.Contains(string(body), "rt-1") {
+		t.Fatalf("device start response leaked token material: %s", body)
+	}
+	deviceDeadline := time.Now().Add(5 * time.Second)
+	var deviceStatus codex.Status
+	for time.Now().Before(deviceDeadline) {
+		code, body = adminCli.do(t, "GET", "/admin/providers/"+provider.ID.String()+"/codex/login/status", nil, false)
+		if code != http.StatusOK {
+			t.Fatalf("device status failed: %d %s", code, body)
+		}
+		_ = json.Unmarshal(body, &deviceStatus)
+		if deviceStatus.Connected {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !deviceStatus.Connected || deviceStatus.AccountID != "acct-e2e" || deviceStatus.PlanType != "plus" {
+		t.Fatalf("device login did not complete: %+v", deviceStatus)
+	}
+	if err := pool.QueryRow(ctx, `SELECT encrypted_credentials FROM provider_instances WHERE id = $1`, provider.ID).Scan(&storedEnc); err != nil {
+		t.Fatalf("read encrypted credentials after device login: %v", err)
+	}
+	if storedEnc == "" || strings.Contains(storedEnc, loginAccess) {
+		t.Fatal("device login did not persist encrypted credentials")
+	}
+	rawCreds, err = cipher.Decrypt(storedEnc)
+	if err != nil {
+		t.Fatalf("decrypt device credentials: %v", err)
+	}
+	var deviceCreds routing.DecryptedCredentials
+	_ = json.Unmarshal(rawCreds, &deviceCreds)
+	if deviceCreds.AccessToken != loginAccess || deviceCreds.RefreshToken != "rt-1" || deviceCreds.AccountID != "acct-e2e" {
+		t.Fatalf("unexpected device login credentials: %+v", deviceCreds)
 	}
 }

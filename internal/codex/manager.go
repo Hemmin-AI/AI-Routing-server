@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	defaultLoginTTL    = 10 * time.Minute
-	defaultHTTPTimeout = 30 * time.Second
+	defaultLoginTTL       = 10 * time.Minute
+	defaultDeviceLoginTTL = 15 * time.Minute
+	minDevicePoll         = 50 * time.Millisecond
+	defaultHTTPTimeout    = 30 * time.Second
 
 	loginPending   = "pending"
 	loginCompleted = "completed"
@@ -79,14 +81,28 @@ type Manager struct {
 }
 
 type loginFlow struct {
-	providerID  uuid.UUID
-	verifier    string
-	redirectURI string
-	startedAt   time.Time
-	expiresAt   time.Time
-	status      string
-	errMsg      string
-	completedAt *time.Time
+	providerID      uuid.UUID
+	device          bool
+	verifier        string
+	redirectURI     string
+	verificationURL string
+	userCode        string
+	startedAt       time.Time
+	expiresAt       time.Time
+	status          string
+	errMsg          string
+	completedAt     *time.Time
+	cancel          context.CancelFunc
+}
+
+// DeviceLoginStart is returned by StartDeviceLogin for the admin device login
+// initiation endpoint. The user enters UserCode at VerificationURL.
+type DeviceLoginStart struct {
+	ProviderID      uuid.UUID `json:"provider_id"`
+	VerificationURL string    `json:"verification_url"`
+	UserCode        string    `json:"user_code"`
+	IntervalSeconds int       `json:"interval_seconds"`
+	ExpiresAt       time.Time `json:"expires_at"`
 }
 
 // LoginStart is returned by StartLogin for the admin initiation endpoint.
@@ -120,6 +136,8 @@ type Status struct {
 	TokenExpired    bool       `json:"token_expired"`
 	HasRefreshToken bool       `json:"has_refresh_token"`
 	LoginExpiresAt  *time.Time `json:"login_expires_at,omitempty"`
+	VerificationURL string     `json:"verification_url,omitempty"`
+	UserCode        string     `json:"user_code,omitempty"`
 	Error           string     `json:"error,omitempty"`
 }
 
@@ -167,14 +185,23 @@ func (m *Manager) Issuer() string { return m.issuer }
 // ClientID returns the configured OAuth client ID.
 func (m *Manager) ClientID() string { return m.clientID }
 
-// RedirectURI resolves the OAuth callback URL, preferring CODEX_OAUTH_REDIRECT_URI
-// and falling back to the router origin callback route.
+// RedirectURI resolves the OAuth callback URL.
+//
+// Precedence:
+//  1. CODEX_OAUTH_REDIRECT_URI when explicitly configured.
+//  2. The Codex CLI loopback callback (http://127.0.0.1:1455/auth/callback)
+//     when using the public Codex CLI client/issuer defaults, because OpenAI
+//     only allows Codex CLI loopback redirect URIs for that client.
+//  3. <request origin>/api/codex/oauth/callback for custom issuers/clients.
 func (m *Manager) RedirectURI(origin string) (string, error) {
 	if m.redirectURI != "" {
 		if err := validateURL(m.redirectURI); err != nil {
 			return "", fmt.Errorf("CODEX_OAUTH_REDIRECT_URI is invalid: %w", err)
 		}
 		return m.redirectURI, nil
+	}
+	if m.issuer == DefaultIssuer && m.clientID == DefaultClientID {
+		return DefaultLoopbackRedirectURI, nil
 	}
 	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
 	if origin == "" {
@@ -252,6 +279,9 @@ func (m *Manager) StartLoginWithRedirect(ctx context.Context, providerID uuid.UU
 
 	m.mu.Lock()
 	m.pruneExpiredLocked(now)
+	if prev := m.latestByProvider[providerID]; prev != nil && prev.cancel != nil {
+		prev.cancel()
+	}
 	for st, existing := range m.flowsByState {
 		if existing.providerID == providerID {
 			delete(m.flowsByState, st)
@@ -267,6 +297,176 @@ func (m *Manager) StartLoginWithRedirect(ctx context.Context, providerID uuid.UU
 		State:            state,
 		RedirectURI:      redirectURI,
 		ExpiresAt:        expiresAt,
+	}, nil
+}
+
+// StartDeviceLogin begins the Codex device-code login flow (equivalent to
+// `codex login --device-auth`). It returns the verification URL and one-time
+// user code; a background poller exchanges the issued code for tokens and
+// persists them once the user approves the login in a browser.
+func (m *Manager) StartDeviceLogin(ctx context.Context, providerID uuid.UUID) (DeviceLoginStart, error) {
+	if m.store == nil {
+		return DeviceLoginStart{}, errors.New("codex oauth credential store is not configured")
+	}
+	pi, err := m.store.GetProvider(ctx, providerID)
+	if err != nil {
+		return DeviceLoginStart{}, err
+	}
+	if pi.AuthType != domain.AuthTypeCodexOAuth {
+		return DeviceLoginStart{}, ErrNotCodexProvider
+	}
+	uc, err := m.requestDeviceUserCode(ctx)
+	if err != nil {
+		return DeviceLoginStart{}, err
+	}
+	intervalSec := parseIntervalSeconds(uc.Interval)
+	now := m.now().UTC()
+	expiresAt := now.Add(defaultDeviceLoginTTL)
+	pollCtx, cancel := context.WithTimeout(context.Background(), defaultDeviceLoginTTL)
+	flow := &loginFlow{
+		providerID:      providerID,
+		device:          true,
+		verificationURL: strings.TrimRight(m.issuer, "/") + deviceVerificationPath,
+		userCode:        uc.UserCode,
+		startedAt:       now,
+		expiresAt:       expiresAt,
+		status:          loginPending,
+		cancel:          cancel,
+	}
+
+	m.mu.Lock()
+	m.pruneExpiredLocked(now)
+	if prev := m.latestByProvider[providerID]; prev != nil && prev.cancel != nil {
+		prev.cancel()
+	}
+	for st, existing := range m.flowsByState {
+		if existing.providerID == providerID {
+			delete(m.flowsByState, st)
+		}
+	}
+	m.latestByProvider[providerID] = flow
+	m.mu.Unlock()
+
+	pollInterval := minDevicePoll
+	if intervalSec > 0 {
+		pollInterval = time.Duration(intervalSec) * time.Second
+		if pollInterval < minDevicePoll {
+			pollInterval = minDevicePoll
+		}
+	}
+	go m.runDeviceLogin(pollCtx, flow, uc.DeviceAuthID, uc.UserCode, pollInterval)
+
+	return DeviceLoginStart{
+		ProviderID:      providerID,
+		VerificationURL: flow.verificationURL,
+		UserCode:        flow.userCode,
+		IntervalSeconds: intervalSec,
+		ExpiresAt:       expiresAt,
+	}, nil
+}
+
+func (m *Manager) runDeviceLogin(ctx context.Context, flow *loginFlow, deviceAuthID, userCode string, interval time.Duration) {
+	for {
+		if ctx.Err() != nil {
+			m.markExpired(flow)
+			return
+		}
+		if !m.now().UTC().Before(flow.expiresAt) {
+			m.markExpired(flow)
+			return
+		}
+		tokResp, status, err := m.pollDeviceToken(ctx, deviceAuthID, userCode)
+		if err != nil {
+			if ctx.Err() != nil {
+				m.markExpired(flow)
+				return
+			}
+			m.markFailed(flow, "codex device login polling failed: "+err.Error())
+			return
+		}
+		switch {
+		case status >= 200 && status < 300:
+			redirectURI := strings.TrimRight(m.issuer, "/") + deviceCallbackPath
+			tok, err := m.exchangeCode(ctx, tokResp.AuthorizationCode, redirectURI, tokResp.CodeVerifier)
+			if err != nil {
+				if ctx.Err() != nil {
+					m.markExpired(flow)
+					return
+				}
+				m.markFailed(flow, err.Error())
+				return
+			}
+			if _, err := m.persistFlowTokens(ctx, flow, tok); err != nil {
+				return
+			}
+			return
+		case status == http.StatusForbidden || status == http.StatusNotFound:
+			timer := time.NewTimer(interval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				m.markExpired(flow)
+				return
+			case <-timer.C:
+			}
+		default:
+			msg := firstNonEmpty(tokResp.Error, tokResp.Message, tokResp.ErrorDescription)
+			if msg != "" {
+				m.markFailed(flow, fmt.Sprintf("codex device login failed (HTTP %d): %s", status, truncateText(msg, 160)))
+			} else {
+				m.markFailed(flow, fmt.Sprintf("codex device login failed (HTTP %d)", status))
+			}
+			return
+		}
+	}
+}
+
+func (m *Manager) markExpired(flow *loginFlow) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.latestByProvider[flow.providerID] == flow && flow.status == loginPending {
+		flow.status = loginExpired
+	}
+}
+
+func (m *Manager) markCompleted(flow *loginFlow) {
+	doneAt := m.now().UTC()
+	m.mu.Lock()
+	if m.latestByProvider[flow.providerID] == flow {
+		flow.status = loginCompleted
+		flow.errMsg = ""
+		flow.completedAt = &doneAt
+	}
+	m.mu.Unlock()
+}
+
+// persistFlowTokens encrypts and stores tokens for an active login flow.
+func (m *Manager) persistFlowTokens(ctx context.Context, flow *loginFlow, tok tokenResponse) (LoginResult, error) {
+	providerID := flow.providerID
+	m.mu.Lock()
+	active := m.latestByProvider[providerID] == flow && flow.status == loginPending
+	m.mu.Unlock()
+	if !active {
+		return LoginResult{}, errors.New("codex login was cancelled")
+	}
+	creds := routing.DecryptedCredentials{}
+	applyTokenResponse(&creds, tok, m.issuer, m.clientID, m.now().UTC())
+	encrypted, err := m.encryptCreds(creds)
+	if err != nil {
+		m.markFailed(flow, "failed to encrypt credentials")
+		return LoginResult{}, err
+	}
+	if _, err := m.store.UpdateProviderCredentials(ctx, providerID, encrypted); err != nil {
+		m.markFailed(flow, "failed to persist credentials")
+		return LoginResult{}, err
+	}
+	m.markCompleted(flow)
+	return LoginResult{
+		ProviderID: providerID,
+		Status:     loginCompleted,
+		AccountID:  creds.AccountID,
+		Email:      creds.Email,
+		PlanType:   creds.PlanType,
 	}, nil
 }
 
@@ -370,7 +570,6 @@ func (m *Manager) completeLogin(ctx context.Context, expectedProvider *uuid.UUID
 		m.mu.Unlock()
 		return LoginResult{}, fmt.Errorf("%w: authorization code is missing", domain.ErrValidation)
 	}
-	providerID := flow.providerID
 	redirectURI := flow.redirectURI
 	verifier := flow.verifier
 	m.mu.Unlock()
@@ -380,33 +579,7 @@ func (m *Manager) completeLogin(ctx context.Context, expectedProvider *uuid.UUID
 		m.markFailed(flow, err.Error())
 		return LoginResult{}, err
 	}
-	creds := routing.DecryptedCredentials{}
-	applyTokenResponse(&creds, tok, m.issuer, m.clientID, m.now().UTC())
-	encrypted, err := m.encryptCreds(creds)
-	if err != nil {
-		m.markFailed(flow, "failed to encrypt credentials")
-		return LoginResult{}, err
-	}
-	if _, err := m.store.UpdateProviderCredentials(ctx, providerID, encrypted); err != nil {
-		m.markFailed(flow, "failed to persist credentials")
-		return LoginResult{}, err
-	}
-
-	doneAt := m.now().UTC()
-	m.mu.Lock()
-	if m.latestByProvider[providerID] == flow {
-		flow.status = loginCompleted
-		flow.errMsg = ""
-		flow.completedAt = &doneAt
-	}
-	m.mu.Unlock()
-	return LoginResult{
-		ProviderID: providerID,
-		Status:     loginCompleted,
-		AccountID:  creds.AccountID,
-		Email:      creds.Email,
-		PlanType:   creds.PlanType,
-	}, nil
+	return m.persistFlowTokens(ctx, flow, tok)
 }
 
 func (m *Manager) markFailed(flow *loginFlow, message string) {
@@ -474,6 +647,10 @@ func (m *Manager) Status(ctx context.Context, providerID uuid.UUID) (Status, err
 			} else {
 				exp := flow.expiresAt.UTC()
 				st.LoginExpiresAt = &exp
+				if flow.device {
+					st.VerificationURL = flow.verificationURL
+					st.UserCode = flow.userCode
+				}
 			}
 		}
 		st.LoginStatus = loginStatus
@@ -512,9 +689,15 @@ func (m *Manager) Logout(ctx context.Context, providerID uuid.UUID) error {
 		return err
 	}
 	m.mu.Lock()
+	if prev := m.latestByProvider[providerID]; prev != nil && prev.cancel != nil {
+		prev.cancel()
+	}
 	delete(m.latestByProvider, providerID)
 	for st, flow := range m.flowsByState {
 		if flow.providerID == providerID {
+			if flow.cancel != nil {
+				flow.cancel()
+			}
 			delete(m.flowsByState, st)
 		}
 	}

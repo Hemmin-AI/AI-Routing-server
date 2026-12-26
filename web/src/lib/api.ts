@@ -443,6 +443,14 @@ export interface CodexLoginResult {
   plan_type?: string;
 }
 
+export interface CodexDeviceLoginStart {
+  provider_id: string;
+  verification_url: string;
+  user_code: string;
+  interval_seconds: number;
+  expires_at: string;
+}
+
 export interface CodexOAuthStatus {
   provider_id: string;
   connected: boolean;
@@ -455,6 +463,8 @@ export interface CodexOAuthStatus {
   token_expired: boolean;
   has_refresh_token: boolean;
   login_expires_at?: string;
+  verification_url?: string;
+  user_code?: string;
   error?: string;
 }
 
@@ -1072,6 +1082,10 @@ export const api = {
     request<CodexLoginStart>(`/admin/providers/${id}/codex/login/start`, {
       method: 'POST',
       body: body ? JSON.stringify(body) : undefined,
+    }),
+  codexDeviceLoginStart: (id: string) =>
+    request<CodexDeviceLoginStart>(`/admin/providers/${id}/codex/device/start`, {
+      method: 'POST',
     }),
   codexLoginComplete: (id: string, body: { callback_url?: string; state?: string; code?: string }) =>
     request<CodexLoginResult>(`/admin/providers/${id}/codex/login/complete`, {

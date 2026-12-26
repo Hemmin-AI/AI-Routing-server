@@ -144,6 +144,34 @@ func (h *AdminHandlers) CodexLoginComplete(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, res)
 }
 
+// CodexDeviceLoginStart begins a Codex device-code login (equivalent to
+// `codex login --device-auth`). The admin opens the returned verification URL,
+// enters the user code, and the background poller stores credentials on success.
+func (h *AdminHandlers) CodexDeviceLoginStart(w http.ResponseWriter, r *http.Request) {
+	actor, _ := UserFromContext(r.Context())
+	id, ok := parseUUID(chi.URLParam(r, "id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "not_found", "Provider not found")
+		return
+	}
+	provider, err := h.providers.GetProvider(r.Context(), id)
+	if err != nil {
+		mapDomainError(w, err)
+		return
+	}
+	start, err := h.ensureCodexManager().StartDeviceLogin(r.Context(), id)
+	if err != nil {
+		writeCodexError(w, err)
+		return
+	}
+	_ = h.logs.InsertAuditLog(r.Context(), &actor.ID, "provider.codex_login_start", "provider_instance", id.String(), map[string]any{
+		"provider_name": provider.Name,
+		"method":        "device",
+		"expires_at":    start.ExpiresAt,
+	})
+	writeJSON(w, http.StatusOK, start)
+}
+
 // CodexLoginStatus reports the provider's connection and latest login state
 // without ever returning token material.
 func (h *AdminHandlers) CodexLoginStatus(w http.ResponseWriter, r *http.Request) {

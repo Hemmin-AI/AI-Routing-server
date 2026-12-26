@@ -718,3 +718,208 @@ func TestManualRedirectOverrideAndProviderScopedCompletion(t *testing.T) {
 		t.Fatal("provider B must not receive provider A's credentials")
 	}
 }
+
+func TestDefaultRedirectURIUsesCodexLoopbackForPublicClient(t *testing.T) {
+	mgr := NewManager(DefaultOptions(), nil, nil)
+	// Default Codex CLI client/issuer: OpenAI only allows loopback redirect URIs,
+	// so the router origin callback must not be used by default.
+	got, err := mgr.RedirectURI("https://router.example.com")
+	if err != nil {
+		t.Fatalf("RedirectURI: %v", err)
+	}
+	if got != DefaultLoopbackRedirectURI {
+		t.Fatalf("RedirectURI = %q, want %q", got, DefaultLoopbackRedirectURI)
+	}
+
+	// Custom issuer/client keeps the origin-based router callback.
+	custom := NewManager(Options{Issuer: "https://issuer.example.test", ClientID: "custom-client"}, nil, nil)
+	got, err = custom.RedirectURI("https://router.example.com")
+	if err != nil {
+		t.Fatalf("custom RedirectURI: %v", err)
+	}
+	if got != "https://router.example.com"+CallbackPath {
+		t.Fatalf("custom RedirectURI = %q", got)
+	}
+
+	// Explicit redirect override always wins.
+	explicit := NewManager(Options{Issuer: DefaultIssuer, ClientID: DefaultClientID, RedirectURI: "https://proxy.example.com/cb"}, nil, nil)
+	got, err = explicit.RedirectURI("https://router.example.com")
+	if err != nil || got != "https://proxy.example.com/cb" {
+		t.Fatalf("explicit RedirectURI = %q, err=%v", got, err)
+	}
+}
+
+func TestDeviceLoginPollsAndPersistsTokens(t *testing.T) {
+	now := time.Now().UTC()
+	access := makeTestJWT(chainedAccessClaims(now.Add(time.Hour), "acct-dev", "device@example.com", "pro"))
+
+	var (
+		mu           sync.Mutex
+		usercodeHits int
+		pollHits     int
+		tokenForm    map[string]string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/accounts/deviceauth/usercode":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			usercodeHits++
+			mu.Unlock()
+			if body["client_id"] != "test-client" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"device_auth_id":"dev-1","user_code":"ABCD-1234","interval":"0"}`))
+		case r.URL.Path == "/api/accounts/deviceauth/token":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			pollHits++
+			hit := pollHits
+			mu.Unlock()
+			if body["device_auth_id"] != "dev-1" || body["user_code"] != "ABCD-1234" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if hit == 1 {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"authorization_code":"device-code-1","code_challenge":"ch","code_verifier":"device-verifier-1"}`))
+		case r.URL.Path == "/oauth/token":
+			if err := r.ParseForm(); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			tokenForm = map[string]string{
+				"grant_type":    r.Form.Get("grant_type"),
+				"code":          r.Form.Get("code"),
+				"redirect_uri":  r.Form.Get("redirect_uri"),
+				"code_verifier": r.Form.Get("code_verifier"),
+				"client_id":     r.Form.Get("client_id"),
+			}
+			mu.Unlock()
+			_, _ = fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"rt-dev","expires_in":3600}`, access)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cipher := testCipher(t)
+	providerID := uuid.New()
+	store := newMemoryStore(domain.ProviderInstance{
+		ID:       providerID,
+		Name:     "codex-dev",
+		AuthType: domain.AuthTypeCodexOAuth,
+		Enabled:  true,
+	})
+	mgr := NewManager(Options{
+		Issuer:     srv.URL,
+		ClientID:   "test-client",
+		HTTPClient: srv.Client(),
+		Now:        func() time.Time { return now },
+	}, store, cipher)
+
+	start, err := mgr.StartDeviceLogin(context.Background(), providerID)
+	if err != nil {
+		t.Fatalf("StartDeviceLogin: %v", err)
+	}
+	if start.VerificationURL != srv.URL+"/codex/device" || start.UserCode != "ABCD-1234" {
+		t.Fatalf("unexpected device start: %+v", start)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var status Status
+	for time.Now().Before(deadline) {
+		status, err = mgr.Status(context.Background(), providerID)
+		if err != nil {
+			t.Fatalf("Status: %v", err)
+		}
+		if status.Connected {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !status.Connected || status.Status != "connected" || status.AccountID != "acct-dev" ||
+		status.Email != "device@example.com" || status.PlanType != "pro" {
+		t.Fatalf("device login did not complete: %+v", status)
+	}
+	mu.Lock()
+	gotForm := tokenForm
+	hits := pollHits
+	mu.Unlock()
+	if usercodeHits != 1 || hits != 2 {
+		t.Fatalf("unexpected device request counts: usercode=%d polls=%d", usercodeHits, hits)
+	}
+	if gotForm["grant_type"] != "authorization_code" || gotForm["code"] != "device-code-1" ||
+		gotForm["code_verifier"] != "device-verifier-1" || gotForm["client_id"] != "test-client" ||
+		gotForm["redirect_uri"] != srv.URL+"/deviceauth/callback" {
+		t.Fatalf("unexpected device token exchange: %+v", gotForm)
+	}
+	creds := decryptCreds(t, cipher, store.rawEncrypted(providerID))
+	if creds.AccessToken != access || creds.RefreshToken != "rt-dev" || creds.AccountID != "acct-dev" {
+		t.Fatalf("device login credentials not persisted: %+v", creds)
+	}
+}
+
+func TestDeviceLoginFailureMarksFailed(t *testing.T) {
+	now := time.Now().UTC()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/accounts/deviceauth/usercode":
+			_, _ = w.Write([]byte(`{"device_auth_id":"dev-bad","user_code":"DENY-0000","interval":"0"}`))
+		case "/api/accounts/deviceauth/token":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"authorization_declined"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cipher := testCipher(t)
+	providerID := uuid.New()
+	store := newMemoryStore(domain.ProviderInstance{
+		ID:       providerID,
+		Name:     "codex-dev",
+		AuthType: domain.AuthTypeCodexOAuth,
+		Enabled:  true,
+	})
+	mgr := NewManager(Options{
+		Issuer:     srv.URL,
+		ClientID:   "test-client",
+		HTTPClient: srv.Client(),
+		Now:        func() time.Time { return now },
+	}, store, cipher)
+
+	if _, err := mgr.StartDeviceLogin(context.Background(), providerID); err != nil {
+		t.Fatalf("StartDeviceLogin: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var status Status
+	for time.Now().Before(deadline) {
+		st, err := mgr.Status(context.Background(), providerID)
+		if err != nil {
+			t.Fatalf("Status: %v", err)
+		}
+		status = st
+		if status.LoginStatus == loginFailed {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if status.Connected || status.LoginStatus != loginFailed || !strings.Contains(status.Error, "authorization_declined") {
+		t.Fatalf("expected failed device login status, got %+v", status)
+	}
+	if store.rawEncrypted(providerID) != "" {
+		t.Fatal("failed device login must not store credentials")
+	}
+}

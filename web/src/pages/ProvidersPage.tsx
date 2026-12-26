@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, Download, Pencil, Plug, Plus, RefreshCw, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Check, Copy, Download, KeyRound, LogIn, LogOut, Pencil, Plug, Plus, RefreshCw, Search, Sparkles, Trash2 } from 'lucide-react';
 import {
   api,
   APIError,
+  type CodexOAuthStatus,
   type DiscoveredProviderModel,
   type OpenRouterCatalogModel,
   type OpenRouterPricingApplyResult,
@@ -70,6 +71,10 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
   gemini_native: 'https://generativelanguage.googleapis.com',
   gemini_embeddings: 'https://generativelanguage.googleapis.com',
 };
+
+// UI-only adapter preset: maps to adapter_type=openai_responses + auth_type=codex_oauth.
+const CODEX_OAUTH_ADAPTER_OPTION = 'codex_oauth';
+const CODEX_OAUTH_BASE_URL = 'https://chatgpt.com/backend-api/codex';
 
 const EXAMPLE_HEADERS_JSON = `{
   "HTTP-Referer": "https://router.internal",
@@ -156,6 +161,21 @@ export function ProvidersPage() {
   const [pExtraHeaders, setPExtraHeaders] = useState('{}');
   const [pEnabled, setPEnabled] = useState(true);
 
+  const [codexProv, setCodexProv] = useState<ProviderInstance | null>(null);
+  const [codexStatus, setCodexStatus] = useState<CodexOAuthStatus | null>(null);
+  const [codexLoading, setCodexLoading] = useState(false);
+  const [codexStarting, setCodexStarting] = useState(false);
+  const [codexDeviceStarting, setCodexDeviceStarting] = useState(false);
+  const [codexCompleting, setCodexCompleting] = useState(false);
+  const [codexRedirectURI, setCodexRedirectURI] = useState('');
+  const [codexCallbackInput, setCodexCallbackInput] = useState('');
+  const [codexDevice, setCodexDevice] = useState<{
+    verification_url: string;
+    user_code: string;
+  } | null>(null);
+  const [codexError, setCodexError] = useState('');
+  const [codexNotice, setCodexNotice] = useState('');
+
   const [umOpen, setUmOpen] = useState(false);
   const [editingUM, setEditingUM] = useState<UpstreamModel | null>(null);
   const [umProvID, setUmProvID] = useState('');
@@ -215,6 +235,137 @@ export function ProvidersPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const refreshCodexStatus = useCallback(async (providerID: string) => {
+    try {
+      const st = await api.codexLoginStatus(providerID);
+      setCodexStatus(st);
+      setCodexError('');
+    } catch (err) {
+      setCodexError(err instanceof APIError ? err.message : t('providers.codexStatusLoadFailed'));
+    }
+  }, [t]);
+
+  useEffect(() => {
+    if (!codexProv) return;
+    const providerID = codexProv.id;
+    let cancelled = false;
+    setCodexLoading(true);
+    const loadNow = async () => {
+      try {
+        const st = await api.codexLoginStatus(providerID);
+        if (!cancelled) {
+          setCodexStatus(st);
+          setCodexError('');
+          setCodexLoading(false);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setCodexError(err instanceof APIError ? err.message : t('providers.codexStatusLoadFailed'));
+          setCodexLoading(false);
+        }
+      }
+    };
+    void loadNow();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadNow();
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [codexProv, t]);
+
+  const openCodexDialog = (p: ProviderInstance) => {
+    setCodexProv(p);
+    setCodexStatus(null);
+    setCodexRedirectURI('');
+    setCodexCallbackInput('');
+    setCodexDevice(null);
+    setCodexError('');
+    setCodexNotice('');
+  };
+
+  const startCodexDeviceLogin = async () => {
+    if (!codexProv) return;
+    setCodexDeviceStarting(true);
+    setCodexError('');
+    setCodexNotice('');
+    try {
+      const started = await api.codexDeviceLoginStart(codexProv.id);
+      setCodexDevice({ verification_url: started.verification_url, user_code: started.user_code });
+      setCodexNotice(t('providers.codexDeviceStarted'));
+      await refreshCodexStatus(codexProv.id);
+    } catch (err) {
+      setCodexError(err instanceof APIError ? err.message : t('providers.codexDeviceStartFailed'));
+    } finally {
+      setCodexDeviceStarting(false);
+    }
+  };
+
+  const copyCodexUserCode = async () => {
+    if (!codexDevice?.user_code) return;
+    try {
+      await navigator.clipboard.writeText(codexDevice.user_code);
+      setCodexNotice(t('providers.codexUserCodeCopied'));
+    } catch {
+      // Clipboard may be unavailable; the code stays visible for manual copy.
+    }
+  };
+
+  const startCodexLogin = async () => {
+    if (!codexProv) return;
+    setCodexStarting(true);
+    setCodexError('');
+    setCodexNotice('');
+    try {
+      const redirectURI = codexRedirectURI.trim();
+      const started = await api.codexLoginStart(
+        codexProv.id,
+        redirectURI ? { redirect_uri: redirectURI } : undefined,
+      );
+      window.open(started.authorization_url, '_blank', 'noopener,noreferrer');
+      setCodexNotice(t('providers.codexLoginStarted'));
+      await refreshCodexStatus(codexProv.id);
+    } catch (err) {
+      setCodexError(err instanceof APIError ? err.message : t('providers.codexLoginFailed'));
+    } finally {
+      setCodexStarting(false);
+    }
+  };
+
+  const completeCodexLogin = async () => {
+    if (!codexProv) return;
+    const callbackURL = codexCallbackInput.trim();
+    if (!callbackURL) return;
+    setCodexCompleting(true);
+    setCodexError('');
+    setCodexNotice('');
+    try {
+      await api.codexLoginComplete(codexProv.id, { callback_url: callbackURL });
+      setCodexCallbackInput('');
+      setCodexNotice(t('providers.codexLoginCompleted'));
+      await refreshCodexStatus(codexProv.id);
+      await load();
+    } catch (err) {
+      setCodexError(err instanceof APIError ? err.message : t('providers.codexLoginCompleteFailed'));
+    } finally {
+      setCodexCompleting(false);
+    }
+  };
+
+  const logoutCodex = async () => {
+    if (!codexProv) return;
+    setCodexError('');
+    setCodexNotice('');
+    try {
+      await api.codexLogout(codexProv.id);
+      await refreshCodexStatus(codexProv.id);
+      await load();
+    } catch (err) {
+      setCodexError(err instanceof APIError ? err.message : t('providers.codexLogoutFailed'));
+    }
+  };
 
   const loadDiscovered = useCallback(async (providerID: string) => {
     if (!providerID) return;
@@ -361,7 +512,7 @@ export function ProvidersPage() {
     setEditingProv(p);
     setPName(p.name);
     setPAdapter(p.adapter_type);
-    setPBaseURL(p.base_url);
+    setPBaseURL(p.auth_type === 'codex_oauth' ? CODEX_OAUTH_BASE_URL : p.base_url);
     setPAuthType(p.auth_type);
     setPApiKey('');
     setPUseKeyPool((p.key_count || 0) > 1);
@@ -390,7 +541,7 @@ export function ProvidersPage() {
     const payload: Record<string, unknown> = {
       name: pName,
       adapter_type: pAdapter,
-      base_url: pBaseURL,
+      base_url: pAuthType === 'codex_oauth' ? CODEX_OAUTH_BASE_URL : pBaseURL,
       auth_type: pAuthType,
       extra_headers: parsedHeaders,
       enabled: pEnabled,
@@ -886,6 +1037,17 @@ export function ProvidersPage() {
                     )}
                     {canManageProviders && (
                       <>
+                        {p.auth_type === 'codex_oauth' && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            aria-label={t('providers.codexLogin')}
+                            title={t('providers.codexLogin')}
+                            onClick={() => openCodexDialog(p)}
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"
@@ -1124,10 +1286,19 @@ export function ProvidersPage() {
             <div>
               <Label>{t('providers.adapterType')}</Label>
               <Select
-                value={pAdapter}
+                value={pAuthType === 'codex_oauth' ? CODEX_OAUTH_ADAPTER_OPTION : pAdapter}
                 onChange={(e) => {
                   const next = e.target.value;
+                  if (next === CODEX_OAUTH_ADAPTER_OPTION) {
+                    setPAdapter('openai_responses');
+                    setPAuthType('codex_oauth');
+                    setPBaseURL(CODEX_OAUTH_BASE_URL);
+                    return;
+                  }
                   setPAdapter(next);
+                  if (pAuthType === 'codex_oauth') {
+                    setPAuthType('api_key');
+                  }
                   if (!editingProv && DEFAULT_BASE_URLS[next]) {
                     setPBaseURL(DEFAULT_BASE_URLS[next]);
                   }
@@ -1138,27 +1309,56 @@ export function ProvidersPage() {
                     {formatAdapterLabel(t, a)}
                   </option>
                 ))}
+                <option value={CODEX_OAUTH_ADAPTER_OPTION}>
+                  {formatAuthTypeLabel(t, 'codex_oauth')}
+                </option>
               </Select>
             </div>
             <div>
               <Label>{t('providers.baseUrl')}</Label>
-              <Input required value={pBaseURL} onChange={(e) => setPBaseURL(e.target.value)} />
+              <Input
+                required
+                value={pBaseURL}
+                disabled={pAuthType === 'codex_oauth'}
+                onChange={(e) => setPBaseURL(e.target.value)}
+              />
+              {pAuthType === 'codex_oauth' && (
+                <p className="mt-1 text-xs text-muted-foreground">{t('providers.codexBaseUrlLocked')}</p>
+              )}
             </div>
             <div className="space-y-1">
               <Label>{t('providers.authType')}</Label>
-              <Select value={pAuthType} onChange={(e) => setPAuthType(e.target.value)}>
+              <Select
+                value={pAuthType}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setPAuthType(next);
+                  if (next === 'codex_oauth') {
+                    setPAdapter('openai_responses');
+                    setPBaseURL(CODEX_OAUTH_BASE_URL);
+                  } else if (pAuthType === 'codex_oauth' && pBaseURL === CODEX_OAUTH_BASE_URL) {
+                    setPBaseURL(DEFAULT_BASE_URLS[pAdapter] || 'https://api.openai.com');
+                  }
+                }}
+              >
                 <option value="api_key">{formatAuthTypeLabel(t, 'api_key')}</option>
                 <option value="custom_header">{formatAuthTypeLabel(t, 'custom_header')}</option>
                 <option value="none">{formatAuthTypeLabel(t, 'none')}</option>
+                <option value="codex_oauth">{formatAuthTypeLabel(t, 'codex_oauth')}</option>
               </Select>
               <p className="text-xs text-muted-foreground">
                 {pAuthType === 'api_key'
                   ? t('providers.authHelpApiKey')
                   : pAuthType === 'custom_header'
                     ? t('providers.authHelpCustomHeader')
-                    : t('providers.authHelpNone')}
+                    : pAuthType === 'codex_oauth'
+                      ? t('providers.authHelpCodexOAuth')
+                      : t('providers.authHelpNone')}
               </p>
             </div>
+            {pAuthType === 'codex_oauth' && (
+              <Alert>{t('providers.codexDialogDesc')}</Alert>
+            )}
             {pAuthType === 'api_key' && (
               <div className="space-y-2 rounded-md border p-3 bg-muted/20">
                 <div className="flex items-center justify-between gap-2">
@@ -1281,6 +1481,187 @@ export function ProvidersPage() {
               <Button type="submit">{t('common.save')}</Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={!!codexProv}
+        onOpenChange={(o) => {
+          if (!o) {
+            setCodexProv(null);
+            setCodexStatus(null);
+            setCodexRedirectURI('');
+            setCodexCallbackInput('');
+            setCodexDevice(null);
+            setCodexError('');
+            setCodexNotice('');
+          }
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{t('providers.codexDialogTitle')}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-xs text-muted-foreground">{t('providers.codexDialogDesc')}</p>
+            {codexProv && <div className="text-sm font-medium">{codexProv.name}</div>}
+            {codexLoading && !codexStatus ? (
+              <div className="py-4 text-center text-xs text-muted-foreground">{t('providers.discoverLoading')}</div>
+            ) : codexStatus ? (
+              <div className="rounded-md border p-3 text-xs space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-muted-foreground">{t('providers.codexStatusLabel')}</span>
+                  <Badge variant={codexStatus.connected ? 'success' : codexStatus.login_status === 'pending' ? 'warning' : 'secondary'}>
+                    {codexStatus.connected
+                      ? t('providers.codexStatusConnected')
+                      : codexStatus.login_status === 'pending'
+                        ? t('providers.codexStatusPending')
+                        : codexStatus.login_status === 'failed'
+                          ? t('providers.codexStatusFailed')
+                          : codexStatus.login_status === 'expired'
+                            ? t('providers.codexStatusExpired')
+                            : t('providers.codexStatusNotConnected')}
+                  </Badge>
+                </div>
+                {codexStatus.email && (
+                  <div>
+                    <span className="text-muted-foreground">{t('providers.codexAccountLabel')}: </span>
+                    {codexStatus.email}
+                  </div>
+                )}
+                {codexStatus.plan_type && (
+                  <div>
+                    <span className="text-muted-foreground">{t('providers.codexPlanLabel')}: </span>
+                    {codexStatus.plan_type}
+                  </div>
+                )}
+                {codexStatus.token_expires_at && (
+                  <div>
+                    <span className="text-muted-foreground">{t('providers.codexTokenExpiresLabel')}: </span>
+                    {new Date(codexStatus.token_expires_at).toLocaleString()}
+                  </div>
+                )}
+                {codexStatus.error && (
+                  <Alert variant="destructive">{codexStatus.error}</Alert>
+                )}
+              </div>
+            ) : null}
+            {codexNotice && <Alert>{codexNotice}</Alert>}
+            {codexError && <Alert variant="destructive">{codexError}</Alert>}
+            {(codexDevice || codexStatus?.user_code) && (
+              <div className="space-y-2 rounded-md border border-primary/40 bg-primary/5 p-3">
+                <div className="text-xs font-semibold">{t('providers.codexDeviceTitle')}</div>
+                <ol className="list-decimal pl-4 text-xs space-y-2">
+                  <li>
+                    <a
+                      href={codexDevice?.verification_url || codexStatus?.verification_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-primary underline break-all"
+                    >
+                      {codexDevice?.verification_url || codexStatus?.verification_url}
+                    </a>{' '}
+                    {t('providers.codexDeviceStep1')}
+                  </li>
+                  <li>
+                    {t('providers.codexDeviceStep2')}
+                    <div className="mt-1 flex items-center gap-2">
+                      <code className="rounded bg-background px-2 py-1 text-base font-bold tracking-widest">
+                        {codexDevice?.user_code || codexStatus?.user_code}
+                      </code>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void copyCodexUserCode()}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        {t('common.copy')}
+                      </Button>
+                    </div>
+                  </li>
+                  <li>{t('providers.codexDeviceStep3')}</li>
+                </ol>
+              </div>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setCodexProv(null)}>
+                {t('common.close')}
+              </Button>
+              {codexProv && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void refreshCodexStatus(codexProv.id)}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {t('providers.codexRefreshStatus')}
+                </Button>
+              )}
+              {codexProv && codexStatus?.connected && (
+                <Button type="button" variant="destructive" onClick={() => void logoutCodex()}>
+                  <LogOut className="h-3.5 w-3.5" />
+                  {t('providers.codexLogout')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                onClick={() => void startCodexDeviceLogin()}
+                disabled={codexDeviceStarting || !codexProv}
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                {t('providers.codexStartLogin')}
+              </Button>
+            </div>
+            <details className="rounded-md border p-3 text-xs">
+              <summary className="cursor-pointer font-medium">{t('providers.codexAdvancedLogin')}</summary>
+              <div className="mt-3 space-y-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">{t('providers.codexRedirectUriLabel')}</Label>
+                  <Input
+                    value={codexRedirectURI}
+                    onChange={(e) => setCodexRedirectURI(e.target.value)}
+                    placeholder="http://127.0.0.1:1455/auth/callback"
+                  />
+                  <p className="text-[11px] text-muted-foreground">{t('providers.codexRedirectUriHelp')}</p>
+                </div>
+                <p className="text-[11px] text-muted-foreground break-all">
+                  {t('providers.codexCallbackHint', { url: `${window.location.origin}/api/codex/oauth/callback` })}
+                </p>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">{t('providers.codexCallbackLabel')}</Label>
+                  <textarea
+                    className="w-full min-h-[64px] rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
+                    value={codexCallbackInput}
+                    onChange={(e) => setCodexCallbackInput(e.target.value)}
+                    placeholder={t('providers.codexCallbackPlaceholder')}
+                  />
+                  <p className="text-[11px] text-muted-foreground">{t('providers.codexCallbackHelp')}</p>
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void startCodexLogin()}
+                      disabled={codexStarting || !codexProv}
+                    >
+                      {t('providers.codexStartBrowserLogin')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void completeCodexLogin()}
+                      disabled={codexCompleting || !codexProv || !codexCallbackInput.trim()}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      {t('providers.codexCompleteAction')}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
         </DialogContent>
       </Dialog>
 

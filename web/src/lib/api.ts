@@ -427,6 +427,47 @@ export interface ProviderInstance {
   updated_at: string;
 }
 
+export interface CodexLoginStart {
+  provider_id: string;
+  authorization_url: string;
+  state: string;
+  redirect_uri: string;
+  expires_at: string;
+}
+
+export interface CodexLoginResult {
+  provider_id: string;
+  status: string;
+  account_id?: string;
+  email?: string;
+  plan_type?: string;
+}
+
+export interface CodexDeviceLoginStart {
+  provider_id: string;
+  verification_url: string;
+  user_code: string;
+  interval_seconds: number;
+  expires_at: string;
+}
+
+export interface CodexOAuthStatus {
+  provider_id: string;
+  connected: boolean;
+  status: string;
+  login_status?: string;
+  account_id?: string;
+  email?: string;
+  plan_type?: string;
+  token_expires_at?: string;
+  token_expired: boolean;
+  has_refresh_token: boolean;
+  login_expires_at?: string;
+  verification_url?: string;
+  user_code?: string;
+  error?: string;
+}
+
 export interface DiscoveredProviderModel {
   id: string;
   display_name?: string;
@@ -1037,6 +1078,27 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  codexLoginStart: (id: string, body?: { redirect_uri?: string }) =>
+    request<CodexLoginStart>(`/admin/providers/${id}/codex/login/start`, {
+      method: 'POST',
+      body: body ? JSON.stringify(body) : undefined,
+    }),
+  codexDeviceLoginStart: (id: string) =>
+    request<CodexDeviceLoginStart>(`/admin/providers/${id}/codex/device/start`, {
+      method: 'POST',
+    }),
+  codexLoginComplete: (id: string, body: { callback_url?: string; state?: string; code?: string }) =>
+    request<CodexLoginResult>(`/admin/providers/${id}/codex/login/complete`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  codexLoginStatus: (id: string) =>
+    request<CodexOAuthStatus>(`/admin/providers/${id}/codex/login/status`),
+  codexLogout: (id: string) =>
+    request<{ ok: boolean; provider_id: string; connected: boolean; status: string }>(
+      `/admin/providers/${id}/codex/logout`,
+      { method: 'POST' },
+    ),
 
   adminUpstreamModels: () => request<{ upstream_models: UpstreamModel[] }>('/admin/upstream-models'),
   createUpstreamModel: (body: unknown) =>

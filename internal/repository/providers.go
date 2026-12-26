@@ -127,6 +127,24 @@ func (r *ProviderRepo) UpdateProvider(ctx context.Context, p domain.ProviderInst
 	return r.GetProvider(ctx, p.ID)
 }
 
+// UpdateProviderCredentials replaces only the encrypted credentials of a
+// provider instance. It is used by OAuth token refresh/login flows so they do
+// not overwrite concurrent provider configuration edits.
+func (r *ProviderRepo) UpdateProviderCredentials(ctx context.Context, id uuid.UUID, encrypted string) (domain.ProviderInstance, error) {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE provider_instances
+		SET encrypted_credentials = $2, updated_at = now()
+		WHERE id = $1
+	`, id, encrypted)
+	if err != nil {
+		return domain.ProviderInstance{}, mapPGError(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ProviderInstance{}, domain.ErrNotFound
+	}
+	return r.GetProvider(ctx, id)
+}
+
 func (r *ProviderRepo) DeleteProvider(ctx context.Context, id uuid.UUID) error {
 	tag, err := r.pool.Exec(ctx, "DELETE FROM provider_instances WHERE id = $1", id)
 	if err != nil {

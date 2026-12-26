@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"strings"
 
+	"github.com/Hemmin-AI/AI-Routing-server/internal/codex"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
 )
@@ -43,6 +45,22 @@ func (c customHeaderAuth) Apply(_ context.Context, req *http.Request) error {
 	return nil
 }
 
+type codexOAuthAuth struct {
+	creds routing.DecryptedCredentials
+}
+
+func (a codexOAuthAuth) Apply(_ context.Context, req *http.Request) error {
+	if token := strings.TrimSpace(a.creds.AccessToken); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if accountID := strings.TrimSpace(a.creds.AccountID); accountID != "" {
+		req.Header.Set("chatgpt-account-id", accountID)
+	}
+	req.Header.Set("originator", codex.Originator)
+	req.Header.Set("version", codex.ClientVersion)
+	return nil
+}
+
 // NewProviderAuth creates the ProviderAuth strategy for a provider instance.
 func NewProviderAuth(pi domain.ProviderInstance, creds routing.DecryptedCredentials) ProviderAuth {
 	return NewProviderAuthWithKey(pi, creds, "")
@@ -63,6 +81,9 @@ func NewProviderAuthWithKey(pi domain.ProviderInstance, creds routing.DecryptedC
 			headers[creds.HeaderName] = creds.HeaderValue
 		}
 		return customHeaderAuth{headers: headers}
+
+	case domain.AuthTypeCodexOAuth:
+		return codexOAuthAuth{creds: creds}
 
 	case domain.AuthTypeAPIKey:
 		apiKey := overrideAPIKey

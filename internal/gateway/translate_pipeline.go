@@ -610,33 +610,50 @@ func (h *Handler) deliverCrossProtocolGeneration(
 	}
 
 	// Non-streaming translation path
-	respBytes, readErr := readLimitedUpstreamBody(resp.Body)
-	if readErr != nil {
-		if reservation != nil {
-			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+	var canonResp CanonicalResponse
+	if attempt.codexForcedStream {
+		// The Codex backend requires stream=true; collect the SSE stream into a
+		// single canonical response for non-streaming client requests.
+		collector := NewStreamCollector("", requestedModel)
+		if streamErr := streamParseUpstream(egressProtocol, resp.Body, collector.Observe); streamErr != nil {
+			if reservation != nil {
+				_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+			}
 			h.releaseBYOKReservation(attempt)
+			WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_stream_error", "Failed to parse upstream stream")
+			return
 		}
-		errStatus := "aborted"
-		errCode := "upstream_read_error"
-		if errors.Is(readErr, errUpstreamResponseTooLarge) {
-			errStatus = "error"
-			errCode = "upstream_response_too_large"
+		canonResp = collector.Result()
+	} else {
+		respBytes, readErr := readLimitedUpstreamBody(resp.Body)
+		if readErr != nil {
+			if reservation != nil {
+				_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+				h.releaseBYOKReservation(attempt)
+			}
+			errStatus := "aborted"
+			errCode := "upstream_read_error"
+			if errors.Is(readErr, errUpstreamResponseTooLarge) {
+				errStatus = "error"
+				errCode = "upstream_response_too_large"
+			}
+			if !skipBilling && !playground {
+				h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, false, errStatus, http.StatusBadGateway, errCode, UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts, attempt.sessionID, attempt.sessionSource)
+			}
+			WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", errCode, "Failed reading upstream response")
+			return
 		}
-		if !skipBilling && !playground {
-			h.recordRequestLog(reqID, user.ID, key.ID, target, ingressProtocol, requestedModel, false, errStatus, http.StatusBadGateway, errCode, UsageResult{}, 0, int(time.Since(started).Milliseconds()), bodyRecordMeta{Reason: effectiveLog.Reason}, fallbackAttempts, attempt.sessionID, attempt.sessionSource)
-		}
-		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", errCode, "Failed reading upstream response")
-		return
-	}
 
-	canonResp, err := decodeGenerationResponse(egressProtocol, respBytes, requestedModel)
-	if err != nil {
-		if reservation != nil {
-			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
-			h.releaseBYOKReservation(attempt)
+		var err error
+		canonResp, err = decodeGenerationResponse(egressProtocol, respBytes, requestedModel)
+		if err != nil {
+			if reservation != nil {
+				_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+				h.releaseBYOKReservation(attempt)
+			}
+			WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "decode_error", "Failed to decode upstream response")
+			return
 		}
-		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "decode_error", "Failed to decode upstream response")
-		return
 	}
 	if ingressProtocol == domain.ProtocolOpenAIResponses {
 		canonResp.ID = "resp_air_" + strings.ReplaceAll(uuid.NewString(), "-", "")

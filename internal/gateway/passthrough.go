@@ -17,6 +17,7 @@ import (
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/codex"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/netguard"
@@ -51,6 +52,7 @@ type Handler struct {
 	cipher          storage.KeyCipher
 	byokRepo        *repository.BYOKRepo
 	keyRepo         *repository.APIKeyRepo
+	codexMgr        *codex.Manager
 	httpClient      *http.Client
 	byokHTTPClient  *http.Client
 	upstreamTimeout time.Duration
@@ -70,6 +72,13 @@ func (h *Handler) WithPhase2(recorder *logging.Recorder, states *repository.Resp
 func (h *Handler) WithPhase3(byokRepo *repository.BYOKRepo, keyRepo *repository.APIKeyRepo) *Handler {
 	h.byokRepo = byokRepo
 	h.keyRepo = keyRepo
+	return h
+}
+
+// WithCodexOAuth attaches the Codex OAuth token manager used to refresh
+// credentials before proxying requests to the Codex backend.
+func (h *Handler) WithCodexOAuth(mgr *codex.Manager) *Handler {
+	h.codexMgr = mgr
 	return h
 }
 
@@ -352,31 +361,54 @@ func (h *Handler) doWithKeyPool(
 
 	var lastResp *http.Response
 	var lastErr error
+	forceRefreshed := false
 	for i, apiKey := range keys {
-		upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, bytes.NewReader(outboundBody))
-		if err != nil {
-			return nil, err
+		pi := target.ProviderInstance
+		creds := target.Credentials
+		if pi.AuthType == domain.AuthTypeCodexOAuth && h.codexMgr != nil && !target.IsBYOK {
+			freshPi, freshCreds, err := h.codexMgr.EnsureFresh(ctx, pi.ID)
+			if err != nil {
+				return nil, err
+			}
+			pi, creds = freshPi, freshCreds
 		}
-		prepareUpstreamHeaders(upReq, r.Header, target, cfg)
-		_ = NewProviderAuthWithKey(target.ProviderInstance, target.Credentials, apiKey).Apply(ctx, upReq)
+		for {
+			upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, bytes.NewReader(outboundBody))
+			if err != nil {
+				return nil, err
+			}
+			prepareUpstreamHeaders(upReq, r.Header, target, cfg)
+			_ = NewProviderAuthWithKey(pi, creds, apiKey).Apply(ctx, upReq)
 
-		client := h.httpClient
-		if target.IsBYOK && h.byokHTTPClient != nil {
-			client = h.byokHTTPClient
+			client := h.httpClient
+			if target.IsBYOK && h.byokHTTPClient != nil {
+				client = h.byokHTTPClient
+			}
+			resp, err := client.Do(upReq)
+			if err != nil {
+				lastErr = err
+				// Network failure affects the host, not just one API key; stop key rotation and let provider fallback handle it.
+				return nil, err
+			}
+			if resp.StatusCode == http.StatusUnauthorized && pi.AuthType == domain.AuthTypeCodexOAuth && h.codexMgr != nil && !target.IsBYOK && !forceRefreshed {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+				freshPi, freshCreds, rerr := h.codexMgr.ForceRefresh(ctx, pi.ID, creds.AccessToken)
+				if rerr != nil {
+					return nil, rerr
+				}
+				pi, creds = freshPi, freshCreds
+				forceRefreshed = true
+				continue
+			}
+			if resp.StatusCode == http.StatusTooManyRequests && i < len(keys)-1 {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+				lastResp = resp
+				break
+			}
+			return resp, nil
 		}
-		resp, err := client.Do(upReq)
-		if err != nil {
-			lastErr = err
-			// Network failure affects the host, not just one API key; stop key rotation and let provider fallback handle it.
-			return nil, err
-		}
-		if resp.StatusCode == http.StatusTooManyRequests && i < len(keys)-1 {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-			_ = resp.Body.Close()
-			lastResp = resp
-			continue
-		}
-		return resp, nil
 	}
 	return lastResp, lastErr
 }
@@ -387,6 +419,7 @@ type preparedAttempt struct {
 	upstreamURL           string
 	outboundBody          []byte
 	isStreaming           bool
+	codexForcedStream     bool
 	passthroughCanon      *CanonicalRequest
 	crossCanonReq         *CanonicalRequest
 	crossEmbedCanon       *CanonicalEmbeddingRequest
@@ -482,7 +515,7 @@ func (h *Handler) prepareAttempt(
 		if err != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "encode_error", httpErrMsg: "Failed to encode upstream embedding request"}, false
 		}
-		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, "")
+		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, "", isCodexBackend(target.ProviderInstance))
 		if err != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadGateway, httpErrType: "api_error", httpErrCode: "invalid_upstream_url", httpErrMsg: "Invalid provider base URL"}, false
 		}
@@ -551,11 +584,23 @@ func (h *Handler) prepareAttempt(
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "unsupported_feature", httpErrMsg: err.Error()}, false
 		}
 
-		outAction, outQuery, outBody, err := encodeGenerationRequest(egressProtocol, canonReq)
+		codexResponses := isCodexBackend(target.ProviderInstance) && egressProtocol == domain.ProtocolOpenAIResponses
+		encodeReq := canonReq
+		if codexResponses {
+			// The Codex backend only accepts streaming Responses requests with store=false.
+			clone := *canonReq
+			clone.Stream = true
+			clone.StoreState = false
+			encodeReq = &clone
+		}
+		outAction, outQuery, outBody, err := encodeGenerationRequest(egressProtocol, encodeReq)
 		if err != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "encode_error", httpErrMsg: "Failed to encode upstream request"}, false
 		}
-		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, outQuery)
+		if codexResponses {
+			outBody = sanitizeCodexResponsesBody(outBody)
+		}
+		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, outQuery, isCodexBackend(target.ProviderInstance))
 		if err != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadGateway, httpErrType: "api_error", httpErrCode: "invalid_upstream_url", httpErrMsg: "Invalid provider base URL"}, false
 		}
@@ -565,6 +610,7 @@ func (h *Handler) prepareAttempt(
 			upstreamURL:           upstreamURL,
 			outboundBody:          outBody,
 			isStreaming:           canonReq.Stream,
+			codexForcedStream:     codexResponses && !canonReq.Stream,
 			crossCanonReq:         canonReq,
 			responsesInputItems:   responsesInputItems,
 			responsesInstructions: responsesInstructions,
@@ -578,7 +624,9 @@ func (h *Handler) prepareAttempt(
 	if ingressProtocol == domain.ProtocolOpenAIResponses && !skipBilling {
 		passthroughCanonReq, _ = decodeOpenAIResponsesRequest(jsonBody, requestedModel)
 		if prevID := strings.TrimSpace(strField(jsonBody, "previous_response_id")); prevID != "" {
-			isLocalID := strings.HasPrefix(prevID, "resp_air_")
+			// Codex backend is stateless (store=false); reconstruct history locally
+			// even for upstream-assigned response IDs.
+			isLocalID := strings.HasPrefix(prevID, "resp_air_") || isCodexBackend(target.ProviderInstance)
 			if hist, herr := h.loadResponseState(r.Context(), prevID, user.ID); herr == nil {
 				historyItems := hist.responsesTranscriptItems()
 				combined := make([]any, 0, len(historyItems)+len(rawResponsesInput))
@@ -625,6 +673,8 @@ func (h *Handler) prepareAttempt(
 	if streamFlag, ok := jsonBody["stream"].(bool); ok && streamFlag {
 		isStreaming = true
 	}
+	codexResponses := isCodexBackend(target.ProviderInstance) && ingressProtocol == domain.ProtocolOpenAIResponses
+	codexForcedStream := codexResponses && !isStreaming
 
 	outboundBody := bodyBytes
 	switch ingressProtocol {
@@ -653,6 +703,12 @@ func (h *Handler) prepareAttempt(
 		}
 	default:
 		jsonBody["model"] = target.UpstreamModel.UpstreamModelID
+		if codexResponses {
+			// The Codex backend requires stream=true and store=false and rejects
+			// unsupported sampling parameters such as temperature/top_p.
+			jsonBody["store"] = false
+			jsonBody["stream"] = true
+		}
 		if ingressProtocol == domain.ProtocolOpenAIChat && isStreaming {
 			opts, _ := jsonBody["stream_options"].(map[string]any)
 			if opts == nil {
@@ -665,10 +721,13 @@ func (h *Handler) prepareAttempt(
 		if merr != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "marshal_error", httpErrMsg: "Failed to encode upstream request"}, false
 		}
+		if codexResponses {
+			b = sanitizeCodexResponsesBody(b)
+		}
 		outboundBody = b
 	}
 
-	upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, ingressProtocol, target.UpstreamModel.UpstreamModelID, actionOrPath, r.URL.RawQuery)
+	upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, ingressProtocol, target.UpstreamModel.UpstreamModelID, actionOrPath, r.URL.RawQuery, isCodexBackend(target.ProviderInstance))
 	if err != nil {
 		return &preparedAttempt{target: target, httpErrStatus: http.StatusBadGateway, httpErrType: "api_error", httpErrCode: "invalid_upstream_url", httpErrMsg: "Invalid provider base URL"}, false
 	}
@@ -679,6 +738,7 @@ func (h *Handler) prepareAttempt(
 		upstreamURL:           upstreamURL,
 		outboundBody:          outboundBody,
 		isStreaming:           isStreaming,
+		codexForcedStream:     codexForcedStream,
 		passthroughCanon:      passthroughCanonReq,
 		responsesInputItems:   responsesInputItems,
 		responsesInstructions: responsesInstructions,
@@ -1093,6 +1153,12 @@ func (h *Handler) executeResolved(
 
 	// Same-protocol passthrough response delivery
 	target := winningAttempt.target
+	if winningAttempt.codexForcedStream && winningResp.StatusCode >= 200 && winningResp.StatusCode < 300 {
+		// Client requested a non-streaming Responses reply, but the Codex backend
+		// requires stream=true. Collect the SSE stream and return JSON.
+		h.deliverCodexForcedStreamJSON(w, cfg, effectiveLog, key, user, activeReservation, winningAttempt, winningResp, ingressProtocol, requestedModel, bodyBytes, reqID, started, fallbackAttempts, skipBilling, playground, session.ID, session.Source)
+		return
+	}
 	copyResponseHeaders(w.Header(), winningResp.Header)
 
 	isSSEOrStream := winningAttempt.isStreaming || strings.Contains(strings.ToLower(winningResp.Header.Get("Content-Type")), "text/event-stream")
@@ -1246,6 +1312,61 @@ func (h *Handler) releaseBYOKReservation(prep *preparedAttempt) {
 	}
 	_ = h.keyRepo.ReleaseSubLimit(context.Background(), prep.byokReserveKeyID, prep.byokReservedTokens)
 	prep.byokReservedTokens = 0
+}
+
+// deliverCodexForcedStreamJSON collects a forced Codex SSE stream and returns a
+// non-streaming Responses JSON payload to the client.
+func (h *Handler) deliverCodexForcedStreamJSON(
+	w http.ResponseWriter,
+	cfg domain.SystemSettings,
+	effectiveLog domain.EffectiveLoggingPolicy,
+	key domain.APIKey,
+	user domain.User,
+	reservation *billing.Reservation,
+	attempt *preparedAttempt,
+	resp *http.Response,
+	ingressProtocol string,
+	requestedModel string,
+	bodyBytes []byte,
+	reqID string,
+	started time.Time,
+	fallbackAttempts int,
+	skipBilling bool,
+	playground bool,
+	sessionID string,
+	sessionSource string,
+) {
+	target := attempt.target
+	collector := NewStreamCollector("", requestedModel)
+	if streamErr := streamParseOpenAIResponses(resp.Body, collector.Observe); streamErr != nil {
+		if reservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		}
+		h.releaseBYOKReservation(attempt)
+		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_stream_error", "Failed to parse upstream stream")
+		return
+	}
+	cRes := collector.Result()
+	respBytes, err := encodeOpenAIResponsesResponse(cRes, requestedModel)
+	if err != nil {
+		if reservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		}
+		h.releaseBYOKReservation(attempt)
+		WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "encode_error", "Failed to encode client response")
+		return
+	}
+	respStateID := ""
+	if !playground && ingressProtocol == domain.ProtocolOpenAIResponses && attempt.passthroughCanon != nil && cRes.ID != "" {
+		respStateID = cRes.ID
+		outItems := responsesOutputItemsFromCanonical(cRes)
+		h.saveResponseStateRaw(context.Background(), cRes.ID, user.ID, cfg, attempt.passthroughCanon, cRes, attempt.responsesInputItems, outItems, attempt.responsesInstructions, sessionID)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(respBytes)
+	usageRes := UsageResult{Tokens: cRes.Usage, Known: cRes.UsageKnown}
+	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "success", http.StatusOK, "", usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts, sessionID, sessionSource, attempt.byokReservedTokens, respStateID)
 }
 
 func (h *Handler) finalizeCall(
@@ -1424,15 +1545,80 @@ func (h *Handler) recordRequestLog(
 	}
 }
 
-func buildUpstreamURL(baseURL, protocol, upstreamModelID, actionOrPath, rawQuery string) (string, error) {
+func isCodexBackend(pi domain.ProviderInstance) bool {
+	return pi.AuthType == domain.AuthTypeCodexOAuth
+}
+
+// codexResponsesAllowedFields mirrors the Responses parameters accepted by the
+// Codex (ChatGPT) backend. Unsupported fields are dropped before forwarding.
+var codexResponsesAllowedFields = map[string]struct{}{
+	"model":                {},
+	"instructions":         {},
+	"input":                {},
+	"tools":                {},
+	"tool_choice":          {},
+	"parallel_tool_calls":  {},
+	"reasoning":            {},
+	"include":              {},
+	"prompt_cache_key":     {},
+	"prompt_cache_options": {},
+	"text":                 {},
+	"client_metadata":      {},
+	"access_programs":      {},
+	"request_country":      {},
+	"service_tier":         {},
+	"stream_options":       {},
+	"truncation":           {},
+	"max_output_tokens":    {},
+	"previous_response_id": {},
+}
+
+// sanitizeCodexResponsesBody enforces the Codex backend contract: store=false,
+// stream=true, input as a list, and only supported Responses parameters
+// (dropping unsupported sampling parameters such as temperature/top_p).
+func sanitizeCodexResponsesBody(body []byte) []byte {
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
+		return body
+	}
+	out := make(map[string]any, len(payload)+2)
+	for k, v := range payload {
+		if _, ok := codexResponsesAllowedFields[k]; ok {
+			out[k] = v
+		}
+	}
+	if input, ok := out["input"].(string); ok {
+		// The Codex backend rejects string input ("Input must be a list").
+		out["input"] = []any{map[string]any{
+			"type": "message",
+			"role": "user",
+			"content": []any{map[string]any{
+				"type": "input_text",
+				"text": input,
+			}},
+		}}
+	}
+	out["store"] = false
+	out["stream"] = true
+	if updated, err := json.Marshal(out); err == nil {
+		return updated
+	}
+	return body
+}
+
+func buildUpstreamURL(baseURL, protocol, upstreamModelID, actionOrPath, rawQuery string, codexBackend bool) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return "", errors.New("invalid base_url")
 	}
 
 	basePath := strings.TrimRight(parsed.Path, "/")
-	switch protocol {
-	case domain.ProtocolGeminiNative, domain.ProtocolGeminiEmbeddings:
+	switch {
+	case codexBackend:
+		// Codex backend exposes /responses directly under the configured
+		// .../backend-api/codex base path (no /v1 prefix).
+		parsed.Path = basePath + actionOrPath
+	case protocol == domain.ProtocolGeminiNative || protocol == domain.ProtocolGeminiEmbeddings:
 		escapedModel := url.PathEscape(upstreamModelID)
 		if strings.HasSuffix(basePath, "/v1beta") {
 			parsed.Path = basePath + "/models/" + escapedModel + actionOrPath

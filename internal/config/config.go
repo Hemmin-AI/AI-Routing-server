@@ -6,11 +6,26 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// Codex OAuth defaults match the public Codex CLI login flow.
+const (
+	DefaultCodexOAuthIssuer   = "https://auth.openai.com"
+	DefaultCodexOAuthClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
+)
+
+// CodexOAuthConfig holds bootstrap settings for the Codex (ChatGPT subscription)
+// OAuth login and token refresh endpoints.
+type CodexOAuthConfig struct {
+	Issuer      string
+	ClientID    string
+	RedirectURI string
+}
 
 // Config holds minimal bootstrap settings read from environment variables.
 // All operational settings live in PostgreSQL and are managed via the Admin UI.
@@ -24,6 +39,7 @@ type Config struct {
 	ReadHeaderTimeout time.Duration
 	UpstreamTimeout   time.Duration
 	ShutdownTimeout   time.Duration
+	CodexOAuth        CodexOAuthConfig
 }
 
 // Load parses bootstrap environment variables and validates required inputs.
@@ -90,6 +106,11 @@ func Load() (*Config, error) {
 		shutdownTimeout = d
 	}
 
+	codexOAuth, err := loadCodexOAuthConfig()
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		DatabaseURL:       dbURL,
 		MasterKeyBytes:    keyBytes,
@@ -100,7 +121,41 @@ func Load() (*Config, error) {
 		ReadHeaderTimeout: readHeaderTimeout,
 		UpstreamTimeout:   upstreamTimeout,
 		ShutdownTimeout:   shutdownTimeout,
+		CodexOAuth:        codexOAuth,
 	}, nil
+}
+
+func loadCodexOAuthConfig() (CodexOAuthConfig, error) {
+	issuer := strings.TrimRight(strings.TrimSpace(os.Getenv("CODEX_OAUTH_ISSUER")), "/")
+	if issuer == "" {
+		issuer = DefaultCodexOAuthIssuer
+	}
+	if err := validateHTTPURL("CODEX_OAUTH_ISSUER", issuer); err != nil {
+		return CodexOAuthConfig{}, err
+	}
+	clientID := strings.TrimSpace(os.Getenv("CODEX_OAUTH_CLIENT_ID"))
+	if clientID == "" {
+		clientID = DefaultCodexOAuthClientID
+	}
+	redirectURI := strings.TrimSpace(os.Getenv("CODEX_OAUTH_REDIRECT_URI"))
+	if redirectURI != "" {
+		if err := validateHTTPURL("CODEX_OAUTH_REDIRECT_URI", redirectURI); err != nil {
+			return CodexOAuthConfig{}, err
+		}
+	}
+	return CodexOAuthConfig{
+		Issuer:      issuer,
+		ClientID:    clientID,
+		RedirectURI: redirectURI,
+	}, nil
+}
+
+func validateHTTPURL(name, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("invalid %s %q: must be a valid http/https URL", name, raw)
+	}
+	return nil
 }
 
 func parseMasterKey(raw string) ([]byte, string, error) {

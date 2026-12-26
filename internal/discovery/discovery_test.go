@@ -229,7 +229,7 @@ func TestModelsEndpoint(t *testing.T) {
 		{"https://generativelanguage.googleapis.com/v1beta", domain.ProtocolGeminiEmbeddings, "https://generativelanguage.googleapis.com/v1beta/models"},
 	}
 	for _, tc := range cases {
-		got, err := modelsEndpoint(tc.base, tc.adapter, nil)
+		got, err := modelsEndpoint(domain.ProviderInstance{BaseURL: tc.base, AdapterType: tc.adapter}, nil)
 		if err != nil {
 			t.Fatalf("%s: unexpected error %v", tc.base, err)
 		}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/codex"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/crypto"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/discovery"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
@@ -51,6 +52,7 @@ type AdminHandlers struct {
 	bodyStore    storage.BodyStore
 	adminNetMgr  *AdminNetworkManager
 	discovery    *discovery.Client
+	codexMgr     *codex.Manager
 	openRouter   *openrouter.Client
 	updateCheck  *updatecheck.Checker
 	updater      *updater.Client
@@ -89,6 +91,20 @@ func (h *AdminHandlers) WithPhase3(
 	return h
 }
 
+// WithCodexOAuth attaches the Codex OAuth manager used by login/status/logout
+// and model discovery.
+func (h *AdminHandlers) WithCodexOAuth(mgr *codex.Manager) *AdminHandlers {
+	if mgr == nil {
+		return h
+	}
+	h.codexMgr = mgr
+	if h.discovery == nil {
+		h.discovery = discovery.NewClient()
+	}
+	h.discovery.WithCodexOAuth(mgr)
+	return h
+}
+
 func NewAdminHandlers(
 	settings *repository.SettingsRepo,
 	providers *repository.ProviderRepo,
@@ -101,6 +117,7 @@ func NewAdminHandlers(
 	refresher *billing.ExchangeRateRefresher,
 	cipher storage.KeyCipher,
 ) *AdminHandlers {
+	codexMgr := codex.NewManager(codex.DefaultOptions(), providers, cipher)
 	return &AdminHandlers{
 		settings:   settings,
 		providers:  providers,
@@ -112,7 +129,8 @@ func NewAdminHandlers(
 		logs:       logs,
 		refresher:  refresher,
 		cipher:     cipher,
-		discovery:  discovery.NewClient(),
+		discovery:  discovery.NewClient().WithCodexOAuth(codexMgr),
+		codexMgr:   codexMgr,
 		openRouter: openrouter.NewClient(),
 	}
 }
@@ -916,6 +934,9 @@ func validateProviderInput(req providerRequest) error {
 	}
 	if !domain.ValidAuthType(req.AuthType) {
 		return fmt.Errorf("invalid auth_type")
+	}
+	if req.AuthType == domain.AuthTypeCodexOAuth && req.AdapterType != domain.ProtocolOpenAIResponses {
+		return fmt.Errorf("codex_oauth requires adapter_type openai_responses")
 	}
 	u, err := url.Parse(strings.TrimSpace(req.BaseURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

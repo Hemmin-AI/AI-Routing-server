@@ -1574,8 +1574,8 @@ var codexResponsesAllowedFields = map[string]struct{}{
 }
 
 // sanitizeCodexResponsesBody enforces the Codex backend contract: store=false,
-// stream=true, and only supported Responses parameters (dropping unsupported
-// sampling parameters such as temperature/top_p).
+// stream=true, input as a list, and only supported Responses parameters
+// (dropping unsupported sampling parameters such as temperature/top_p).
 func sanitizeCodexResponsesBody(body []byte) []byte {
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
@@ -1586,6 +1586,17 @@ func sanitizeCodexResponsesBody(body []byte) []byte {
 		if _, ok := codexResponsesAllowedFields[k]; ok {
 			out[k] = v
 		}
+	}
+	if input, ok := out["input"].(string); ok {
+		// The Codex backend rejects string input ("Input must be a list").
+		out["input"] = []any{map[string]any{
+			"type": "message",
+			"role": "user",
+			"content": []any{map[string]any{
+				"type": "input_text",
+				"text": input,
+			}},
+		}}
 	}
 	out["store"] = false
 	out["stream"] = true

@@ -381,8 +381,11 @@ func TestPrepareAttemptForcesStoreFalseForCodexBackend(t *testing.T) {
 		if out["store"] != false {
 			t.Fatalf("codex backend outbound store = %v, want false (body=%s)", out["store"], prep.outboundBody)
 		}
-		if out["model"] != "gpt-5-codex" || out["input"] != "hi" {
+		if out["model"] != "gpt-5-codex" {
 			t.Fatalf("outbound body changed unexpectedly: %s", prep.outboundBody)
+		}
+		if list, ok := out["input"].([]any); !ok || len(list) != 1 {
+			t.Fatalf("string input was not normalized to a list: %s", prep.outboundBody)
 		}
 		if prep.upstreamURL != "https://chatgpt.com/backend-api/codex/responses" {
 			t.Fatalf("upstreamURL = %q", prep.upstreamURL)
@@ -460,8 +463,24 @@ func TestPrepareAttemptCodexSanitizesUnsupportedParamsAndForcesStream(t *testing
 	if out["store"] != false || out["stream"] != true {
 		t.Fatalf("store/stream = %v/%v, want false/true", out["store"], out["stream"])
 	}
-	if out["max_output_tokens"] != float64(128) || out["instructions"] != "be brief" || out["input"] != "hi" {
+	if out["max_output_tokens"] != float64(128) || out["instructions"] != "be brief" {
 		t.Fatalf("supported fields changed: %s", prep.outboundBody)
+	}
+	inputList, ok := out["input"].([]any)
+	if !ok || len(inputList) != 1 {
+		t.Fatalf("string input was not normalized to a list: %s", prep.outboundBody)
+	}
+	firstItem, _ := inputList[0].(map[string]any)
+	if firstItem["type"] != "message" || firstItem["role"] != "user" {
+		t.Fatalf("normalized input item unexpected: %s", prep.outboundBody)
+	}
+	contentList, _ := firstItem["content"].([]any)
+	if len(contentList) != 1 {
+		t.Fatalf("normalized input content unexpected: %s", prep.outboundBody)
+	}
+	contentPart, _ := contentList[0].(map[string]any)
+	if contentPart["type"] != "input_text" || contentPart["text"] != "hi" {
+		t.Fatalf("normalized input text unexpected: %s", prep.outboundBody)
 	}
 	reasoningOut, ok := out["reasoning"].(map[string]any)
 	if !ok || reasoningOut["effort"] != "high" || reasoningOut["summary"] != "auto" {

@@ -270,6 +270,11 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":{"message":"unexpected model"}}`))
 				return
 			}
+			if _, isList := parsed["input"].([]any); !isList {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"detail":"Input must be a list"}`))
+				return
+			}
 			// The real Codex backend requires store:false, stream:true and rejects
 			// unsupported sampling parameters such as temperature/top_p.
 			if store, ok := parsed["store"].(bool); !ok || store {
@@ -583,9 +588,22 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 	if lastHeaders.Get("Authorization") == "Bearer "+keyResp.RawKey {
 		t.Fatal("router API key must never be forwarded to the Codex backend")
 	}
-	if lastPayload["model"] != "gpt-5-codex" || lastPayload["input"] != "hello codex" ||
+	if lastPayload["model"] != "gpt-5-codex" ||
 		lastPayload["store"] != false || lastPayload["stream"] != true {
 		t.Fatalf("codex backend payload not sanitized/passed through: %+v", lastPayload)
+	}
+	relayInput, _ := lastPayload["input"].([]any)
+	if len(relayInput) != 1 {
+		t.Fatalf("codex backend input was not normalized to a list: %+v", lastPayload)
+	}
+	relayItem, _ := relayInput[0].(map[string]any)
+	relayContent, _ := relayItem["content"].([]any)
+	if len(relayContent) != 1 {
+		t.Fatalf("codex backend input content unexpected: %+v", lastPayload)
+	}
+	relayText, _ := relayContent[0].(map[string]any)
+	if relayText["text"] != "hello codex" {
+		t.Fatalf("codex backend input text mismatch: %+v", lastPayload)
 	}
 	for _, unsupported := range []string{"temperature", "top_p", "metadata"} {
 		if _, exists := lastPayload[unsupported]; exists {

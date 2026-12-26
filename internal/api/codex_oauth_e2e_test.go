@@ -552,7 +552,7 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 
 	// 9. Relay a /v1/responses request through the Codex backend with router API key.
 	// The backend rejects the login access token once (401), triggering ForceRefresh.
-	relayReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", bytes.NewReader([]byte(`{"model":"gpt-5-codex","input":"hello codex","stream":true,"temperature":0.7,"top_p":0.9,"metadata":{"client":"test"}}`)))
+	relayReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", bytes.NewReader([]byte(`{"model":"gpt-5-codex","input":"hello codex","stream":true,"reasoning":{"effort":"high","summary":"auto"},"temperature":0.7,"top_p":0.9,"metadata":{"client":"test"}}`)))
 	relayReq.Header.Set("Authorization", "Bearer "+keyResp.RawKey)
 	relayReq.Header.Set("Content-Type", "application/json")
 	relayResp, err := http.DefaultClient.Do(relayReq)
@@ -591,6 +591,9 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 		if _, exists := lastPayload[unsupported]; exists {
 			t.Fatalf("unsupported parameter %q was forwarded to codex backend: %+v", unsupported, lastPayload)
 		}
+	}
+	if reasoning, ok := lastPayload["reasoning"].(map[string]any); !ok || reasoning["effort"] != "high" || reasoning["summary"] != "auto" {
+		t.Fatalf("reasoning effort/summary not forwarded to codex backend: %+v", lastPayload)
 	}
 
 	if refreshCount.Load() != 1 {
@@ -640,7 +643,7 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 
 	// 10b. Non-streaming client request (and cross-protocol chat completions with
 	// temperature) must succeed: gateway forces stream:true upstream and collects JSON.
-	nonStreamReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", bytes.NewReader([]byte(`{"model":"gpt-5-codex","input":"hello non-stream","temperature":0.7}`)))
+	nonStreamReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", bytes.NewReader([]byte(`{"model":"gpt-5-codex","input":"hello non-stream","reasoning":{"effort":"medium"},"temperature":0.7}`)))
 	nonStreamReq.Header.Set("Authorization", "Bearer "+keyResp.RawKey)
 	nonStreamReq.Header.Set("Content-Type", "application/json")
 	nonStreamResp, err := http.DefaultClient.Do(nonStreamReq)
@@ -653,7 +656,7 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 		!strings.Contains(string(nonStreamBody), "hello from codex") || !strings.Contains(string(nonStreamBody), `"status":"completed"`) {
 		t.Fatalf("non-stream codex relay failed: %d %s %s", nonStreamResp.StatusCode, nonStreamResp.Header.Get("Content-Type"), nonStreamBody)
 	}
-	chatReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", bytes.NewReader([]byte(`{"model":"gpt-5-codex","messages":[{"role":"user","content":"hello chat"}],"temperature":0.4,"stream":false}`)))
+	chatReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", bytes.NewReader([]byte(`{"model":"gpt-5-codex","messages":[{"role":"user","content":"hello chat"}],"reasoning_effort":"low","temperature":0.4,"stream":false}`)))
 	chatReq.Header.Set("Authorization", "Bearer "+keyResp.RawKey)
 	chatReq.Header.Set("Content-Type", "application/json")
 	chatResp, err := http.DefaultClient.Do(chatReq)
@@ -683,6 +686,12 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 	}
 	if _, exists := lastChat["temperature"]; exists {
 		t.Fatalf("cross-protocol temperature leaked upstream: %+v", lastChat)
+	}
+	if r, ok := lastNonStream["reasoning"].(map[string]any); !ok || r["effort"] != "medium" {
+		t.Fatalf("non-stream reasoning effort not forwarded: %+v", lastNonStream)
+	}
+	if r, ok := lastChat["reasoning"].(map[string]any); !ok || r["effort"] != "low" {
+		t.Fatalf("cross-protocol reasoning_effort not forwarded as reasoning.effort: %+v", lastChat)
 	}
 	// Billing and logging apply equally to non-streaming and cross-protocol Codex calls.
 	if err := pool.QueryRow(ctx, `

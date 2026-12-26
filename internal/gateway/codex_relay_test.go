@@ -440,9 +440,10 @@ func TestPrepareAttemptCodexSanitizesUnsupportedParamsAndForcesStream(t *testing
 	}
 	h := NewHandler(nil, nil, nil, nil, nil, nil, time.Second)
 
-	// Responses passthrough: sampling params removed, stream forced to true, store false.
+	// Responses passthrough: sampling params removed, stream forced to true, store false,
+	// and reasoning effort/summary preserved.
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-	body := `{"model":"gpt-5-codex","input":"hi","temperature":0.7,"top_p":0.9,"max_output_tokens":128,"logprobs":true,"stream":false,"store":true,"metadata":{"k":"v"},"instructions":"be brief"}`
+	body := `{"model":"gpt-5-codex","input":"hi","temperature":0.7,"top_p":0.9,"max_output_tokens":128,"logprobs":true,"stream":false,"store":true,"metadata":{"k":"v"},"instructions":"be brief","reasoning":{"effort":"high","summary":"auto"}}`
 	prep, ok := h.prepareAttempt(req, target, domain.User{}, domain.ProtocolOpenAIResponses, "gpt-5-codex", "/responses", false, false, []byte(body))
 	if !ok {
 		t.Fatalf("prepareAttempt failed: %+v", prep)
@@ -462,6 +463,10 @@ func TestPrepareAttemptCodexSanitizesUnsupportedParamsAndForcesStream(t *testing
 	if out["max_output_tokens"] != float64(128) || out["instructions"] != "be brief" || out["input"] != "hi" {
 		t.Fatalf("supported fields changed: %s", prep.outboundBody)
 	}
+	reasoningOut, ok := out["reasoning"].(map[string]any)
+	if !ok || reasoningOut["effort"] != "high" || reasoningOut["summary"] != "auto" {
+		t.Fatalf("reasoning effort/summary not forwarded: %s", prep.outboundBody)
+	}
 	if !prep.codexForcedStream {
 		t.Fatal("expected codexForcedStream=true for non-streaming client request")
 	}
@@ -469,10 +474,11 @@ func TestPrepareAttemptCodexSanitizesUnsupportedParamsAndForcesStream(t *testing
 		t.Fatal("client request was not streaming; isStreaming must remain false")
 	}
 
-	// Cross-protocol chat -> Codex Responses: temperature stripped, stream forced.
+	// Cross-protocol chat -> Codex Responses: temperature stripped, stream forced,
+	// reasoning_effort mapped to reasoning.effort.
 	cReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	cPrep, ok := h.prepareAttempt(cReq, target, domain.User{}, domain.ProtocolOpenAIChat, "gpt-5-codex", "/chat/completions", false, false,
-		[]byte(`{"model":"gpt-5-codex","messages":[{"role":"user","content":"hi"}],"temperature":0.5,"top_p":0.8,"stream":false}`))
+		[]byte(`{"model":"gpt-5-codex","messages":[{"role":"user","content":"hi"}],"temperature":0.5,"top_p":0.8,"stream":false,"reasoning_effort":"low"}`))
 	if !ok {
 		t.Fatalf("cross prepareAttempt failed: %+v", cPrep)
 	}
@@ -487,6 +493,10 @@ func TestPrepareAttemptCodexSanitizesUnsupportedParamsAndForcesStream(t *testing
 	}
 	if cOut["store"] != false || cOut["stream"] != true {
 		t.Fatalf("cross store/stream = %v/%v, want false/true", cOut["store"], cOut["stream"])
+	}
+	cReasoning, ok := cOut["reasoning"].(map[string]any)
+	if !ok || cReasoning["effort"] != "low" {
+		t.Fatalf("cross-protocol reasoning_effort not mapped to reasoning.effort: %s", cPrep.outboundBody)
 	}
 	if !cPrep.codexForcedStream || cPrep.crossCanonReq.Stream {
 		t.Fatalf("expected forced upstream stream with non-stream client canon request: forced=%v canonStream=%v", cPrep.codexForcedStream, cPrep.crossCanonReq.Stream)

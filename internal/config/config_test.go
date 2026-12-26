@@ -103,3 +103,45 @@ func TestLoadListenAddrUsesPortFallback(t *testing.T) {
 		t.Fatalf("expected LISTEN_ADDR to take precedence over PORT, got %q", cfg.ListenAddr)
 	}
 }
+
+func TestLoadCodexOAuthConfig(t *testing.T) {
+	raw32 := make([]byte, 32)
+	t.Setenv("DATABASE_URL", "postgres://user:pass@localhost:5432/db")
+	t.Setenv("MASTER_KEY", base64.StdEncoding.EncodeToString(raw32))
+	t.Setenv("CODEX_OAUTH_ISSUER", "")
+	t.Setenv("CODEX_OAUTH_CLIENT_ID", "")
+	t.Setenv("CODEX_OAUTH_REDIRECT_URI", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load defaults: %v", err)
+	}
+	if cfg.CodexOAuth.Issuer != DefaultCodexOAuthIssuer ||
+		cfg.CodexOAuth.ClientID != DefaultCodexOAuthClientID ||
+		cfg.CodexOAuth.RedirectURI != "" {
+		t.Fatalf("unexpected default CodexOAuth config: %+v", cfg.CodexOAuth)
+	}
+
+	t.Setenv("CODEX_OAUTH_ISSUER", "https://auth.example.test/")
+	t.Setenv("CODEX_OAUTH_CLIENT_ID", "custom-client")
+	t.Setenv("CODEX_OAUTH_REDIRECT_URI", "https://router.example.test/api/codex/oauth/callback")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load overrides: %v", err)
+	}
+	if cfg.CodexOAuth.Issuer != "https://auth.example.test" ||
+		cfg.CodexOAuth.ClientID != "custom-client" ||
+		cfg.CodexOAuth.RedirectURI != "https://router.example.test/api/codex/oauth/callback" {
+		t.Fatalf("unexpected overridden CodexOAuth config: %+v", cfg.CodexOAuth)
+	}
+
+	t.Setenv("CODEX_OAUTH_ISSUER", "not-a-url")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "CODEX_OAUTH_ISSUER") {
+		t.Fatalf("expected invalid CODEX_OAUTH_ISSUER error, got %v", err)
+	}
+	t.Setenv("CODEX_OAUTH_ISSUER", "https://auth.example.test")
+	t.Setenv("CODEX_OAUTH_REDIRECT_URI", "ftp://router.example.test/callback")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "CODEX_OAUTH_REDIRECT_URI") {
+		t.Fatalf("expected invalid CODEX_OAUTH_REDIRECT_URI error, got %v", err)
+	}
+}

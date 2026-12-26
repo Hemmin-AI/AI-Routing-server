@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Hemmin-AI/AI-Routing-server/internal/codex"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/gateway"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/version"
@@ -207,6 +208,9 @@ func mountAuthRoutes(r chi.Router, d RouterDeps) {
 		ar.With(d.MW.RateLimitByIP("auth_sso", 60, time.Minute)).Get("/sso/saml/start", d.Auth.SAMLStart)
 		ar.With(d.MW.RateLimitByIP("auth_sso", 60, time.Minute)).Post("/sso/saml/acs", d.Auth.SAMLACS)
 	})
+	if d.Admin != nil {
+		r.With(d.MW.RateLimitByIP("codex_oauth_callback", 60, time.Minute)).Get(codex.CallbackPath, d.Admin.CodexOAuthCallback)
+	}
 }
 
 func isBrowserHTMLNavigation(r *http.Request) bool {
@@ -288,6 +292,10 @@ func mountAdminRoutes(r chi.Router, d RouterDeps, isMainListener bool) {
 		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Delete("/providers/{id}", d.Admin.DeleteProvider)
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminProviders, domain.PermAdminModels)).Post("/providers/{id}/discover-models", d.Admin.DiscoverProviderModels)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/providers/{id}/models/import", d.Admin.ImportProviderModels)
+		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Post("/providers/{id}/codex/login/start", d.Admin.CodexLoginStart)
+		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Post("/providers/{id}/codex/login/complete", d.Admin.CodexLoginComplete)
+		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Get("/providers/{id}/codex/login/status", d.Admin.CodexLoginStatus)
+		ar.With(d.MW.RequirePermission(domain.PermAdminProviders)).Post("/providers/{id}/codex/logout", d.Admin.CodexLogout)
 
 		ar.With(d.MW.RequireAnyPermission(domain.PermAdminProviders, domain.PermAdminModels)).Get("/upstream-models", d.Admin.ListUpstreamModels)
 		ar.With(d.MW.RequirePermission(domain.PermAdminModels)).Post("/upstream-models", d.Admin.CreateUpstreamModel)

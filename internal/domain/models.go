@@ -38,11 +38,12 @@ const (
 	AuthTypeAPIKey       = "api_key"
 	AuthTypeNone         = "none"
 	AuthTypeCustomHeader = "custom_header"
+	AuthTypeCodexOAuth   = "codex_oauth"
 )
 
 func ValidAuthType(v string) bool {
 	switch v {
-	case AuthTypeAPIKey, AuthTypeNone, AuthTypeCustomHeader:
+	case AuthTypeAPIKey, AuthTypeNone, AuthTypeCustomHeader, AuthTypeCodexOAuth:
 		return true
 	default:
 		return false

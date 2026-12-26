@@ -17,6 +17,7 @@ import (
 
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/codex"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/logging"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/netguard"
@@ -51,6 +52,7 @@ type Handler struct {
 	cipher          storage.KeyCipher
 	byokRepo        *repository.BYOKRepo
 	keyRepo         *repository.APIKeyRepo
+	codexMgr        *codex.Manager
 	httpClient      *http.Client
 	byokHTTPClient  *http.Client
 	upstreamTimeout time.Duration
@@ -70,6 +72,13 @@ func (h *Handler) WithPhase2(recorder *logging.Recorder, states *repository.Resp
 func (h *Handler) WithPhase3(byokRepo *repository.BYOKRepo, keyRepo *repository.APIKeyRepo) *Handler {
 	h.byokRepo = byokRepo
 	h.keyRepo = keyRepo
+	return h
+}
+
+// WithCodexOAuth attaches the Codex OAuth token manager used to refresh
+// credentials before proxying requests to the Codex backend.
+func (h *Handler) WithCodexOAuth(mgr *codex.Manager) *Handler {
+	h.codexMgr = mgr
 	return h
 }
 
@@ -352,31 +361,54 @@ func (h *Handler) doWithKeyPool(
 
 	var lastResp *http.Response
 	var lastErr error
+	forceRefreshed := false
 	for i, apiKey := range keys {
-		upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, bytes.NewReader(outboundBody))
-		if err != nil {
-			return nil, err
+		pi := target.ProviderInstance
+		creds := target.Credentials
+		if pi.AuthType == domain.AuthTypeCodexOAuth && h.codexMgr != nil && !target.IsBYOK {
+			freshPi, freshCreds, err := h.codexMgr.EnsureFresh(ctx, pi.ID)
+			if err != nil {
+				return nil, err
+			}
+			pi, creds = freshPi, freshCreds
 		}
-		prepareUpstreamHeaders(upReq, r.Header, target, cfg)
-		_ = NewProviderAuthWithKey(target.ProviderInstance, target.Credentials, apiKey).Apply(ctx, upReq)
+		for {
+			upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, bytes.NewReader(outboundBody))
+			if err != nil {
+				return nil, err
+			}
+			prepareUpstreamHeaders(upReq, r.Header, target, cfg)
+			_ = NewProviderAuthWithKey(pi, creds, apiKey).Apply(ctx, upReq)
 
-		client := h.httpClient
-		if target.IsBYOK && h.byokHTTPClient != nil {
-			client = h.byokHTTPClient
+			client := h.httpClient
+			if target.IsBYOK && h.byokHTTPClient != nil {
+				client = h.byokHTTPClient
+			}
+			resp, err := client.Do(upReq)
+			if err != nil {
+				lastErr = err
+				// Network failure affects the host, not just one API key; stop key rotation and let provider fallback handle it.
+				return nil, err
+			}
+			if resp.StatusCode == http.StatusUnauthorized && pi.AuthType == domain.AuthTypeCodexOAuth && h.codexMgr != nil && !target.IsBYOK && !forceRefreshed {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+				freshPi, freshCreds, rerr := h.codexMgr.ForceRefresh(ctx, pi.ID, creds.AccessToken)
+				if rerr != nil {
+					return nil, rerr
+				}
+				pi, creds = freshPi, freshCreds
+				forceRefreshed = true
+				continue
+			}
+			if resp.StatusCode == http.StatusTooManyRequests && i < len(keys)-1 {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+				lastResp = resp
+				break
+			}
+			return resp, nil
 		}
-		resp, err := client.Do(upReq)
-		if err != nil {
-			lastErr = err
-			// Network failure affects the host, not just one API key; stop key rotation and let provider fallback handle it.
-			return nil, err
-		}
-		if resp.StatusCode == http.StatusTooManyRequests && i < len(keys)-1 {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-			_ = resp.Body.Close()
-			lastResp = resp
-			continue
-		}
-		return resp, nil
 	}
 	return lastResp, lastErr
 }
@@ -482,7 +514,7 @@ func (h *Handler) prepareAttempt(
 		if err != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "encode_error", httpErrMsg: "Failed to encode upstream embedding request"}, false
 		}
-		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, "")
+		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, "", isCodexBackend(target.ProviderInstance))
 		if err != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadGateway, httpErrType: "api_error", httpErrCode: "invalid_upstream_url", httpErrMsg: "Invalid provider base URL"}, false
 		}
@@ -555,7 +587,7 @@ func (h *Handler) prepareAttempt(
 		if err != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "encode_error", httpErrMsg: "Failed to encode upstream request"}, false
 		}
-		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, outQuery)
+		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, outQuery, isCodexBackend(target.ProviderInstance))
 		if err != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadGateway, httpErrType: "api_error", httpErrCode: "invalid_upstream_url", httpErrMsg: "Invalid provider base URL"}, false
 		}
@@ -668,7 +700,7 @@ func (h *Handler) prepareAttempt(
 		outboundBody = b
 	}
 
-	upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, ingressProtocol, target.UpstreamModel.UpstreamModelID, actionOrPath, r.URL.RawQuery)
+	upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, ingressProtocol, target.UpstreamModel.UpstreamModelID, actionOrPath, r.URL.RawQuery, isCodexBackend(target.ProviderInstance))
 	if err != nil {
 		return &preparedAttempt{target: target, httpErrStatus: http.StatusBadGateway, httpErrType: "api_error", httpErrCode: "invalid_upstream_url", httpErrMsg: "Invalid provider base URL"}, false
 	}
@@ -1424,15 +1456,23 @@ func (h *Handler) recordRequestLog(
 	}
 }
 
-func buildUpstreamURL(baseURL, protocol, upstreamModelID, actionOrPath, rawQuery string) (string, error) {
+func isCodexBackend(pi domain.ProviderInstance) bool {
+	return pi.AuthType == domain.AuthTypeCodexOAuth
+}
+
+func buildUpstreamURL(baseURL, protocol, upstreamModelID, actionOrPath, rawQuery string, codexBackend bool) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return "", errors.New("invalid base_url")
 	}
 
 	basePath := strings.TrimRight(parsed.Path, "/")
-	switch protocol {
-	case domain.ProtocolGeminiNative, domain.ProtocolGeminiEmbeddings:
+	switch {
+	case codexBackend:
+		// Codex backend exposes /responses directly under the configured
+		// .../backend-api/codex base path (no /v1 prefix).
+		parsed.Path = basePath + actionOrPath
+	case protocol == domain.ProtocolGeminiNative || protocol == domain.ProtocolGeminiEmbeddings:
 		escapedModel := url.PathEscape(upstreamModelID)
 		if strings.HasSuffix(basePath, "/v1beta") {
 			parsed.Path = basePath + "/models/" + escapedModel + actionOrPath

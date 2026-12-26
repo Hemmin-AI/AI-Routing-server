@@ -16,6 +16,7 @@ import (
 	"github.com/Hemmin-AI/AI-Routing-server/internal/api"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/auth"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/billing"
+	"github.com/Hemmin-AI/AI-Routing-server/internal/codex"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/config"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/crypto"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/db"
@@ -151,10 +152,12 @@ func main() {
 
 	resolver := routing.NewResolver(providerRepo, cipher).WithBYOK(byokRepo, settingsRepo)
 	rateLimiter := storage.NewMemoryRateLimiter()
+	codexMgr := codex.NewManager(codex.OptionsFromConfig(cfg.CodexOAuth), providerRepo, cipher)
 
 	gwHandler := gateway.NewHandler(authSvc, billingSvc, resolver, settingsRepo, logRepo, rateLimiter, cfg.UpstreamTimeout).
 		WithPhase2(bodyRecorder, stateRepo, cipher).
-		WithPhase3(byokRepo, keyRepo)
+		WithPhase3(byokRepo, keyRepo).
+		WithCodexOAuth(codexMgr)
 	if rawCIDRs := strings.TrimSpace(os.Getenv("PROVIDER_ALLOWED_PRIVATE_CIDRS")); rawCIDRs != "" {
 		gwHandler.WithProviderAllowedPrivateCIDRs(strings.Split(rawCIDRs, ","))
 	}
@@ -204,7 +207,8 @@ func main() {
 	go runScheduledUpdateLoop(ctx, settingsRepo, updateChecker, updaterClient)
 	adminHandlers := api.NewAdminHandlers(settingsRepo, providerRepo, groupRepo, userRepo, keyRepo, billingSvc, billingRepo, logRepo, refresher, cipher).
 		WithPhase2(legalRepo, bodyRecorder, retentionWorker).
-		WithUpdate(updateChecker, updaterClient)
+		WithUpdate(updateChecker, updaterClient).
+		WithCodexOAuth(codexMgr)
 
 	lifecycle := api.NewLifecycle()
 	readyCheck := func(ctx context.Context) error {

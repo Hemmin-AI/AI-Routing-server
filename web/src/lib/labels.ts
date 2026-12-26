@@ -33,6 +33,7 @@ const AUTH_TYPE_KEY_MAP: Record<string, string> = {
   api_key: 'labels.auth_api_key',
   custom_header: 'labels.auth_custom_header',
   none: 'labels.auth_none',
+  codex_oauth: 'labels.auth_codex_oauth',
 };
 
 const LOG_STATUS_KEY_MAP: Record<string, string> = {

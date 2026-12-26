@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Hemmin-AI/AI-Routing-server/internal/codex"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/domain"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/gateway"
 	"github.com/Hemmin-AI/AI-Routing-server/internal/routing"
@@ -46,6 +47,7 @@ func (e *UpstreamError) Error() string { return e.Message }
 // Client lists models from provider endpoints.
 type Client struct {
 	httpClient *http.Client
+	codexMgr   *codex.Manager
 }
 
 func NewClient() *Client {
@@ -59,9 +61,26 @@ func NewClientWithHTTP(c *http.Client) *Client {
 	return &Client{httpClient: c}
 }
 
+// WithCodexOAuth attaches the Codex OAuth manager so discovery can refresh
+// expired access tokens before calling the Codex model catalog.
+func (c *Client) WithCodexOAuth(mgr *codex.Manager) *Client {
+	c.codexMgr = mgr
+	return c
+}
+
 // ListModels calls the provider's model listing endpoint and returns a
 // de-duplicated, sorted list of models.
 func (c *Client) ListModels(ctx context.Context, pi domain.ProviderInstance, creds routing.DecryptedCredentials) ([]Model, error) {
+	if pi.AuthType == domain.AuthTypeCodexOAuth {
+		if c.codexMgr != nil {
+			freshPi, freshCreds, err := c.codexMgr.EnsureFresh(ctx, pi.ID)
+			if err != nil {
+				return nil, err
+			}
+			pi, creds = freshPi, freshCreds
+		}
+		return c.listCodex(ctx, pi, creds)
+	}
 	switch pi.AdapterType {
 	case domain.ProtocolGeminiNative, domain.ProtocolGeminiEmbeddings:
 		return c.listGemini(ctx, pi, creds)
@@ -72,20 +91,22 @@ func (c *Client) ListModels(ctx context.Context, pi domain.ProviderInstance, cre
 	}
 }
 
-func modelsEndpoint(baseURL, adapterType string, query url.Values) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+func modelsEndpoint(pi domain.ProviderInstance, query url.Values) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(pi.BaseURL))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return "", errors.New("provider base_url is not a valid http/https URL")
 	}
 	basePath := strings.TrimRight(parsed.Path, "/")
-	switch adapterType {
-	case domain.ProtocolGeminiNative, domain.ProtocolGeminiEmbeddings:
-		if !strings.HasSuffix(basePath, "/v1beta") {
-			basePath += "/v1beta"
-		}
-	default:
-		if !strings.HasSuffix(basePath, "/v1") {
-			basePath += "/v1"
+	if pi.AuthType != domain.AuthTypeCodexOAuth {
+		switch pi.AdapterType {
+		case domain.ProtocolGeminiNative, domain.ProtocolGeminiEmbeddings:
+			if !strings.HasSuffix(basePath, "/v1beta") {
+				basePath += "/v1beta"
+			}
+		default:
+			if !strings.HasSuffix(basePath, "/v1") {
+				basePath += "/v1"
+			}
 		}
 	}
 	parsed.Path = basePath + "/models"
@@ -180,7 +201,7 @@ func truncate(s string, max int) string {
 }
 
 func (c *Client) listOpenAI(ctx context.Context, pi domain.ProviderInstance, creds routing.DecryptedCredentials) ([]Model, error) {
-	endpoint, err := modelsEndpoint(pi.BaseURL, pi.AdapterType, nil)
+	endpoint, err := modelsEndpoint(pi, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -211,6 +232,67 @@ func (c *Client) listOpenAI(ctx context.Context, pi domain.ProviderInstance, cre
 	return finalize(models), nil
 }
 
+func (c *Client) listCodex(ctx context.Context, pi domain.ProviderInstance, creds routing.DecryptedCredentials) ([]Model, error) {
+	query := url.Values{}
+	query.Set("client_version", codex.ClientVersion)
+	endpoint, err := modelsEndpoint(pi, query)
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Models []json.RawMessage `json:"models"`
+		Data   []json.RawMessage `json:"data"`
+	}
+	if err := c.getJSON(ctx, pi, creds, endpoint, &body); err != nil {
+		return nil, err
+	}
+	rawModels := body.Models
+	if len(rawModels) == 0 {
+		rawModels = body.Data
+	}
+	models := make([]Model, 0, len(rawModels))
+	for _, raw := range rawModels {
+		var item struct {
+			Slug           string `json:"slug"`
+			ID             string `json:"id"`
+			DisplayName    string `json:"display_name"`
+			Visibility     string `json:"visibility"`
+			SupportedInAPI *bool  `json:"supported_in_api"`
+			OwnedBy        string `json:"owned_by"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			continue
+		}
+		id := strings.TrimSpace(item.Slug)
+		if id == "" {
+			id = strings.TrimSpace(item.ID)
+		}
+		if id == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(item.Visibility)) {
+		case "hide", "none":
+			continue
+		}
+		if item.SupportedInAPI != nil && !*item.SupportedInAPI {
+			continue
+		}
+		display := strings.TrimSpace(item.DisplayName)
+		if display == "" {
+			display = id
+		}
+		efforts, defaultEffort := extractReasoningCapabilities(raw)
+		models = append(models, Model{
+			ID:                        id,
+			DisplayName:               display,
+			OwnedBy:                   item.OwnedBy,
+			SupportedReasoningEfforts: efforts,
+			DefaultReasoningEffort:    defaultEffort,
+		})
+	}
+	return finalize(models), nil
+}
+
 func (c *Client) listAnthropic(ctx context.Context, pi domain.ProviderInstance, creds routing.DecryptedCredentials) ([]Model, error) {
 	var models []Model
 	afterID := ""
@@ -220,7 +302,7 @@ func (c *Client) listAnthropic(ctx context.Context, pi domain.ProviderInstance, 
 		if afterID != "" {
 			query.Set("after_id", afterID)
 		}
-		endpoint, err := modelsEndpoint(pi.BaseURL, pi.AdapterType, query)
+		endpoint, err := modelsEndpoint(pi, query)
 		if err != nil {
 			return nil, err
 		}
@@ -269,7 +351,7 @@ func (c *Client) listGemini(ctx context.Context, pi domain.ProviderInstance, cre
 		if pageToken != "" {
 			query.Set("pageToken", pageToken)
 		}
-		endpoint, err := modelsEndpoint(pi.BaseURL, pi.AdapterType, query)
+		endpoint, err := modelsEndpoint(pi, query)
 		if err != nil {
 			return nil, err
 		}
@@ -329,6 +411,12 @@ func (c *Client) LookupModelCapabilities(ctx context.Context, pi domain.Provider
 	if found != nil && (len(found.SupportedReasoningEfforts) > 0 || found.DefaultReasoningEffort != "") {
 		return *found, true, true, nil
 	}
+	if pi.AuthType == domain.AuthTypeCodexOAuth {
+		if found != nil {
+			return *found, true, false, nil
+		}
+		return Model{}, false, false, nil
+	}
 	if efforts, defaultEffort, ok := c.fetchModelDetailCapabilities(ctx, pi, creds, modelID); ok && (len(efforts) > 0 || defaultEffort != "") {
 		result := Model{ID: modelID, DisplayName: modelID}
 		if found != nil {
@@ -345,7 +433,7 @@ func (c *Client) LookupModelCapabilities(ctx context.Context, pi domain.Provider
 }
 
 func (c *Client) fetchModelDetailCapabilities(ctx context.Context, pi domain.ProviderInstance, creds routing.DecryptedCredentials, modelID string) ([]string, string, bool) {
-	baseEndpoint, err := modelsEndpoint(pi.BaseURL, pi.AdapterType, nil)
+	baseEndpoint, err := modelsEndpoint(pi, nil)
 	if err != nil || modelID == "" {
 		return nil, "", false
 	}
@@ -432,8 +520,15 @@ func extractReasoningCapabilities(raw []byte) ([]string, string) {
 			}
 		case []any:
 			for _, item := range x {
-				if s, ok := item.(string); ok {
-					appendEfforts(s)
+				switch entry := item.(type) {
+				case string:
+					appendEfforts(entry)
+				case map[string]any:
+					if s, ok := entry["effort"].(string); ok {
+						appendEfforts(s)
+					} else if s, ok := entry["level"].(string); ok {
+						appendEfforts(s)
+					}
 				}
 			}
 		}

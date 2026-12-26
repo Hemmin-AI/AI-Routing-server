@@ -29,6 +29,18 @@ type DecryptedCredentials struct {
 	HeaderName  string            `json:"header_name,omitempty"`
 	HeaderValue string            `json:"header_value,omitempty"`
 	Extra       map[string]string `json:"extra,omitempty"`
+
+	// OAuth credentials for Codex / ChatGPT subscription providers.
+	AccessToken   string `json:"access_token,omitempty"`
+	RefreshToken  string `json:"refresh_token,omitempty"`
+	IDToken       string `json:"id_token,omitempty"`
+	TokenType     string `json:"token_type,omitempty"`
+	ExpiresAt     int64  `json:"expires_at,omitempty"` // Unix seconds
+	AccountID     string `json:"account_id,omitempty"`
+	Email         string `json:"email,omitempty"`
+	PlanType      string `json:"plan_type,omitempty"`
+	OAuthIssuer   string `json:"oauth_issuer,omitempty"`
+	OAuthClientID string `json:"oauth_client_id,omitempty"`
 }
 
 // EffectiveAPIKeys returns all configured non-empty API keys in pool order (falling back to single APIKey).

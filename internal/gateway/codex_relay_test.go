@@ -422,3 +422,99 @@ func TestPrepareAttemptForcesStoreFalseForCodexBackend(t *testing.T) {
 		t.Fatalf("non-codex provider store changed to %v", out2["store"])
 	}
 }
+
+func TestPrepareAttemptCodexSanitizesUnsupportedParamsAndForcesStream(t *testing.T) {
+	pi := domain.ProviderInstance{
+		ID:          uuid.New(),
+		Name:        "codex-sub",
+		AdapterType: domain.ProtocolOpenAIResponses,
+		BaseURL:     "https://chatgpt.com/backend-api/codex",
+		AuthType:    domain.AuthTypeCodexOAuth,
+		Enabled:     true,
+	}
+	target := routing.ResolvedTarget{
+		VirtualModel:     domain.VirtualModel{Name: "gpt-5-codex", UnsupportedFeaturePolicy: domain.UnsupportedPolicyError, Enabled: true},
+		UpstreamModel:    domain.UpstreamModel{ProviderInstanceID: pi.ID, UpstreamModelID: "gpt-5-codex", Enabled: true},
+		ProviderInstance: pi,
+		Credentials:      routing.DecryptedCredentials{AccessToken: "tok"},
+	}
+	h := NewHandler(nil, nil, nil, nil, nil, nil, time.Second)
+
+	// Responses passthrough: sampling params removed, stream forced to true, store false.
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	body := `{"model":"gpt-5-codex","input":"hi","temperature":0.7,"top_p":0.9,"max_output_tokens":128,"logprobs":true,"stream":false,"store":true,"metadata":{"k":"v"},"instructions":"be brief"}`
+	prep, ok := h.prepareAttempt(req, target, domain.User{}, domain.ProtocolOpenAIResponses, "gpt-5-codex", "/responses", false, false, []byte(body))
+	if !ok {
+		t.Fatalf("prepareAttempt failed: %+v", prep)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(prep.outboundBody, &out); err != nil {
+		t.Fatalf("unmarshal outbound: %v", err)
+	}
+	for _, forbidden := range []string{"temperature", "top_p", "logprobs", "metadata"} {
+		if _, exists := out[forbidden]; exists {
+			t.Fatalf("unsupported field %q was not stripped: %s", forbidden, prep.outboundBody)
+		}
+	}
+	if out["store"] != false || out["stream"] != true {
+		t.Fatalf("store/stream = %v/%v, want false/true", out["store"], out["stream"])
+	}
+	if out["max_output_tokens"] != float64(128) || out["instructions"] != "be brief" || out["input"] != "hi" {
+		t.Fatalf("supported fields changed: %s", prep.outboundBody)
+	}
+	if !prep.codexForcedStream {
+		t.Fatal("expected codexForcedStream=true for non-streaming client request")
+	}
+	if prep.isStreaming {
+		t.Fatal("client request was not streaming; isStreaming must remain false")
+	}
+
+	// Cross-protocol chat -> Codex Responses: temperature stripped, stream forced.
+	cReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	cPrep, ok := h.prepareAttempt(cReq, target, domain.User{}, domain.ProtocolOpenAIChat, "gpt-5-codex", "/chat/completions", false, false,
+		[]byte(`{"model":"gpt-5-codex","messages":[{"role":"user","content":"hi"}],"temperature":0.5,"top_p":0.8,"stream":false}`))
+	if !ok {
+		t.Fatalf("cross prepareAttempt failed: %+v", cPrep)
+	}
+	var cOut map[string]any
+	if err := json.Unmarshal(cPrep.outboundBody, &cOut); err != nil {
+		t.Fatalf("unmarshal cross outbound: %v", err)
+	}
+	for _, forbidden := range []string{"temperature", "top_p"} {
+		if _, exists := cOut[forbidden]; exists {
+			t.Fatalf("cross unsupported field %q was not stripped: %s", forbidden, cPrep.outboundBody)
+		}
+	}
+	if cOut["store"] != false || cOut["stream"] != true {
+		t.Fatalf("cross store/stream = %v/%v, want false/true", cOut["store"], cOut["stream"])
+	}
+	if !cPrep.codexForcedStream || cPrep.crossCanonReq.Stream {
+		t.Fatalf("expected forced upstream stream with non-stream client canon request: forced=%v canonStream=%v", cPrep.codexForcedStream, cPrep.crossCanonReq.Stream)
+	}
+
+	// Streaming client request does not need forced-stream collection.
+	sReq := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	sPrep, ok := h.prepareAttempt(sReq, target, domain.User{}, domain.ProtocolOpenAIResponses, "gpt-5-codex", "/responses", false, false,
+		[]byte(`{"model":"gpt-5-codex","input":"hi","stream":true,"temperature":1}`))
+	if !ok {
+		t.Fatalf("stream prepareAttempt failed: %+v", sPrep)
+	}
+	if sPrep.codexForcedStream || !sPrep.isStreaming {
+		t.Fatalf("unexpected streaming flags: forced=%v isStreaming=%v", sPrep.codexForcedStream, sPrep.isStreaming)
+	}
+	// Non-Codex providers must not be sanitized.
+	standard := target
+	standard.ProviderInstance.AuthType = domain.AuthTypeAPIKey
+	standard.ProviderInstance.BaseURL = "https://api.openai.com"
+	nReq := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	nPrep, ok := h.prepareAttempt(nReq, standard, domain.User{}, domain.ProtocolOpenAIResponses, "gpt-5-codex", "/responses", false, false,
+		[]byte(`{"model":"gpt-5-codex","input":"hi","temperature":0.7,"store":true}`))
+	if !ok {
+		t.Fatalf("standard prepareAttempt failed: %+v", nPrep)
+	}
+	var nOut map[string]any
+	_ = json.Unmarshal(nPrep.outboundBody, &nOut)
+	if nOut["temperature"] != 0.7 || nOut["store"] != true {
+		t.Fatalf("non-codex request was altered: %s", nPrep.outboundBody)
+	}
+}

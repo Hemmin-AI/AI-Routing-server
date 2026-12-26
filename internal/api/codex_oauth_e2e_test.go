@@ -270,11 +270,24 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":{"message":"unexpected model"}}`))
 				return
 			}
-			// The real Codex backend requires store:false on Responses requests.
+			// The real Codex backend requires store:false, stream:true and rejects
+			// unsupported sampling parameters such as temperature/top_p.
 			if store, ok := parsed["store"].(bool); !ok || store {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"detail":"Store must be set to false"}`))
 				return
+			}
+			if stream, ok := parsed["stream"].(bool); !ok || !stream {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"detail":"Stream must be set to true"}`))
+				return
+			}
+			for _, unsupported := range []string{"temperature", "top_p", "logprobs", "metadata"} {
+				if _, exists := parsed[unsupported]; exists {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"detail":"Unsupported parameter: ` + unsupported + `"}`))
+					return
+				}
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_codex_e2e\",\"model\":\"gpt-5-codex\"}}\n\n"))
@@ -539,7 +552,7 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 
 	// 9. Relay a /v1/responses request through the Codex backend with router API key.
 	// The backend rejects the login access token once (401), triggering ForceRefresh.
-	relayReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", bytes.NewReader([]byte(`{"model":"gpt-5-codex","input":"hello codex","stream":true}`)))
+	relayReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", bytes.NewReader([]byte(`{"model":"gpt-5-codex","input":"hello codex","stream":true,"temperature":0.7,"top_p":0.9,"metadata":{"client":"test"}}`)))
 	relayReq.Header.Set("Authorization", "Bearer "+keyResp.RawKey)
 	relayReq.Header.Set("Content-Type", "application/json")
 	relayResp, err := http.DefaultClient.Do(relayReq)
@@ -570,8 +583,14 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 	if lastHeaders.Get("Authorization") == "Bearer "+keyResp.RawKey {
 		t.Fatal("router API key must never be forwarded to the Codex backend")
 	}
-	if lastPayload["model"] != "gpt-5-codex" || lastPayload["input"] != "hello codex" {
-		t.Fatalf("codex backend payload not passed through: %+v", lastPayload)
+	if lastPayload["model"] != "gpt-5-codex" || lastPayload["input"] != "hello codex" ||
+		lastPayload["store"] != false || lastPayload["stream"] != true {
+		t.Fatalf("codex backend payload not sanitized/passed through: %+v", lastPayload)
+	}
+	for _, unsupported := range []string{"temperature", "top_p", "metadata"} {
+		if _, exists := lastPayload[unsupported]; exists {
+			t.Fatalf("unsupported parameter %q was forwarded to codex backend: %+v", unsupported, lastPayload)
+		}
 	}
 
 	if refreshCount.Load() != 1 {
@@ -617,6 +636,65 @@ func TestCodexOAuthLoginDiscoveryRelayRefreshAndLogout(t *testing.T) {
 	}
 	if keyUsedTokens != 20 {
 		t.Fatalf("expected API key used_tokens=20, got %d", keyUsedTokens)
+	}
+
+	// 10b. Non-streaming client request (and cross-protocol chat completions with
+	// temperature) must succeed: gateway forces stream:true upstream and collects JSON.
+	nonStreamReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", bytes.NewReader([]byte(`{"model":"gpt-5-codex","input":"hello non-stream","temperature":0.7}`)))
+	nonStreamReq.Header.Set("Authorization", "Bearer "+keyResp.RawKey)
+	nonStreamReq.Header.Set("Content-Type", "application/json")
+	nonStreamResp, err := http.DefaultClient.Do(nonStreamReq)
+	if err != nil {
+		t.Fatalf("POST /v1/responses (non-stream): %v", err)
+	}
+	nonStreamBody, _ := io.ReadAll(nonStreamResp.Body)
+	_ = nonStreamResp.Body.Close()
+	if nonStreamResp.StatusCode != http.StatusOK || !strings.Contains(nonStreamResp.Header.Get("Content-Type"), "application/json") ||
+		!strings.Contains(string(nonStreamBody), "hello from codex") || !strings.Contains(string(nonStreamBody), `"status":"completed"`) {
+		t.Fatalf("non-stream codex relay failed: %d %s %s", nonStreamResp.StatusCode, nonStreamResp.Header.Get("Content-Type"), nonStreamBody)
+	}
+	chatReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", bytes.NewReader([]byte(`{"model":"gpt-5-codex","messages":[{"role":"user","content":"hello chat"}],"temperature":0.4,"stream":false}`)))
+	chatReq.Header.Set("Authorization", "Bearer "+keyResp.RawKey)
+	chatReq.Header.Set("Content-Type", "application/json")
+	chatResp, err := http.DefaultClient.Do(chatReq)
+	if err != nil {
+		t.Fatalf("POST /v1/chat/completions (cross-protocol): %v", err)
+	}
+	chatBody, _ := io.ReadAll(chatResp.Body)
+	_ = chatResp.Body.Close()
+	if chatResp.StatusCode != http.StatusOK || !strings.Contains(string(chatBody), "hello from codex") {
+		t.Fatalf("cross-protocol codex relay failed: %d %s", chatResp.StatusCode, chatBody)
+	}
+	backendMu.Lock()
+	lastNonStream := backendBodies[len(backendBodies)-2]
+	lastChat := backendBodies[len(backendBodies)-1]
+	if backendCalls != 4 {
+		t.Fatalf("expected 4 backend calls total (401 + retry + non-stream + chat), got %d", backendCalls)
+	}
+	backendMu.Unlock()
+	if lastNonStream["stream"] != true || lastNonStream["store"] != false {
+		t.Fatalf("non-stream request was not forced stream/store upstream: %+v", lastNonStream)
+	}
+	if _, exists := lastNonStream["temperature"]; exists {
+		t.Fatalf("non-stream temperature leaked upstream: %+v", lastNonStream)
+	}
+	if lastChat["stream"] != true || lastChat["store"] != false {
+		t.Fatalf("cross-protocol request was not forced stream/store upstream: %+v", lastChat)
+	}
+	if _, exists := lastChat["temperature"]; exists {
+		t.Fatalf("cross-protocol temperature leaked upstream: %+v", lastChat)
+	}
+	// Billing and logging apply equally to non-streaming and cross-protocol Codex calls.
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM request_logs
+		WHERE user_id = $1 AND provider_instance_id = $2
+		  AND upstream_model_id = 'gpt-5-codex' AND status = 'success'
+		  AND input_tokens = 12 AND output_tokens = 8 AND total_tokens = 20
+	`, userResp.User.ID, provider.ID).Scan(&logCount); err != nil {
+		t.Fatalf("query request_logs after extra codex calls: %v", err)
+	}
+	if logCount != 3 {
+		t.Fatalf("expected 3 settled codex request log rows, got %d", logCount)
 	}
 
 	// Stored credentials were rotated and encrypted; plaintext tokens are not stored.

@@ -419,6 +419,7 @@ type preparedAttempt struct {
 	upstreamURL           string
 	outboundBody          []byte
 	isStreaming           bool
+	codexForcedStream     bool
 	passthroughCanon      *CanonicalRequest
 	crossCanonReq         *CanonicalRequest
 	crossEmbedCanon       *CanonicalEmbeddingRequest
@@ -583,12 +584,21 @@ func (h *Handler) prepareAttempt(
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusBadRequest, httpErrType: "invalid_request_error", httpErrCode: "unsupported_feature", httpErrMsg: err.Error()}, false
 		}
 
-		outAction, outQuery, outBody, err := encodeGenerationRequest(egressProtocol, canonReq)
+		codexResponses := isCodexBackend(target.ProviderInstance) && egressProtocol == domain.ProtocolOpenAIResponses
+		encodeReq := canonReq
+		if codexResponses {
+			// The Codex backend only accepts streaming Responses requests with store=false.
+			clone := *canonReq
+			clone.Stream = true
+			clone.StoreState = false
+			encodeReq = &clone
+		}
+		outAction, outQuery, outBody, err := encodeGenerationRequest(egressProtocol, encodeReq)
 		if err != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "encode_error", httpErrMsg: "Failed to encode upstream request"}, false
 		}
-		if isCodexBackend(target.ProviderInstance) && egressProtocol == domain.ProtocolOpenAIResponses {
-			outBody = forceCodexResponsesStoreFalse(outBody)
+		if codexResponses {
+			outBody = sanitizeCodexResponsesBody(outBody)
 		}
 		upstreamURL, err := buildUpstreamURL(target.ProviderInstance.BaseURL, egressProtocol, target.UpstreamModel.UpstreamModelID, outAction, outQuery, isCodexBackend(target.ProviderInstance))
 		if err != nil {
@@ -600,6 +610,7 @@ func (h *Handler) prepareAttempt(
 			upstreamURL:           upstreamURL,
 			outboundBody:          outBody,
 			isStreaming:           canonReq.Stream,
+			codexForcedStream:     codexResponses && !canonReq.Stream,
 			crossCanonReq:         canonReq,
 			responsesInputItems:   responsesInputItems,
 			responsesInstructions: responsesInstructions,
@@ -613,7 +624,9 @@ func (h *Handler) prepareAttempt(
 	if ingressProtocol == domain.ProtocolOpenAIResponses && !skipBilling {
 		passthroughCanonReq, _ = decodeOpenAIResponsesRequest(jsonBody, requestedModel)
 		if prevID := strings.TrimSpace(strField(jsonBody, "previous_response_id")); prevID != "" {
-			isLocalID := strings.HasPrefix(prevID, "resp_air_")
+			// Codex backend is stateless (store=false); reconstruct history locally
+			// even for upstream-assigned response IDs.
+			isLocalID := strings.HasPrefix(prevID, "resp_air_") || isCodexBackend(target.ProviderInstance)
 			if hist, herr := h.loadResponseState(r.Context(), prevID, user.ID); herr == nil {
 				historyItems := hist.responsesTranscriptItems()
 				combined := make([]any, 0, len(historyItems)+len(rawResponsesInput))
@@ -660,6 +673,8 @@ func (h *Handler) prepareAttempt(
 	if streamFlag, ok := jsonBody["stream"].(bool); ok && streamFlag {
 		isStreaming = true
 	}
+	codexResponses := isCodexBackend(target.ProviderInstance) && ingressProtocol == domain.ProtocolOpenAIResponses
+	codexForcedStream := codexResponses && !isStreaming
 
 	outboundBody := bodyBytes
 	switch ingressProtocol {
@@ -688,9 +703,11 @@ func (h *Handler) prepareAttempt(
 		}
 	default:
 		jsonBody["model"] = target.UpstreamModel.UpstreamModelID
-		if isCodexBackend(target.ProviderInstance) && ingressProtocol == domain.ProtocolOpenAIResponses {
-			// The Codex backend rejects Responses requests unless store is false.
+		if codexResponses {
+			// The Codex backend requires stream=true and store=false and rejects
+			// unsupported sampling parameters such as temperature/top_p.
 			jsonBody["store"] = false
+			jsonBody["stream"] = true
 		}
 		if ingressProtocol == domain.ProtocolOpenAIChat && isStreaming {
 			opts, _ := jsonBody["stream_options"].(map[string]any)
@@ -703,6 +720,9 @@ func (h *Handler) prepareAttempt(
 		b, merr := json.Marshal(jsonBody)
 		if merr != nil {
 			return &preparedAttempt{target: target, httpErrStatus: http.StatusInternalServerError, httpErrType: "api_error", httpErrCode: "marshal_error", httpErrMsg: "Failed to encode upstream request"}, false
+		}
+		if codexResponses {
+			b = sanitizeCodexResponsesBody(b)
 		}
 		outboundBody = b
 	}
@@ -718,6 +738,7 @@ func (h *Handler) prepareAttempt(
 		upstreamURL:           upstreamURL,
 		outboundBody:          outboundBody,
 		isStreaming:           isStreaming,
+		codexForcedStream:     codexForcedStream,
 		passthroughCanon:      passthroughCanonReq,
 		responsesInputItems:   responsesInputItems,
 		responsesInstructions: responsesInstructions,
@@ -1132,6 +1153,12 @@ func (h *Handler) executeResolved(
 
 	// Same-protocol passthrough response delivery
 	target := winningAttempt.target
+	if winningAttempt.codexForcedStream && winningResp.StatusCode >= 200 && winningResp.StatusCode < 300 {
+		// Client requested a non-streaming Responses reply, but the Codex backend
+		// requires stream=true. Collect the SSE stream and return JSON.
+		h.deliverCodexForcedStreamJSON(w, cfg, effectiveLog, key, user, activeReservation, winningAttempt, winningResp, ingressProtocol, requestedModel, bodyBytes, reqID, started, fallbackAttempts, skipBilling, playground, session.ID, session.Source)
+		return
+	}
 	copyResponseHeaders(w.Header(), winningResp.Header)
 
 	isSSEOrStream := winningAttempt.isStreaming || strings.Contains(strings.ToLower(winningResp.Header.Get("Content-Type")), "text/event-stream")
@@ -1285,6 +1312,61 @@ func (h *Handler) releaseBYOKReservation(prep *preparedAttempt) {
 	}
 	_ = h.keyRepo.ReleaseSubLimit(context.Background(), prep.byokReserveKeyID, prep.byokReservedTokens)
 	prep.byokReservedTokens = 0
+}
+
+// deliverCodexForcedStreamJSON collects a forced Codex SSE stream and returns a
+// non-streaming Responses JSON payload to the client.
+func (h *Handler) deliverCodexForcedStreamJSON(
+	w http.ResponseWriter,
+	cfg domain.SystemSettings,
+	effectiveLog domain.EffectiveLoggingPolicy,
+	key domain.APIKey,
+	user domain.User,
+	reservation *billing.Reservation,
+	attempt *preparedAttempt,
+	resp *http.Response,
+	ingressProtocol string,
+	requestedModel string,
+	bodyBytes []byte,
+	reqID string,
+	started time.Time,
+	fallbackAttempts int,
+	skipBilling bool,
+	playground bool,
+	sessionID string,
+	sessionSource string,
+) {
+	target := attempt.target
+	collector := NewStreamCollector("", requestedModel)
+	if streamErr := streamParseOpenAIResponses(resp.Body, collector.Observe); streamErr != nil {
+		if reservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		}
+		h.releaseBYOKReservation(attempt)
+		WriteProtocolError(w, ingressProtocol, http.StatusBadGateway, "api_error", "upstream_stream_error", "Failed to parse upstream stream")
+		return
+	}
+	cRes := collector.Result()
+	respBytes, err := encodeOpenAIResponsesResponse(cRes, requestedModel)
+	if err != nil {
+		if reservation != nil {
+			_ = h.billingSvc.Settle(context.Background(), reservation, 0, 0, false)
+		}
+		h.releaseBYOKReservation(attempt)
+		WriteProtocolError(w, ingressProtocol, http.StatusInternalServerError, "api_error", "encode_error", "Failed to encode client response")
+		return
+	}
+	respStateID := ""
+	if !playground && ingressProtocol == domain.ProtocolOpenAIResponses && attempt.passthroughCanon != nil && cRes.ID != "" {
+		respStateID = cRes.ID
+		outItems := responsesOutputItemsFromCanonical(cRes)
+		h.saveResponseStateRaw(context.Background(), cRes.ID, user.ID, cfg, attempt.passthroughCanon, cRes, attempt.responsesInputItems, outItems, attempt.responsesInstructions, sessionID)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(respBytes)
+	usageRes := UsageResult{Tokens: cRes.Usage, Known: cRes.UsageKnown}
+	h.finalizeCall(reqID, user.ID, key.ID, reservation, target, ingressProtocol, requestedModel, false, "success", http.StatusOK, "", usageRes, started, skipBilling || playground, cfg, effectiveLog, string(bodyBytes), string(respBytes), "", fallbackAttempts, sessionID, sessionSource, attempt.byokReservedTokens, respStateID)
 }
 
 func (h *Handler) finalizeCall(
@@ -1467,18 +1549,47 @@ func isCodexBackend(pi domain.ProviderInstance) bool {
 	return pi.AuthType == domain.AuthTypeCodexOAuth
 }
 
-// forceCodexResponsesStoreFalse ensures Responses API bodies sent to the Codex
-// backend contain store:false, which the backend requires.
-func forceCodexResponsesStoreFalse(body []byte) []byte {
+// codexResponsesAllowedFields mirrors the Responses parameters accepted by the
+// Codex (ChatGPT) backend. Unsupported fields are dropped before forwarding.
+var codexResponsesAllowedFields = map[string]struct{}{
+	"model":                {},
+	"instructions":         {},
+	"input":                {},
+	"tools":                {},
+	"tool_choice":          {},
+	"parallel_tool_calls":  {},
+	"reasoning":            {},
+	"include":              {},
+	"prompt_cache_key":     {},
+	"prompt_cache_options": {},
+	"text":                 {},
+	"client_metadata":      {},
+	"access_programs":      {},
+	"request_country":      {},
+	"service_tier":         {},
+	"stream_options":       {},
+	"truncation":           {},
+	"max_output_tokens":    {},
+	"previous_response_id": {},
+}
+
+// sanitizeCodexResponsesBody enforces the Codex backend contract: store=false,
+// stream=true, and only supported Responses parameters (dropping unsupported
+// sampling parameters such as temperature/top_p).
+func sanitizeCodexResponsesBody(body []byte) []byte {
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
 		return body
 	}
-	if v, ok := payload["store"].(bool); ok && !v {
-		return body
+	out := make(map[string]any, len(payload)+2)
+	for k, v := range payload {
+		if _, ok := codexResponsesAllowedFields[k]; ok {
+			out[k] = v
+		}
 	}
-	payload["store"] = false
-	if updated, err := json.Marshal(payload); err == nil {
+	out["store"] = false
+	out["stream"] = true
+	if updated, err := json.Marshal(out); err == nil {
 		return updated
 	}
 	return body
